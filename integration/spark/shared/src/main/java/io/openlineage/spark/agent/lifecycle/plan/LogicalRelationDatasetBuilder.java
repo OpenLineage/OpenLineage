@@ -70,7 +70,7 @@ import org.apache.spark.sql.sources.BaseRelation;
 public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
     extends AbstractQueryPlanDatasetBuilder<SparkListenerEvent, LogicalRelation, D> {
 
-  private final DatasetFactory<D> datasetFactory;
+  protected final DatasetFactory<D> datasetFactory;
 
   public LogicalRelationDatasetBuilder(
       OpenLineageContext context, DatasetFactory<D> datasetFactory, boolean searchDependencies) {
@@ -95,7 +95,7 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
             || ((LogicalRelation) x).catalogTable().isDefined());
   }
 
-  private boolean isSingleNodeLogicalPlan(LogicalPlan x) {
+  protected boolean isSingleNodeLogicalPlan(LogicalPlan x) {
     return context
             .getQueryExecution()
             .map(qe -> qe.optimizedPlan())
@@ -183,7 +183,11 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
     return Collections.singletonList(sparkBuilder.build());
   }
 
-  private List<D> handleHadoopFsRelation(LogicalRelation x) {
+  protected List<D> handleHadoopFsRelation(LogicalRelation logRel) {
+    return handleHadoopFsRelation(logRel, datasetFactory.sparkDatasetBuilder());
+  }
+
+  protected List<D> handleHadoopFsRelation(LogicalRelation x, SparkDatasetBuilder<D> sparkBuilder) {
     HadoopFsRelation relation = (HadoopFsRelation) x.relation();
     try {
       return context
