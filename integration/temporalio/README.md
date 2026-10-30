@@ -4,6 +4,8 @@ The OpenLineage Temporal plugin leverages the OpenLineage Python client and Temp
 
 ## Configuration
 
+Provide a namespace and transport
+
 Register the plugin with a worker:
 
 ```py

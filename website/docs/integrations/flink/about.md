@@ -5,9 +5,9 @@ slug: /integrations/flink
 ---
 
 **Apache Flink** is one of the most popular stream processing frameworks. Apache Flink jobs run on clusters,
-which are composed of two types of nodes: `TaskManagers` and `JobManagers`. While clusters typically consists of
-multiple `TaskManagers`, only reason to run multiple JobManagers is high availability. The jobs are _submitted_
-to `JobManager` by `JobClient`, that compiles user application into dataflow graph which is understandable by `JobManager`.
+which are composed of two types of nodes: `TaskManagers` and `JobManagers`. While clusters typically consist of
+multiple `TaskManagers`, the only reason to run multiple JobManagers is high availability. The jobs are _submitted_
+to `JobManager` by `JobClient`, which compiles user application into dataflow graph which is understandable by `JobManager`.
 `JobManager` then coordinates job execution: it splits the parallel units of a job
 to `TaskManagers`, manages heartbeats, triggers checkpoints, reacts to failures and much more.
 

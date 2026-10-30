@@ -9,7 +9,7 @@ import os
 
 from openlineage.client import OpenLineageClient
 from openlineage.client.event_v2 import Dataset
-from openlineage.client.facet import JobTypeJobFacet
+from openlineage.client.facet import JobTypeJobFacet, NominalTimeRunFacet
 from openlineage.client.run import Job, Run, RunEvent
 
 PRODUCER: str = "https://github.com/OpenLineage/openlineage/integration/temporal"
@@ -30,6 +30,7 @@ class TemporalOpenLineageAdapter:
         run_id: str,
         event_type: str,
         event_time: datetime,
+        scheduled_time: datetime,
         task_name: str,
         input_datasets: list | None = None,
         output_datasets: list | None = None,
@@ -39,6 +40,9 @@ class TemporalOpenLineageAdapter:
         job_facets = {
             "jobType": JobTypeJobFacet(
                 processingType="BATCH", integration="Temporal", jobType="TASK"
+            ),
+            "nominalTime": NominalTimeRunFacet(
+                nominalStartTime=scheduled_time.isoformat()
             )
         }
 
