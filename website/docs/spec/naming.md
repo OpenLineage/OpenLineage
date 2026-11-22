@@ -94,12 +94,13 @@ A `Run` event identifies the `Job` it instances by providing the job’s unique 
 The `Job` identifier is composed of a `Namespace` and `Name`. The job namespace is usually set in OpenLineage client
 config. The job name is unique within its namespace.
 
-| Job type     | Name                          | Example                                                      |
-|:-------------|:------------------------------|:-------------------------------------------------------------|
-| Airflow task | `{dag_id}.{task_id}`          | `orders_etl.count_orders`                                    |
-| Spark job    | `{appName}.{command}.{table}` | `my_awesome_app.execute_insert_into_hive_table.mydb_mytable` |
-| SQL          | `{schema}.{table}`            | `gx.validate_datasets`                                       |
-| Debezium     | `{topic.prefix}.{taskId}`     | `inventory.0`                                                |
+| Job type                   | Recommended Namespace                                                              | Name                          | Example                                                      |
+|:---------------------------|:-----------------------------------------------------------------------|:------------------------------|:-------------------------------------------------------------|
+| Airflow task               |                                  | `{dag_id}.{task_id}`          | `orders_etl.count_orders`                                    |
+| Spark job                  |                                  | `{appName}.{command}.{table}` | `my_awesome_app.execute_insert_into_hive_table.mydb_mytable` |
+| SQL                        |                                  | `{schema}.{table}`            | `gx.validate_datasets`                                       |
+| Docling pipelines | `docpipe://{host}:{port}`                                                | `{flow_name}.{node_name}`     | `my_flow.chunker`                                            |
+| Debezium                   |                                  | `{topic.prefix}.{taskId}`     | `inventory.0`                                                |
 
 ## Run Naming
 
