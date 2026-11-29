@@ -747,6 +747,14 @@ fn correlation_names(relation: &TableFactor, context: &Context) -> Vec<(Ident, C
         );
         let enclosing = match relation {
             TableFactor::Table { .. } => table_name().map(|name| context.relation_table(name)),
+            // An aliased PIVOT or UNPIVOT stands for the table it wraps, resolved
+            // the way the wrapped item resolves on its own.
+            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+                match correlation_names(table, context).as_slice() {
+                    [(_, wrapped)] => Some(wrapped.enclosing.clone()),
+                    _ => None,
+                }
+            }
             _ => None,
         }
         .unwrap_or_else(|| own.clone());

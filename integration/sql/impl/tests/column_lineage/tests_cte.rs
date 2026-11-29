@@ -744,3 +744,28 @@ fn nested_cte_named_like_the_enclosing_target_does_not_take_it_over() {
         }
     }
 }
+
+// From a nested query, the alias of a PIVOT or UNPIVOT stands for the table it
+// wraps, so a CTE named like the alias does not take the qualifier.
+#[test]
+fn alias_of_a_pivot_is_the_wrapped_table_in_a_nested_query() {
+    for sql in [
+        "WITH p AS (SELECT id FROM seed) \
+         SELECT (SELECT p.id) AS r FROM raw.orders PIVOT (SUM(v) FOR category IN ('x')) AS p",
+        "WITH p AS (SELECT id FROM seed) \
+         SELECT (SELECT p.id) AS r FROM raw.orders UNPIVOT (v FOR category IN (a, b)) AS p",
+        "WITH p AS (SELECT id FROM seed) \
+         SELECT (SELECT p.id) AS r FROM raw.orders AS o PIVOT (SUM(v) FOR category IN ('x')) AS p",
+        "WITH p AS (SELECT id FROM seed) \
+         SELECT (SELECT p.id) AS r \
+         FROM (SELECT id, v FROM raw.orders) AS d PIVOT (SUM(v) FOR category IN ('x')) AS p",
+    ] {
+        for schema in [None, Some("public")] {
+            assert_eq!(
+                edges_with_schema(sql, "snowflake", schema),
+                vec!["id <- raw.orders.id"],
+                "{schema:?}: {sql}"
+            );
+        }
+    }
+}
