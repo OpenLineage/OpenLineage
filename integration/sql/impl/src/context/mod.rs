@@ -166,17 +166,21 @@ pub struct Context<'a> {
 
 /// A name a FROM item introduces for column qualifiers.
 #[derive(Debug, Clone)]
+///
+/// Both tables are resolved when the FROM item is visited, in the scope of
+/// its own SELECT, and never again: a CTE that a nested query defines later
+/// under the same name must not change what the binding meant (`u` in
+/// `(WITH u AS (…) SELECT c.id) … FROM u AS c` is the outer `u`).
 pub struct CorrelationName {
-    /// The relation the name stands for: an alias stands for itself, so
-    /// the alias table of its own SELECT resolves it; an unaliased table
-    /// stands for its full name (`orders` for `FROM raw.orders`).
-    pub relation: Vec<Ident>,
-    pub is_alias: bool,
-    /// For an alias of a table or CTE, that table's name as the FROM item
-    /// wrote it, CTE references resolved (`u` for `FROM u AS c`). None for
-    /// an unaliased table, and for the alias of a derived table, a table
-    /// function or anything else whose columns are keyed by the alias.
-    pub renames: Option<Vec<Ident>>,
+    /// What a qualifier naming the binding means inside its own SELECT: an
+    /// alias keeps its own name under the defaults, so that SELECT's alias
+    /// table resolves it; an unaliased table is the table it names
+    /// (`raw.orders` for `FROM raw.orders`), or the CTE's table.
+    pub own: DbTableMeta,
+    /// What it means from a nested query: what a table alias renames (the
+    /// CTE's table for `FROM c AS c`), any other alias itself, so a derived
+    /// table's own columns are found, and an unaliased table as above.
+    pub enclosing: DbTableMeta,
 }
 
 /// The identifier a recorded table reference was written with, rebuilt
@@ -492,32 +496,21 @@ impl<'a> Context<'a> {
     /// The table a qualifier names through the nearest FROM clause of an
     /// enclosing SELECT that introduces it, compared under the dialect's
     /// folding, or None when none does; `correlated_table` covers the
-    /// SELECT being visited. The table comes from the FROM item alone, not
-    /// from the alias table, which an alias of a nested SELECT with the same
-    /// name could answer: a table alias is the table it renames (the CTE's
-    /// table for `FROM c AS c`), any other alias keeps its own name for its
-    /// own columns, and an unaliased item is the table it names.
+    /// SELECT being visited. The table is the one the binding recorded when
+    /// its FROM item was visited (`CorrelationName::enclosing`), not looked
+    /// up again here, where the alias table or a CTE of a nested query with
+    /// the same name could answer instead.
     pub fn enclosing_table(&self, qualifier: &[Ident]) -> Option<DbTableMeta> {
         let [name] = qualifier else {
             return None;
         };
         let key = ident_key(name, self.dialect().as_base());
-        let binding = self
-            .correlation_names
+        self.correlation_names
             .iter()
             .rev()
             .skip(1)
-            .find_map(|scope| scope.get(&key))?;
-        Some(match (&binding.renames, binding.is_alias) {
-            (Some(table), _) => self.relation_table(table.clone()),
-            (None, true) => DbTableMeta::new(
-                binding.relation.clone(),
-                self.dialect,
-                self.default_schema.clone(),
-                self.default_database.clone(),
-            ),
-            (None, false) => self.relation_table(binding.relation.clone()),
-        })
+            .find_map(|scope| scope.get(&key))
+            .map(|binding| binding.enclosing.clone())
     }
 
     /// `name` with a reference to a CTE in scope replaced by the CTE's name
@@ -541,26 +534,16 @@ impl<'a> Context<'a> {
     /// SELECT being visited, compared under the dialect's folding, or None
     /// when that FROM clause does not introduce it. Enclosing SELECTs are not
     /// consulted, so a qualifier in a nested query that names an outer FROM
-    /// item is resolved as it is on `main`. Whether the name is an alias
-    /// comes from that FROM clause, not from the alias table, which also
-    /// holds the aliases of enclosing queries: an alias, a derived table's
-    /// included, keeps its own name under the defaults, and an unaliased
-    /// reference to a CTE is the CTE's table.
+    /// item is resolved as it is on `main`. The table is the one the binding
+    /// recorded when its FROM item was visited (`CorrelationName::own`): an
+    /// alias, a derived table's included, keeps its own name under the
+    /// defaults, and an unaliased reference to a CTE is the CTE's table.
     pub fn correlated_table(&self, qualifier: &[Ident]) -> Option<DbTableMeta> {
         let [name] = qualifier else {
             return None;
         };
         let key = ident_key(name, self.dialect().as_base());
-        let binding = self.correlation_names.last()?.get(&key)?;
-        if binding.is_alias {
-            return Some(DbTableMeta::new(
-                binding.relation.clone(),
-                self.dialect,
-                self.default_schema.clone(),
-                self.default_database.clone(),
-            ));
-        }
-        Some(self.relation_table(binding.relation.clone()))
+        Some(self.correlation_names.last()?.get(&key)?.own.clone())
     }
 
     /// The table `name` refers to: the CTE's table when `name` is a

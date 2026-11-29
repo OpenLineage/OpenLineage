@@ -712,3 +712,35 @@ fn nested_cte_named_like_an_enclosing_alias_does_not_hide_it() {
         }
     }
 }
+
+// A binding's table is fixed when its FROM item is visited: a CTE that a
+// nested query defines later under the same name does not take it over.
+// Without a default schema the real table `u` and the nested CTE `u` share
+// the bare key `u`, so the first two queries still collide there; that needs
+// CTEs keyed apart from relations, as in the second case of #5179.
+#[test]
+fn nested_cte_named_like_the_enclosing_target_does_not_take_it_over() {
+    for dialect in ["postgres", "snowflake"] {
+        for sql in [
+            "WITH c AS (SELECT id FROM u) \
+             SELECT (WITH u AS (SELECT b AS id FROM w) SELECT c.id) AS r FROM u AS c",
+            "WITH c AS (SELECT id FROM t) \
+             SELECT (WITH u AS (SELECT b AS id FROM w) SELECT c.id) AS r FROM u AS c",
+        ] {
+            assert_eq!(
+                edges_with_schema(sql, dialect, Some("public")),
+                vec!["id <- public.u.id"],
+                "{dialect}: {sql}"
+            );
+        }
+        let sql = "WITH c AS (SELECT id FROM t) \
+                   SELECT (WITH s AS (SELECT b AS id FROM w) SELECT c.id) AS r FROM s.c";
+        for schema in [Some("public"), None] {
+            assert_eq!(
+                edges_with_schema(sql, dialect, schema),
+                vec!["id <- s.c.id"],
+                "{dialect}, {schema:?}: {sql}"
+            );
+        }
+    }
+}

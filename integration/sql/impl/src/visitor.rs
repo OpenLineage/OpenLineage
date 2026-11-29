@@ -724,12 +724,14 @@ fn visit_from(from: &[TableWithJoins], context: &mut Context) -> Result<ContextF
     Ok(tables_frame)
 }
 
-/// The names a FROM item introduces for column qualifiers. An alias stands
-/// for itself and hides whatever it renames, and an alias of a table also
-/// records that table (CTE references resolved); an unaliased table stands
-/// for its full name (CTE references resolved) under its last name part; an
-/// unaliased parenthesized join introduces the names of its members, and an
-/// unaliased PIVOT or UNPIVOT those of the table it wraps.
+/// The names a FROM item introduces for column qualifiers, each with the
+/// tables it resolves to, decided here, in the scope of the SELECT whose
+/// FROM clause this is. An alias stands for itself in its own SELECT and
+/// hides whatever it renames; from a nested query, an alias of a table or
+/// CTE is that table (CTE references resolved) and any other alias is
+/// itself. An unaliased table stands for its full name under its last name
+/// part. An unaliased parenthesized join introduces the names of its
+/// members, and an unaliased PIVOT or UNPIVOT those of the table it wraps.
 fn correlation_names(relation: &TableFactor, context: &Context) -> Vec<(Ident, CorrelationName)> {
     let table_name = || {
         get_table_name_from_table_factor(relation, context)
@@ -737,28 +739,28 @@ fn correlation_names(relation: &TableFactor, context: &Context) -> Vec<(Ident, C
             .filter(|name| !name.is_empty())
     };
     if let Some(alias) = table_factor_alias(relation) {
-        let renames = match relation {
-            TableFactor::Table { .. } => table_name(),
+        let own = DbTableMeta::new(
+            vec![alias.name.clone()],
+            context.dialect(),
+            context.default_schema().clone(),
+            context.default_database().clone(),
+        );
+        let enclosing = match relation {
+            TableFactor::Table { .. } => table_name().map(|name| context.relation_table(name)),
             _ => None,
-        };
-        return vec![(
-            alias.name.clone(),
-            CorrelationName {
-                relation: vec![alias.name.clone()],
-                is_alias: true,
-                renames,
-            },
-        )];
+        }
+        .unwrap_or_else(|| own.clone());
+        return vec![(alias.name.clone(), CorrelationName { own, enclosing })];
     }
     match relation {
         TableFactor::Table { .. } => table_name()
             .and_then(|name| {
+                let table = context.relation_table(name.clone());
                 Some((
                     name.last()?.clone(),
                     CorrelationName {
-                        relation: name,
-                        is_alias: false,
-                        renames: None,
+                        own: table.clone(),
+                        enclosing: table,
                     },
                 ))
             })
