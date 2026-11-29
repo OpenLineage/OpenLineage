@@ -586,7 +586,7 @@ async def test_collect_and_process_task_runs_with_datasets(listener, sample_task
         patch.object(listener, "get_parent_runs", new_callable=AsyncMock, return_value=[]),
         patch.object(listener, "get_flow_info", new_callable=AsyncMock, return_value=flow_info),
     ):
-        await listener.collect_and_process_task_runs("3.7.6", sample_task_event, RunState.START)
+        await listener.collect_and_process_task_runs("3.7.6", sample_task_event, RunState.COMPLETE)
 
     call_args = mock_adapter.create_and_emit_task_event.call_args
     dataset_info = call_args.kwargs["datasets"]

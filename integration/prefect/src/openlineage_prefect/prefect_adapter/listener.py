@@ -491,7 +491,18 @@ class PrefectOpenLineageListener:
             if event_state in [RunState.COMPLETE, RunState.FAIL, RunState.ABORT]:
                 self.ol_adapter.client.close()
 
-    async def collect_and_process_runs(self) -> None:  # NOQA: C901
+    def convert_prefect_state_to_ol_state(self, prefect_state: str) -> RunState:
+        """Converts a Prefect state to an OpenLineage RunState."""
+        state_mapping = {
+            "running": RunState.START,
+            "completed": RunState.COMPLETE,
+            "cancelled": RunState.ABORT,
+            "failed": RunState.FAIL,
+            "crashed": RunState.FAIL,
+        }
+        return state_mapping[prefect_state.lower()]
+
+    async def collect_and_process_runs(self) -> None:
         """Collects and processes Prefect events."""
 
         async with get_events_subscriber(filter=self.filter_criteria) as subscriber, self.client:
@@ -508,15 +519,7 @@ class PrefectOpenLineageListener:
 
                     if prefect_state not in ["running", "completed", "cancelled", "failed", "crashed"]:
                         continue
-                    match prefect_state:
-                        case "running":
-                            event_state = RunState.START
-                        case "completed":
-                            event_state = RunState.COMPLETE
-                        case "cancelled":
-                            event_state = RunState.ABORT
-                        case "failed" | "crashed":
-                            event_state = RunState.FAIL
+                    event_state = self.convert_prefect_state_to_ol_state(prefect_state)
 
                     if entity_type == "flow-run":
                         await self.collect_and_process_flow_runs(prefect_version, event, event_state)

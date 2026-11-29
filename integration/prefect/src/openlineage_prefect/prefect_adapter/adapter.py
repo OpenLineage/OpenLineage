@@ -13,7 +13,6 @@ from openlineage.client.event_v2 import (
     Run,
     RunEvent,
     RunState,
-    set_producer,
 )
 from openlineage.client.facet_v2 import (
     error_message_run,
@@ -71,7 +70,7 @@ class DatasetInfo:
 
 class PrefectOpenLineageAdapter:
     def __init__(self, client: OpenLineageClient | None = None):
-        self.client = client or OpenLineageClient(set_producer(PRODUCER))
+        self.client = client or OpenLineageClient()
 
     def create_and_emit_flow_event(
         self,
@@ -117,6 +116,7 @@ class PrefectOpenLineageAdapter:
             eventTime=flow_info.event_time.isoformat(),
             run=Run(runId=run_id, facets=run_facets),
             job=Job(flow_info.namespace, flow_info.name, job_facets),
+            producer=PRODUCER,
         )
 
         try:
