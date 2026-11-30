@@ -128,13 +128,16 @@ Both facets describe a test the same way:
 |---|---|---|
 | `assertion` | `type` | `<package>.<test>` for a generic test, where `<package>` defines it: an installed package (`dbt_utils.accepted_range`) or the project itself (`jaffle_shop.is_even`), whether or not the YAML writes the prefix. dbt Core's tests have no prefix (`not_null`). Package and test names can't contain dots, so the value splits on its first dot. `singular` for singular tests. |
 | `name` | `name` | The test's name in dbt, e.g. `not_null_orders_id` or `assert_positive_amounts`. A singular test's `unique_id` is the job name of its run; generic tests have no run of their own in the Artifact Processor. |
-| `success` | `status` | `true` / `pass` only when dbt reports the test as passed. |
+| `status` | `status` | `pass`, `fail` (including warn-severity failures), `error` (the test query failed) or `skip` (not executed, e.g. after an upstream failure in `dbt build`). |
+| `success` | — | `true` only when the status is `pass`. |
 | `severity` | `severity` | The configured severity in lower case, `error` when not set. |
 | `expected` / `actual` | `expected` / `actual` | The `error_if` (or `warn_if`) threshold, `0` for dbt's default `!= 0`, and the number of failing rows. |
 | `description`, `content` (`contentType: sql`), `params` | same | The test's description, its compiled SQL, and the generic test's arguments. |
 
+A skipped test's run ends with an **ABORT** event: in the Artifact Processor a skipped singular test's, in live mode (structured logs and OTEL) any skipped test's, generic ones included. A `<model>.test` job whose tests were all skipped ends with ABORT too. Skipped tests don't make a `<model>.test` job FAIL. An errored or skipped test has no `actual` / `expected`, as it found no failing rows to count.
+
 :::info Changed in 1.56.0
-Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, generic tests from installed packages or the project had no package prefix, and `dataQualityAssertions` left `severity` empty when it was not configured. Use `name` to identify a test.
+Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, generic tests from installed packages or the project had no package prefix, and `dataQualityAssertions` left `severity` empty when it was not configured. Use `name` to identify a test. Skipped tests were reported as failed, and errored tests as failed with no `status`.
 :::
 
 ## Passing Parent Context from External Orchestrators

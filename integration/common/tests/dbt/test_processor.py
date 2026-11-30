@@ -2,13 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import collections
 import os
 import sys
 import types
 from unittest.mock import MagicMock
 
 import pytest
-from openlineage.client.facet_v2 import external_query_run, processing_engine_run
+from openlineage.client.facet_v2 import (
+    data_quality_assertions_dataset,
+    external_query_run,
+    processing_engine_run,
+)
 from openlineage.client.uuid import generate_new_uuid
 from openlineage.common.provider.dbt.facets import DbtRunRunFacet, DbtVersionRunFacet
 from openlineage.common.provider.dbt.processor import (
@@ -16,6 +21,8 @@ from openlineage.common.provider.dbt.processor import (
     DbtArtifactProcessor,
     DbtRunContext,
     ModelNode,
+    build_dbt_assertion,
+    build_dbt_test_execution,
     dbt_test_content,
     dbt_test_severity,
     dbt_test_type,
@@ -588,6 +595,7 @@ class TestParseSingularTests:
         assert assertion.assertion == "singular"
         assert assertion.name == "assert_no_future_dates"
         assert assertion.success is True
+        assert assertion.status == "pass"
         assert assertion.column is None
 
     def test_seed_parent_resolves_to_alias_not_name(self, processor):
@@ -1712,6 +1720,177 @@ class TestDataTestFacetFields:
         assert dataset.name == f"db.sch.{tested_id.split('.')[-1]}"
         assert [a.name for a in dataset.inputFacets["dataQualityAssertions"].assertions] == ["not_null_id"]
 
+    def test_skipped_tests_are_reported_as_skip_and_abort(self, processor):
+        tests = {
+            "test.project.not_null_orders_id": {
+                "name": "not_null_orders_id",
+                "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}},
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            },
+            "test.project.assert_orders": {"name": "assert_orders", "config": {"severity": "ERROR"}},
+        }
+        results = [
+            {"unique_id": "test.project.not_null_orders_id", "status": "skipped"},
+            {"unique_id": "test.project.assert_orders", "status": "skipped"},
+        ]
+        ctx, nodes = self._context(
+            tests,
+            results,
+            {
+                "test.project.not_null_orders_id": ["model.project.orders"],
+                "test.project.assert_orders": ["model.project.orders"],
+            },
+        )
+
+        assertions = processor.parse_assertions(ctx, nodes)["model.project.orders"]
+        assert [(a.name, a.status, a.success) for a in assertions] == [
+            ("not_null_orders_id", "skip", False),
+            ("assert_orders", "skip", False),
+        ]
+
+        events = processor.parse_test(ctx, nodes)
+        assert events.completes == [] and events.fails == []
+        assert [e.eventType.value for e in events.aborts] == ["ABORT", "ABORT"]
+        assert events.aborts[0].job.name == "db.sch.project.orders.build.test"
+        assert events.aborts[0].outputs == []
+        (per_test,) = [e for e in events.aborts if e.job.name == "test.project.assert_orders"]
+        (execution,) = per_test.run.facets["test"].tests
+        assert (execution.name, execution.status) == ("assert_orders", "skip")
+        assert events.aborts[0] in events.events()
+
+    @pytest.mark.parametrize(
+        "statuses, expected_event",
+        [
+            (["pass", "skipped"], "COMPLETE"),
+            (["fail", "skipped"], "FAIL"),
+            (["error"], "FAIL"),
+            (["warn", "skipped"], "COMPLETE"),
+        ],
+    )
+    def test_aggregate_event_ignores_skipped_tests(self, processor, statuses, expected_event):
+        tests = {
+            f"test.project.t{i}": {
+                "name": f"t{i}",
+                "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}},
+                "attached_node": "model.project.orders",
+                "config": {"severity": "WARN" if status == "warn" else "ERROR"},
+            }
+            for i, status in enumerate(statuses)
+        }
+        results = [{"unique_id": f"test.project.t{i}", "status": status} for i, status in enumerate(statuses)]
+        ctx, nodes = self._context(
+            tests, results, {f"test.project.t{i}": ["model.project.orders"] for i in range(len(statuses))}
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        assert [e.eventType.value for e in events.completes + events.fails + events.aborts] == [
+            expected_event
+        ]
+
+    @pytest.mark.parametrize("dbt_status, expected_event", [("PASS", "COMPLETE"), ("success", "COMPLETE")])
+    def test_singular_test_run_status_is_case_insensitive(self, processor, dbt_status, expected_event):
+        tests = {"test.project.t": {"name": "t", "config": {}}}
+        ctx, nodes = self._context(
+            tests,
+            [{"unique_id": "test.project.t", "status": dbt_status}],
+            {"test.project.t": ["model.project.orders"]},
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        per_test = [e for e in events.events() if e.job.name == "test.project.t"][-1]
+        assert per_test.eventType.value == expected_event
+        (execution,) = per_test.run.facets["test"].tests
+        assert execution.status == "pass"
+
+    @pytest.mark.parametrize("success, expected_event", [(True, "COMPLETE"), (False, "FAIL")])
+    def test_aggregate_event_falls_back_to_success_without_a_status(
+        self, processor, monkeypatch, success, expected_event
+    ):
+        # A subclass may build assertions the old way, with `success` and no `status`.
+        tests = {"test.project.t": {"name": "t", "config": {}}}
+        ctx, nodes = self._context(
+            tests,
+            [{"unique_id": "test.project.t", "status": "pass"}],
+            {"test.project.t": ["model.project.orders"]},
+        )
+        legacy = data_quality_assertions_dataset.Assertion(assertion="not_null", success=success)
+        monkeypatch.setattr(
+            processor,
+            "parse_assertions",
+            lambda *_: collections.defaultdict(list, {"model.project.orders": [legacy]}),
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        aggregate = [e for e in events.events() if e.job.name == "db.sch.project.orders.build.test"]
+        assert [e.eventType.value for e in aggregate] == ["START", expected_event]
+
+    @pytest.mark.parametrize(
+        "dbt_status, status, success",
+        [
+            ("pass", "pass", True),
+            ("fail", "fail", False),
+            ("warn", "fail", False),
+            ("error", "error", False),
+            ("skipped", "skip", False),
+        ],
+    )
+    def test_dbt_status_maps_to_facet_status(self, processor, dbt_status, status, success):
+        tests = {"test.project.t": {"name": "t", "config": {}}}
+        ctx, nodes = self._context(
+            tests,
+            [{"unique_id": "test.project.t", "status": dbt_status}],
+            {"test.project.t": ["model.project.orders"]},
+        )
+
+        (assertion,) = processor.parse_assertions(ctx, nodes)["model.project.orders"]
+        assert (assertion.status, assertion.success) == (status, success)
+
+        per_test_events = [
+            e for e in processor.parse_test(ctx, nodes).events() if e.job.name == "test.project.t"
+        ]
+        (execution,) = per_test_events[-1].run.facets["test"].tests
+        assert execution.status == status
+
+    def test_package_test_type_is_prefixed_with_its_package(self, processor):
+        tests = {
+            "test.project.dbt_utils_accepted_range_orders_amount": {
+                "name": "dbt_utils_accepted_range_orders_amount",
+                "test_metadata": {
+                    "name": "accepted_range",
+                    "namespace": "dbt_utils",
+                    "kwargs": {"column_name": "amount", "min_value": 0},
+                },
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            },
+            "test.project.unique_orders_id": {
+                "name": "unique_orders_id",
+                "test_metadata": {"name": "unique", "namespace": None, "kwargs": {"column_name": "id"}},
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            },
+        }
+        results = [
+            {"unique_id": "test.project.dbt_utils_accepted_range_orders_amount", "status": "pass"},
+            {"unique_id": "test.project.unique_orders_id", "status": "pass"},
+        ]
+        ctx, nodes = self._context(
+            tests,
+            results,
+            {
+                "test.project.dbt_utils_accepted_range_orders_amount": ["model.project.orders"],
+                "test.project.unique_orders_id": ["model.project.orders"],
+            },
+        )
+
+        assertions = processor.parse_assertions(ctx, nodes)["model.project.orders"]
+
+        assert [a.assertion for a in assertions] == ["dbt_utils.accepted_range", "unique"]
+
     def test_singular_test_with_parent_has_all_test_fields(self, processor):
         tests = {
             "test.project.assert_positive_amounts": {
@@ -2039,3 +2218,71 @@ def test_dbt_test_content_is_none_when_empty():
 )
 def test_dbt_test_severity(test_node, expected):
     assert dbt_test_severity(test_node) == expected
+
+
+class TestSharedTestBuilders:
+    """The Assertion and TestExecution that every processor builds come from one place."""
+
+    NODE = {
+        "name": "not_null_orders_id",
+        "test_metadata": {
+            "name": "not_null",
+            "kwargs": {"column_name": "id", "model": "{{ ref('orders') }}"},
+        },
+        "config": {"severity": "WARN", "warn_if": ">5"},
+        "description": "Order ids are set.",
+    }
+
+    def build(self, **kwargs):
+        kwargs = {
+            "name_fallback": "test.p.t",
+            "status": "fail",
+            "failures": 7,
+            "content": "select 1",
+        } | kwargs
+        return build_dbt_assertion(self.NODE, **kwargs), build_dbt_test_execution(self.NODE, **kwargs)
+
+    def test_both_facets_describe_the_test_the_same_way(self):
+        assertion, execution = self.build()
+
+        assert (assertion.assertion, assertion.name, assertion.severity) == (
+            execution.type,
+            execution.name,
+            execution.severity,
+        )
+        assert (assertion.assertion, assertion.name, assertion.severity) == (
+            "not_null",
+            "not_null_orders_id",
+            "warn",
+        )
+        assert (assertion.status, execution.status) == ("fail", "fail")
+        assert (assertion.actual, assertion.expected) == (execution.actual, execution.expected) == ("7", ">5")
+        assert (assertion.content, assertion.contentType) == (execution.content, execution.contentType)
+        assert (assertion.params, execution.params) == ({"column_name": "id"}, {"column_name": "id"})
+        assert assertion.description == execution.description == "Order ids are set."
+        assert assertion.column == "id"
+
+    def test_unique_id_stands_in_for_a_missing_name(self):
+        assertion = build_dbt_assertion({}, name_fallback="test.p.t", status="pass")
+        execution = build_dbt_test_execution({}, name_fallback="test.p.t", status="pass")
+
+        assert (assertion.name, execution.name) == ("test.p.t", "test.p.t")
+        assert (assertion.assertion, assertion.severity) == ("singular", "error")
+        assert assertion.contentType is None and execution.contentType is None
+
+    @pytest.mark.parametrize(
+        "status, success, has_counts",
+        [("pass", True, True), ("fail", False, True), ("error", False, False), ("skip", False, False)],
+    )
+    def test_only_a_test_that_ran_has_failure_counts(self, status, success, has_counts):
+        assertion, execution = self.build(status=status, failures=0)
+
+        assert assertion.success is success
+        assert (assertion.status, execution.status) == (status, status)
+        assert (assertion.actual is not None, execution.actual is not None) == (has_counts, has_counts)
+        assert (assertion.expected is not None, execution.expected is not None) == (has_counts, has_counts)
+
+    def test_no_failure_count_leaves_actual_and_expected_unset(self):
+        assertion, execution = self.build(failures=None)
+
+        assert (assertion.actual, assertion.expected, execution.actual, execution.expected) == (None,) * 4

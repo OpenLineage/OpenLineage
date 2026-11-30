@@ -29,11 +29,9 @@ from openlineage.common.provider.dbt.local import DbtLocalArtifactProcessor
 from openlineage.common.provider.dbt.processor import (
     Adapter,
     ModelNode,
+    build_dbt_assertion,
+    build_dbt_test_execution,
     dbt_test_content,
-    dbt_test_params,
-    dbt_test_severity,
-    dbt_test_type,
-    expected_from_test_config,
 )
 from openlineage.common.provider.dbt.utils import (
     __version__ as openlineage_version,
@@ -220,42 +218,37 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
     def _get_assertion(
         self,
         node_id: str,
-        success: bool,
+        *,
+        status: str,
         num_failures: int | None = None,
         compiled_sql: str | None = None,
     ) -> dq.Assertion | None:
-        """The assertion of a data test; ``compiled_sql`` is the SQL it ran, when captured during the run."""
+        """The assertion of a data test.
+
+        ``status`` is the facet status (see ``dbt_test_status``); ``compiled_sql`` is the SQL the test ran,
+        when captured during the run.
+        """
         manifest_test_node = self.compiled_manifest["nodes"][node_id]
-        config = manifest_test_node.get("config") or {}
-        severity = dbt_test_severity(manifest_test_node)
-
-        actual = str(num_failures) if num_failures is not None else None
-        expected = expected_from_test_config(config, severity) if num_failures is not None else None
-
-        assertion = dq.Assertion(
-            assertion=dbt_test_type(manifest_test_node),
-            # The unique_id stands in for a name, as in the test facet, so both facets join on it.
-            name=manifest_test_node.get("name") or node_id,
-            success=success,
-            column=get_from_nullable_chain(manifest_test_node, ["test_metadata", "kwargs", "column_name"])
-            or manifest_test_node.get("column_name"),
-            severity=severity,
-            actual=actual,
-            expected=expected,
-            description=manifest_test_node.get("description") or None,
+        return build_dbt_assertion(
+            manifest_test_node,
+            name_fallback=node_id,
+            status=status,
+            failures=num_failures,
             content=compiled_sql or dbt_test_content(manifest_test_node),
         )
-        if assertion.content:
-            assertion.contentType = "sql"
-        if params := dbt_test_params(manifest_test_node):
-            assertion.params = params
-        return assertion
 
     def _test_datasets_with_assertion(
-        self, test_node_id: str, success: bool, num_failures: int | None, compiled_sql: str | None = None
+        self,
+        test_node_id: str,
+        *,
+        status: str,
+        num_failures: int | None = None,
+        compiled_sql: str | None = None,
     ) -> list[InputDataset] | None:
         """The datasets a data test checks, each with the test's assertion; None when it has no assertion."""
-        assertion = self._get_assertion(test_node_id, success, num_failures, compiled_sql)
+        assertion = self._get_assertion(
+            test_node_id, status=status, num_failures=num_failures, compiled_sql=compiled_sql
+        )
         if assertion is None:
             return None
         assertion_facet = dq.DataQualityAssertionsDatasetFacet(assertions=[assertion])
@@ -269,35 +262,29 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         ]
 
     def _singular_test_facet(
-        self, test_node_id: str, success: bool, num_failures: int | None, compiled_sql: str | None = None
+        self,
+        test_node_id: str,
+        *,
+        status: str,
+        num_failures: int | None = None,
+        compiled_sql: str | None = None,
     ) -> test_run.TestRunFacet | None:
         """The test facet of a singular test (a plain SQL file).
 
         Generic tests (not_null, unique, etc.) have test_metadata and are covered by the dataQualityAssertions
-        facet on the dataset they check. ``compiled_sql`` is the SQL the test ran, when captured during the
-        run.
+        facet on the dataset they check. ``status`` and ``compiled_sql`` are as for ``_get_assertion``.
         """
         test_node = self._node_metadata(test_node_id)
         # Without its manifest entry a generic test can't be told from a singular one.
         if not test_node or test_node.get("test_metadata") is not None:
             return None
-        config = test_node.get("config") or {}
-        severity = dbt_test_severity(test_node)
-        test_execution = test_run.TestExecution(
-            # A singular test's unique_id is the job name of its run and is in the dbt_node job facet.
-            name=test_node.get("name") or test_node_id,
-            status="pass" if success else "fail",
-            severity=severity,
-            type=dbt_test_type(test_node),
+        test_execution = build_dbt_test_execution(
+            test_node,
+            name_fallback=test_node_id,
+            status=status,
+            failures=num_failures,
             content=compiled_sql or dbt_test_content(test_node),
         )
-        if test_execution.content:
-            test_execution.contentType = "sql"
-        if description := test_node.get("description"):
-            test_execution.description = description
-        if num_failures is not None:
-            test_execution.actual = str(num_failures)
-            test_execution.expected = expected_from_test_config(config, severity)
         return test_run.TestRunFacet(tests=[test_execution])
 
     def _setup_dbt_run_metadata(self, start_event):

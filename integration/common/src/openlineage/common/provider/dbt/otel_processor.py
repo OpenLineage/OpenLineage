@@ -779,7 +779,12 @@ class DbtOtelProcessor(DbtLiveProcessor):
         test_outcome = test_detail.get("test_outcome")
         failing_rows = test_detail.get("failing_rows")
         failing_rows = int(failing_rows) if failing_rows is not None else None
-        if failing_rows is None and outcome == NODE_OUTCOME_SUCCESS and unique_id.startswith("test."):
+        if (
+            failing_rows is None
+            and outcome == NODE_OUTCOME_SUCCESS
+            and unique_id.startswith("test.")
+            and test_outcome not in (TEST_OUTCOME_FAILED, TEST_OUTCOME_WARNED)
+        ):
             # A passing test reports an empty node_test_detail: no failing rows.
             failing_rows = 0
 
@@ -796,7 +801,10 @@ class DbtOtelProcessor(DbtLiveProcessor):
             error_message = node.error_message or node.failed_query_message or record.status_message
         elif outcome == NODE_OUTCOME_SKIPPED:
             # Ephemeral models end as a no-op skip; dbt Core v1 reported them as successful.
-            no_op = attributes.get("node_skip_reason") == NODE_SKIP_REASON_NO_OP
+            # A skipped test did not run, so a no-op skip applies to other nodes only.
+            no_op = attributes.get("node_skip_reason") == NODE_SKIP_REASON_NO_OP and not unique_id.startswith(
+                "test."
+            )
             event_type = RunState.COMPLETE if no_op else RunState.ABORT
         elif outcome == NODE_OUTCOME_CANCELED:
             event_type = RunState.ABORT
@@ -814,23 +822,34 @@ class DbtOtelProcessor(DbtLiveProcessor):
             inputs, outputs = self._node_end_datasets(
                 unique_id, self._output_node(node), event_type, self._compiled_sql(node)
             )
-        # Assertions only for tests that ran; a passing test has an empty node_test_detail.
-        if unique_id.startswith("test.") and outcome in (NODE_OUTCOME_SUCCESS, NODE_OUTCOME_ERROR):
-            success = outcome == NODE_OUTCOME_SUCCESS and test_outcome not in (
-                TEST_OUTCOME_FAILED,
-                TEST_OUTCOME_WARNED,
-            )
+        # A passing test has an empty node_test_detail. A test that errored reports status "error", and a
+        # skipped one (its event is ABORT) reports "skip"; a canceled one has no result to report.
+        if unique_id.startswith("test.") and outcome in (
+            NODE_OUTCOME_SUCCESS,
+            NODE_OUTCOME_ERROR,
+            NODE_OUTCOME_SKIPPED,
+        ):
+            if outcome == NODE_OUTCOME_SKIPPED:
+                status = "skip"
+            elif outcome == NODE_OUTCOME_ERROR:
+                status = "error"
+            elif test_outcome in (TEST_OUTCOME_FAILED, TEST_OUTCOME_WARNED):
+                status = "fail"
+            else:
+                status = "pass"
             if self._has_manifest_entry(unique_id):
                 # The manifest comes from `dbt parse`, so its test nodes hold Jinja, not the SQL that ran.
                 compiled_sql = self._compiled_sql(node)
                 # A test that checks no dataset gets no inputs, as in structured-logs mode.
                 if (
                     test_inputs := self._test_datasets_with_assertion(
-                        unique_id, success, failing_rows, compiled_sql
+                        unique_id, status=status, num_failures=failing_rows, compiled_sql=compiled_sql
                     )
                 ) is not None:
                     inputs = test_inputs
-                if test_facet := self._singular_test_facet(unique_id, success, failing_rows, compiled_sql):
+                if test_facet := self._singular_test_facet(
+                    unique_id, status=status, num_failures=failing_rows, compiled_sql=compiled_sql
+                ):
                     run_facets["test"] = test_facet
 
         if extraction_error := self._get_extraction_error_facet(unique_id):

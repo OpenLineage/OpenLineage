@@ -183,6 +183,116 @@ def dbt_test_severity(test_node: dict) -> str:
     return ((test_node.get("config") or {}).get("severity") or "error").lower()
 
 
+def dbt_test_status(dbt_status: str | None) -> str:
+    """The ``status`` of the test facets for a dbt test result status; unknown values are ``error``."""
+    # dbt reports a failing test as ``fail`` or, with severity ``warn``, as ``warn``; ``error`` means
+    # the test query itself failed.
+    statuses = {
+        "pass": "pass",
+        "success": "pass",
+        "fail": "fail",
+        "warn": "fail",
+        "error": "error",
+        "runtime error": "error",
+        "skipped": "skip",
+    }
+    return statuses.get((dbt_status or "").lower(), "error")
+
+
+def dbt_test_blocks_pipeline(status: str, severity: str | None) -> bool:
+    """Whether a test result fails the run, as dbt decides it.
+
+    An error always does; a failure does unless its severity is warn.
+    """
+    if status == "error":
+        return True
+    return status == "fail" and (severity or "error").lower() != "warn"
+
+
+def _failure_counts(
+    status: str, failures: int | None, severity: str, config: dict
+) -> tuple[str | None, str | None]:
+    """The ``actual`` and ``expected`` failure counts of a test.
+
+    Only a test that ran (``pass`` or ``fail``) has them: an errored or skipped test found no rows, so
+    reporting ``0`` would read as a clean check.
+    """
+    if failures is None or status not in ("pass", "fail"):
+        return None, None
+    return str(failures), expected_from_test_config(config, severity)
+
+
+def build_dbt_assertion(
+    test_node: dict,
+    *,
+    name_fallback: str,
+    status: str,
+    failures: int | None = None,
+    content: str | None = None,
+) -> data_quality_assertions_dataset.Assertion:
+    """The ``dataQualityAssertions`` assertion of a dbt data test, for every processor.
+
+    ``status`` is the facet status (see ``dbt_test_status``), ``failures`` the count of violating rows when
+    the test ran, ``content`` the SQL it ran. ``name_fallback`` (the test's unique_id) stands in for a missing
+    name, as in the test facet, so both facets join on it.
+    """
+    config = test_node.get("config") or {}
+    severity = dbt_test_severity(test_node)
+    actual, expected = _failure_counts(status, failures, severity, config)
+    assertion = data_quality_assertions_dataset.Assertion(
+        assertion=dbt_test_type(test_node),
+        name=test_node.get("name") or name_fallback,
+        success=status == "pass",
+        status=status,
+        column=get_from_nullable_chain(test_node, ["test_metadata", "kwargs", "column_name"])
+        or test_node.get("column_name"),
+        severity=severity,
+        actual=actual,
+        expected=expected,
+        description=test_node.get("description") or None,
+        content=content,
+    )
+    if assertion.content:
+        assertion.contentType = "sql"
+    if params := dbt_test_params(test_node):
+        assertion.params = params
+    return assertion
+
+
+def build_dbt_test_execution(
+    test_node: dict,
+    *,
+    name_fallback: str,
+    status: str,
+    failures: int | None = None,
+    content: str | None = None,
+) -> test_run.TestExecution:
+    """The ``test`` run facet's execution of a dbt data test, for every processor.
+
+    Arguments are as for ``build_dbt_assertion``; a singular test's unique_id is its ``name_fallback``.
+    """
+    config = test_node.get("config") or {}
+    severity = dbt_test_severity(test_node)
+    actual, expected = _failure_counts(status, failures, severity, config)
+    execution = test_run.TestExecution(
+        name=test_node.get("name") or name_fallback,
+        status=status,
+        severity=severity,
+        type=dbt_test_type(test_node),
+        content=content,
+    )
+    if execution.content:
+        execution.contentType = "sql"
+    if actual is not None:
+        execution.actual = actual
+        execution.expected = expected
+    if params := dbt_test_params(test_node):
+        execution.params = params
+    if desc := test_node.get("description"):
+        execution.description = desc
+    return execution
+
+
 @attr.define
 class ModelNode:
     # in reality Literal["model", "test", "snapshot", "source", "seed"]
@@ -209,6 +319,7 @@ class DbtRunResult:
     start: RunEvent
     complete: RunEvent | None = None
     fail: RunEvent | None = None
+    abort: RunEvent | None = None
 
 
 @attr.define
@@ -216,9 +327,11 @@ class DbtEvents:
     starts: list[RunEvent] = attr.field(factory=list)
     completes: list[RunEvent] = attr.field(factory=list)
     fails: list[RunEvent] = attr.field(factory=list)
+    # Nodes that did not run, such as skipped tests.
+    aborts: list[RunEvent] = attr.field(factory=list)
 
     def events(self):
-        return self.starts + self.completes + self.fails
+        return self.starts + self.completes + self.fails + self.aborts
 
     def add(self, item: DbtRunResult | None):
         if not item:
@@ -228,12 +341,15 @@ class DbtEvents:
             self.completes.append(item.complete)
         if item.fail:
             self.fails.append(item.fail)
+        if item.abort:
+            self.aborts.append(item.abort)
 
     def __iadd__(self, other):
         if isinstance(other, DbtEvents):
             self.starts += other.starts
             self.completes += other.completes
             self.fails += other.fails
+            self.aborts += other.aborts
             return self
         raise NotImplementedError
 
@@ -583,14 +699,19 @@ class DbtArtifactProcessor:
                 run_facets["tags"] = tags_facet
 
             run_id = str(generate_new_uuid())
-            # The aggregate per-model test event is FAIL when any of its assertions failed.
-            # Warn-severity failures count as success so they don't block the pipeline,
-            # mirroring dbt's own success/failure semantics.
-            status = (
-                "success"
-                if all(a.success or (a.severity or "").lower() == "warn" for a in node_assertions)
-                else "error"
-            )
+            # The aggregate per-model test event is FAIL when any of its tests failed the run as dbt
+            # decides it (warn-severity failures don't), ABORT when none of its tests ran, and COMPLETE
+            # otherwise. Skipped tests stay in the facet with status "skip".
+            executed = [a for a in node_assertions if a.status != "skip"]
+            if not executed:
+                status = "skipped"
+            elif any(
+                dbt_test_blocks_pipeline(a.status or ("pass" if a.success else "fail"), a.severity)
+                for a in executed
+            ):
+                status = "error"
+            else:
+                status = "success"
             events.add(
                 self.to_openlineage_events(
                     status,
@@ -630,10 +751,15 @@ class DbtArtifactProcessor:
             inputs = self._resolve_test_inputs(run["unique_id"], parent_map, manifest_nodes)
             test_obj = self._build_test_execution(run, test_node, inputs)
 
-            # A test run "succeeds" (does not block the pipeline) when status is
-            # "pass" or "warn". The warn/error severity distinction is captured in
-            # TestExecution.severity — "warn" tests don't raise the run-level error.
-            run_status = "success" if run["status"] in {"pass", "warn"} else "error"
+            # A test run "succeeds" when dbt reports it as "pass" or "warn"; the warn/error severity
+            # distinction is captured in TestExecution.severity. A skipped test (e.g. after an
+            # upstream failure in `dbt build`) did not run, so its run is ABORT.
+            if test_obj.status == "skip":
+                run_status = "skipped"
+            elif (run["status"] or "").lower() in {"pass", "success", "warn"}:
+                run_status = "success"
+            else:
+                run_status = "error"
 
             run_facets_per_test: dict[str, RunFacet] = {
                 "test": test_run.TestRunFacet(tests=[test_obj]),
@@ -699,33 +825,13 @@ class DbtArtifactProcessor:
         Type, SQL content, params and description are set whether or not the test
         has parent datasets; ``inputs`` is kept for backwards compatibility.
         """
-        config = test_node.get("config") or {}
-        severity = dbt_test_severity(test_node)
-
-        obj = test_run.TestExecution(
-            # A singular test's unique_id is the job name of its run and is in the dbt_node job facet.
-            name=test_node.get("name") or run["unique_id"],
-            status="pass" if run["status"] == "pass" else "fail",
-            severity=severity,
-            type=dbt_test_type(test_node),
+        return build_dbt_test_execution(
+            test_node,
+            name_fallback=run["unique_id"],
+            status=dbt_test_status(run["status"]),
+            failures=run.get("failures"),
             content=dbt_test_content(test_node, run),
         )
-        if obj.content:
-            obj.contentType = "sql"
-
-        # dbt reports the count of violating rows as `failures` in run_results.json.
-        # `expected` mirrors the test's error_if/warn_if threshold (default "!= 0" → "0").
-        failures = run.get("failures")
-        if failures is not None:
-            obj.actual = str(failures)
-            obj.expected = expected_from_test_config(config, severity)
-
-        if params := dbt_test_params(test_node):
-            obj.params = params
-        if desc := test_node.get("description"):
-            obj.description = desc
-
-        return obj
 
     @staticmethod
     def _tested_node_type(unique_id: str) -> str | None:
@@ -788,30 +894,13 @@ class DbtArtifactProcessor:
                 )
                 continue
 
-            config = test_node.get("config") or {}
-            severity = dbt_test_severity(test_node)
-
-            failures = run.get("failures")
-            actual = str(failures) if failures is not None else None
-            expected = expected_from_test_config(config, severity) if failures is not None else None
-
-            assertion = data_quality_assertions_dataset.Assertion(
-                assertion=dbt_test_type(test_node),
-                # The unique_id stands in for a name, as in the test facet, so both facets join on it.
-                name=test_node.get("name") or run["unique_id"],
-                success=True if run["status"] == "pass" else False,
-                column=get_from_nullable_chain(test_node, ["test_metadata", "kwargs", "column_name"])
-                or test_node.get("column_name"),
-                severity=severity,
-                actual=actual,
-                expected=expected,
-                description=test_node.get("description") or None,
+            assertion = build_dbt_assertion(
+                test_node,
+                name_fallback=run["unique_id"],
+                status=dbt_test_status(run["status"]),
+                failures=run.get("failures"),
                 content=dbt_test_content(test_node, run),
             )
-            if assertion.content:
-                assertion.contentType = "sql"
-            if params := dbt_test_params(test_node):
-                assertion.params = params
             for tested_node_id in tested_node_ids:
                 assertions[tested_node_id].append(assertion)
         return assertions  # type: ignore
@@ -861,6 +950,20 @@ class DbtArtifactProcessor:
                 start,
                 fail=RunEvent(
                     eventType=RunState.FAIL,
+                    eventTime=completed_at,
+                    run=run,
+                    job=job,
+                    producer=self.producer,
+                    inputs=inputs,
+                    outputs=[],
+                ),
+            )
+        elif status == "skipped":
+            # The node did not run, e.g. a test skipped because an upstream node failed in `dbt build`.
+            return DbtRunResult(
+                start,
+                abort=RunEvent(
+                    eventType=RunState.ABORT,
                     eventTime=completed_at,
                     run=run,
                     job=job,

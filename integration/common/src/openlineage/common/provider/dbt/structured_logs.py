@@ -32,6 +32,7 @@ from openlineage.common.provider.dbt.live_events import (  # noqa: F401 - re-exp
 from openlineage.common.provider.dbt.processor import (
     ModelNode,
     UnsupportedDbtCommand,
+    dbt_test_status,
 )
 from openlineage.common.provider.dbt.utils import (
     DBT_LOG_FILE_MAX_BYTES,
@@ -557,19 +558,23 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
                 node_unique_id, self._get_output_node(node_unique_id), event_type
             )
 
-        if resource_type == "test":
-            success = node_status == "pass"
+        # A node with an unknown status has no test result to report, as in the OTEL processor.
+        if resource_type == "test" and event_type != RunState.OTHER:
+            # A skipped test reports status "skip" (its event is ABORT); a test whose query failed, "error".
+            status = dbt_test_status(node_status)
             # Structured-log NodeFinished events name the count `num_failures`
             # (run_results.json calls the same value `failures`).
             num_failures = (event["data"].get("run_result") or {}).get("num_failures")
             compiled_sql = self._compiled_test_sql(node_unique_id)
             if (
                 test_inputs := self._test_datasets_with_assertion(
-                    node_unique_id, success, num_failures, compiled_sql
+                    node_unique_id, status=status, num_failures=num_failures, compiled_sql=compiled_sql
                 )
             ) is not None:
                 inputs = test_inputs
-            if test_facet := self._singular_test_facet(node_unique_id, success, num_failures, compiled_sql):
+            if test_facet := self._singular_test_facet(
+                node_unique_id, status=status, num_failures=num_failures, compiled_sql=compiled_sql
+            ):
                 run_facets["test"] = test_facet
 
         if extraction_error := self._get_extraction_error_facet(node_unique_id):
