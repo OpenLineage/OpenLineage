@@ -217,10 +217,19 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
 
     @handle_keyerror
     def _get_assertion(
-        self, node_id: str, success: bool, num_failures: int | None = None
+        self,
+        node_id: str,
+        success: bool,
+        num_failures: int | None = None,
+        status: str | None = None,
     ) -> dq.Assertion | None:
+        """The assertion of a data test.
+
+        ``status`` is the facet status; it defaults to pass/fail from ``success``.
+        """
         manifest_test_node = self.compiled_manifest["nodes"][node_id]
         node_columns = manifest_test_node.get("test_metadata") or manifest_test_node
+        status = status or ("pass" if success else "fail")
         config = manifest_test_node.get("config") or {}
         severity = dbt_test_severity(manifest_test_node)
 
@@ -230,7 +239,8 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         assertion = dq.Assertion(
             assertion=dbt_test_type(manifest_test_node),
             name=manifest_test_node.get("name"),
-            success=success,
+            success=status == "pass",
+            status=status,
             column=get_from_nullable_chain(node_columns, ["kwargs", "column_name"])
             or manifest_test_node.get("column_name"),
             severity=severity,
@@ -246,10 +256,14 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         return assertion
 
     def _test_datasets_with_assertion(
-        self, test_node_id: str, success: bool, num_failures: int | None
+        self,
+        test_node_id: str,
+        success: bool,
+        num_failures: int | None,
+        status: str | None = None,
     ) -> list[InputDataset] | None:
         """The datasets a data test checks, each with the test's assertion; None when it has no assertion."""
-        assertion = self._get_assertion(test_node_id, success, num_failures)
+        assertion = self._get_assertion(test_node_id, success, num_failures, status)
         if assertion is None:
             return None
         assertion_facet = dq.DataQualityAssertionsDatasetFacet(assertions=[assertion])
@@ -263,12 +277,17 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         ]
 
     def _singular_test_facet(
-        self, test_node_id: str, success: bool, num_failures: int | None
+        self,
+        test_node_id: str,
+        success: bool,
+        num_failures: int | None,
+        status: str | None = None,
     ) -> test_run.TestRunFacet | None:
         """The test facet of a singular test (a plain SQL file).
 
         Generic tests (not_null, unique, etc.) have test_metadata and are covered by the dataQualityAssertions
-        facet on the dataset they check.
+        facet on the dataset they check. ``status`` is the facet status; it defaults to pass/fail
+        from ``success``.
         """
         test_node = self._node_metadata(test_node_id)
         if test_node.get("test_metadata") is not None:
@@ -278,7 +297,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         test_execution = test_run.TestExecution(
             # The test's unique_id is the job name of its run and is in the dbt_node job facet.
             name=test_node.get("name") or test_node_id,
-            status="pass" if success else "fail",
+            status=status or ("pass" if success else "fail"),
             severity=severity,
             type=dbt_test_type(test_node),
             content=dbt_test_content(test_node),

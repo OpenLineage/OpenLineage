@@ -279,6 +279,45 @@ def test_singular_test(build_jobs):
     assert tests[0]["name"] == "assert_positive_amounts"
 
 
+def _with_test_outcome(unique_id: str, outcome: str) -> list[str]:
+    """The recorded build, with the RUN-phase end record of one test node reporting ``outcome``."""
+    lines = []
+    for line in fixture_lines():
+        record = json.loads(line)
+        attributes = record.get("attributes") or {}
+        if (
+            attributes.get("unique_id") == unique_id
+            and record.get("record_type") == "SpanEnd"
+            and record.get("event_type", "").endswith(".NodeEvaluated")
+            and attributes.get("phase") == "EXECUTION_PHASE_RUN"
+        ):
+            attributes["node_outcome"] = outcome
+            attributes.pop("node_test_detail", None)
+            line = json.dumps(record)
+        lines.append(line)
+    return lines
+
+
+@pytest.mark.parametrize(
+    "outcome, event_type, status",
+    [("NODE_OUTCOME_SKIPPED", "ABORT", "skip"), ("NODE_OUTCOME_ERROR", "FAIL", "error")],
+)
+def test_test_that_did_not_produce_a_result(outcome, event_type, status):
+    generic = "test.otel_jaffle.unique_stg_customers_customer_id.c7614daada"
+    singular = "test.otel_jaffle.assert_positive_amounts"
+
+    generic_jobs = by_job(replay(make_processor(), _with_test_outcome(generic, outcome)))
+    singular_jobs = by_job(replay(make_processor(), _with_test_outcome(singular, outcome)))
+
+    assert generic_jobs[generic][-1]["eventType"] == event_type
+    assertion = _assertion(generic_jobs[generic])
+    assert (assertion["status"], assertion["success"], assertion["actual"]) == (status, False, None)
+
+    assert singular_jobs[singular][-1]["eventType"] == event_type
+    (test,) = singular_jobs[singular][-1]["run"]["facets"]["test"]["tests"]
+    assert (test["name"], test["type"], test["status"]) == ("assert_positive_amounts", "singular", status)
+
+
 def test_unit_tests(build_jobs):
     passing = build_jobs["unit_test.otel_jaffle.stg_customers.ut_stg_customers_renames"]
     failing = build_jobs["unit_test.otel_jaffle.active_customers.ut_active_customers_wrong_expectation"]

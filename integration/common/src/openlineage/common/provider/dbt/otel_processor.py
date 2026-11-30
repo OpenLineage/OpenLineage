@@ -806,15 +806,27 @@ class DbtOtelProcessor(DbtLiveProcessor):
             inputs, outputs = self._node_end_datasets(
                 unique_id, self._output_node(node), event_type, self._compiled_sql(node)
             )
-        # Assertions only for tests that ran; a passing test has an empty node_test_detail.
-        if unique_id.startswith("test.") and outcome in (NODE_OUTCOME_SUCCESS, NODE_OUTCOME_ERROR):
-            success = outcome == NODE_OUTCOME_SUCCESS and test_outcome not in (
-                TEST_OUTCOME_FAILED,
-                TEST_OUTCOME_WARNED,
-            )
+        # A passing test has an empty node_test_detail. A test that errored reports status "error", and a
+        # skipped one (its event is ABORT) reports "skip"; a canceled one has no result to report.
+        if unique_id.startswith("test.") and outcome in (
+            NODE_OUTCOME_SUCCESS,
+            NODE_OUTCOME_ERROR,
+            NODE_OUTCOME_SKIPPED,
+        ):
+            if outcome == NODE_OUTCOME_SKIPPED:
+                status = "skip"
+            elif outcome == NODE_OUTCOME_ERROR:
+                status = "error"
+            elif test_outcome in (TEST_OUTCOME_FAILED, TEST_OUTCOME_WARNED):
+                status = "fail"
+            else:
+                status = "pass"
+            success = status == "pass"
             if self._has_manifest_entry(unique_id):
-                inputs = self._test_datasets_with_assertion(unique_id, success, failing_rows) or inputs
-                if test_facet := self._singular_test_facet(unique_id, success, failing_rows):
+                inputs = (
+                    self._test_datasets_with_assertion(unique_id, success, failing_rows, status) or inputs
+                )
+                if test_facet := self._singular_test_facet(unique_id, success, failing_rows, status):
                     run_facets["test"] = test_facet
 
         if extraction_error := self._get_extraction_error_facet(unique_id):
