@@ -517,8 +517,8 @@ class TestParseSeverity:
         assertion = assertions["model.project.my_model"][0]
         assert assertion.severity == "warn"
 
-    def test_severity_none_when_not_in_config(self, processor):
-        """Test that severity is None when not present in config."""
+    def test_severity_defaults_to_error_when_not_in_config(self, processor):
+        """Severity falls back to dbt's default, error, when not present in config."""
         nodes = {
             "test.project.test_unique_model_id": {
                 "test_metadata": {
@@ -546,10 +546,10 @@ class TestParseSeverity:
         assertions = processor.parse_assertions(context, nodes)
 
         assertion = assertions["model.project.my_model"][0]
-        assert assertion.severity is None
+        assert assertion.severity == "error"
 
-    def test_severity_none_when_config_missing(self, processor):
-        """Test that severity is None when config key is missing entirely."""
+    def test_severity_defaults_to_error_when_config_missing(self, processor):
+        """Severity falls back to dbt's default, error, when the config key is missing entirely."""
         nodes = {
             "test.project.test_unique_model_id": {
                 "test_metadata": {
@@ -577,7 +577,7 @@ class TestParseSeverity:
         assertions = processor.parse_assertions(context, nodes)
 
         assertion = assertions["model.project.my_model"][0]
-        assert assertion.severity is None
+        assert assertion.severity == "error"
 
 
 class TestParseSingularTests:
@@ -620,7 +620,9 @@ class TestParseSingularTests:
         assert "model.project.my_model" in assertions
         assert len(assertions["model.project.my_model"]) == 1
         assertion = assertions["model.project.my_model"][0]
-        assert assertion.assertion == "assert_no_future_dates"
+        # The classification of a singular test is "singular"; its name is in `name`.
+        assert assertion.assertion == "singular"
+        assert assertion.name == "assert_no_future_dates"
         assert assertion.success is True
         assert assertion.column is None
 
@@ -1480,7 +1482,8 @@ class TestDataTestFacetFields:
         per_test = [e for e in events.completes if e.job.name == "test.project.assert_positive_amounts"]
         assert [i.name for i in per_test[0].inputs] == ["db.sch.orders"]
         (execution,) = per_test[0].run.facets["test"].tests
-        assert execution.name == "test.project.assert_positive_amounts"
+        # The unique_id is the job name; the test facet names the test as dbt does.
+        assert execution.name == "assert_positive_amounts"
         assert execution.status == "fail"
         assert execution.severity == "warn"
         assert execution.type == "singular"
@@ -1490,3 +1493,39 @@ class TestDataTestFacetFields:
         assert execution.expected == "> 10"
         assert execution.actual == "12"
         assert execution.params == {}
+
+    def test_package_test_type_is_prefixed_with_its_package(self, processor):
+        tests = {
+            "test.project.dbt_utils_accepted_range_orders_amount": {
+                "name": "dbt_utils_accepted_range_orders_amount",
+                "test_metadata": {
+                    "name": "accepted_range",
+                    "namespace": "dbt_utils",
+                    "kwargs": {"column_name": "amount", "min_value": 0},
+                },
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            },
+            "test.project.unique_orders_id": {
+                "name": "unique_orders_id",
+                "test_metadata": {"name": "unique", "namespace": None, "kwargs": {"column_name": "id"}},
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            },
+        }
+        results = [
+            {"unique_id": "test.project.dbt_utils_accepted_range_orders_amount", "status": "pass"},
+            {"unique_id": "test.project.unique_orders_id", "status": "pass"},
+        ]
+        ctx, nodes = self._context(
+            tests,
+            results,
+            {
+                "test.project.dbt_utils_accepted_range_orders_amount": ["model.project.orders"],
+                "test.project.unique_orders_id": ["model.project.orders"],
+            },
+        )
+
+        assertions = processor.parse_assertions(ctx, nodes)["model.project.orders"]
+
+        assert [a.assertion for a in assertions] == ["dbt_utils.accepted_range", "unique"]

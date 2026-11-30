@@ -31,6 +31,8 @@ from openlineage.common.provider.dbt.processor import (
     ModelNode,
     dbt_test_content,
     dbt_test_params,
+    dbt_test_severity,
+    dbt_test_type,
     expected_from_test_config,
 )
 from openlineage.common.provider.dbt.utils import (
@@ -218,30 +220,19 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         self, node_id: str, success: bool, num_failures: int | None = None
     ) -> dq.Assertion | None:
         manifest_test_node = self.compiled_manifest["nodes"][node_id]
-        test_metadata = manifest_test_node.get("test_metadata")
-        if test_metadata:
-            name = test_metadata["name"]
-            column = get_from_nullable_chain(test_metadata, ["kwargs", "column_name"])
-        else:
-            # Singular test — no test_metadata, use node name directly
-            name = manifest_test_node["name"]
-            column = None
-
-        config = manifest_test_node.get("config", {})
-
-        # Extract severity, normalize to lowercase
-        severity = config.get("severity")
-        if severity:
-            severity = severity.lower()
+        node_columns = manifest_test_node.get("test_metadata") or manifest_test_node
+        config = manifest_test_node.get("config") or {}
+        severity = dbt_test_severity(manifest_test_node)
 
         actual = str(num_failures) if num_failures is not None else None
         expected = expected_from_test_config(config, severity) if num_failures is not None else None
 
         assertion = dq.Assertion(
-            assertion=name,
+            assertion=dbt_test_type(manifest_test_node),
             name=manifest_test_node.get("name"),
             success=success,
-            column=column,
+            column=get_from_nullable_chain(node_columns, ["kwargs", "column_name"])
+            or manifest_test_node.get("column_name"),
             severity=severity,
             actual=actual,
             expected=expected,
@@ -283,13 +274,17 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         if test_node.get("test_metadata") is not None:
             return None
         config = test_node.get("config") or {}
-        severity = (config.get("severity") or "error").lower()
+        severity = dbt_test_severity(test_node)
         test_execution = test_run.TestExecution(
-            name=test_node_id, status="pass" if success else "fail", severity=severity
+            # The test's unique_id is the job name of its run and is in the dbt_node job facet.
+            name=test_node.get("name") or test_node_id,
+            status="pass" if success else "fail",
+            severity=severity,
+            type=dbt_test_type(test_node),
+            content=dbt_test_content(test_node),
         )
-        test_execution.type = "singular"
-        test_execution.content = test_node.get("compiled_code") or test_node.get("raw_code")
-        test_execution.contentType = "sql"
+        if test_execution.content:
+            test_execution.contentType = "sql"
         if description := test_node.get("description"):
             test_execution.description = description
         if num_failures is not None:
