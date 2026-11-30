@@ -99,7 +99,7 @@ def test_create_and_emit_flow_event(adapter, flow_info, deployment_info, sample_
     assert event.run.facets["prefectDeployment"].deploymentId == "dep-123"
     assert event.run.facets["prefectDeployment"].name == "test_deploy"
     assert event.job.facets["jobType"].processingType == "BATCH"
-    assert event.job.facets["jobType"].integration == "Prefect"
+    assert event.job.facets["jobType"].integration == "PREFECT"
     assert event.job.facets["jobType"].jobType == "FLOW"
 
 
@@ -170,7 +170,7 @@ def test_create_and_emit_task_event(adapter, task_info, deployment_info):
     assert event.run.facets["processingEngine"].version == "3.7.6"
     assert event.run.facets["processingEngine"].name == "Prefect"
     assert event.job.facets["jobType"].processingType == "BATCH"
-    assert event.job.facets["jobType"].integration == "Prefect"
+    assert event.job.facets["jobType"].integration == "PREFECT"
     assert event.job.facets["jobType"].jobType == "TASK"
 
 
@@ -237,4 +237,4 @@ def test_adapter_initialization_with_client(mock_client):
 
 
 def test_producer_constant():
-    assert PRODUCER == "https://github.com/OpenLineage/openlineage/integration/prefect"
+    assert PRODUCER == "https://github.com/OpenLineage/OpenLineage/tree/1.56.0/integration/prefect"

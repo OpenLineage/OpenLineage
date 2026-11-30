@@ -104,16 +104,17 @@ def test_build_run_id_different_for_different_inputs(listener):
 
 
 @pytest.mark.parametrize(
-    ("run_name", "expected"),
+    ("run_name", "dynamic_key", "expected"),
     [
-        ("step-1", "step-1"),
-        ("step-2", "step-2"),
-        ("load-feed", "load-feed"),
-        ("fake_ingest-f83", "fake_ingest"),
+        ("step-1", None, "step-1"),
+        ("step-2", None, "step-2"),
+        ("load-feed", None, "load-feed"),
+        ("fake_ingest-f83", "f83cec7d-5dbd-4d66-badb-a48d3b415a1f", "fake_ingest"),
+        ("fake_ingest-f83", "a83cec7d-5dbd-4d66-badb-a48d3b415a1f", "fake_ingest-f83"),
     ],
 )
-def test_get_base_name_only_strips_prefect_suffix(listener, run_name, expected):
-    assert listener.get_base_name(run_name) == expected
+def test_get_base_name_only_strips_prefect_suffix(listener, run_name, dynamic_key, expected):
+    assert listener.get_base_name(run_name, dynamic_key) == expected
 
 
 # ========== Tests for get_deployment_info ==========
@@ -335,6 +336,7 @@ async def test_get_parent_runs_success(listener, mock_prefect_client):
 
     parent_task_run = MagicMock()
     parent_task_run.name = "parent_task-abc"
+    parent_task_run.dynamic_key = "abcdef00-1234-5678-90ab-cdef12345678"
     parent_task_run.start_time = datetime.fromisoformat("2026-07-06T11:04:46.467291+00:00")
     parent_task_run.flow_run_id = None
 
@@ -419,6 +421,7 @@ async def test_get_parent_runs_filters_non_task_inputs(listener, mock_prefect_cl
 
     parent_task_run = MagicMock()
     parent_task_run.name = "parent_task-abc"
+    parent_task_run.dynamic_key = "abcdef00-1234-5678-90ab-cdef12345678"
     parent_task_run.start_time = datetime.fromisoformat("2026-07-06T11:04:46.467291+00:00")
     parent_task_run.flow_run_id = UUID("123e4567-e89b-12d3-a456-426614174000")
 
@@ -468,10 +471,10 @@ async def test_collect_and_process_flow_runs_success(listener, sample_flow_event
 
 
 @pytest.mark.asyncio
-async def test_collect_and_process_flow_runs_closes_client_when_terminal_emit_fails(
+async def test_collect_and_process_flow_runs_does_not_close_client_when_terminal_emit_fails(
     listener, sample_flow_event, mock_adapter
 ):
-    """Test that terminal flow event processing closes the client after an emission failure."""
+    """Test that a failed terminal flow emission doesn't close the shared client."""
     mock_adapter.create_and_emit_flow_event.side_effect = RuntimeError("emit failed")
     deployment = DeploymentInfo(namespace="default", flow_run=MagicMock())
     flow_info = FlowInfo(
@@ -488,7 +491,7 @@ async def test_collect_and_process_flow_runs_closes_client_when_terminal_emit_fa
     ):
         await listener.collect_and_process_flow_runs("3.7.6", sample_flow_event, RunState.COMPLETE)
 
-    mock_adapter.client.close.assert_called_once_with()
+    mock_adapter.client.close.assert_not_called()
     assert not listener.related_deployment_info
     assert not listener.cached_flow_info
 
@@ -533,10 +536,10 @@ async def test_collect_and_process_task_runs_survives_parent_lookup_error(
 
 
 @pytest.mark.asyncio
-async def test_collect_and_process_task_runs_closes_client_when_terminal_emit_fails(
+async def test_collect_and_process_task_runs_does_not_close_client_when_terminal_emit_fails(
     listener, sample_task_event, mock_adapter
 ):
-    """Test that terminal task event processing closes the client after an emission failure."""
+    """Test that a failed terminal task emission doesn't close the shared client."""
     mock_adapter.create_and_emit_task_event.side_effect = RuntimeError("emit failed")
     deployment = DeploymentInfo(namespace="default", flow_run=MagicMock())
     flow_info = FlowInfo(
@@ -556,7 +559,7 @@ async def test_collect_and_process_task_runs_closes_client_when_terminal_emit_fa
     ):
         await listener.collect_and_process_task_runs("3.7.6", sample_task_event, RunState.COMPLETE)
 
-    mock_adapter.client.close.assert_called_once_with()
+    mock_adapter.client.close.assert_not_called()
 
 
 @pytest.mark.asyncio

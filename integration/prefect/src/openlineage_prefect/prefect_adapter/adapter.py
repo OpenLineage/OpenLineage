@@ -13,6 +13,7 @@ from openlineage.client.event_v2 import (
     Run,
     RunEvent,
     RunState,
+    set_producer,
 )
 from openlineage.client.facet_v2 import (
     error_message_run,
@@ -25,7 +26,9 @@ from openlineage.client.facet_v2 import (
 
 from openlineage_prefect.prefect_adapter.facets.run_facets import PrefectDeploymentRunFacet
 
-PRODUCER: str = "https://github.com/OpenLineage/openlineage/integration/prefect"
+__version__ = "1.56.0"
+PRODUCER = f"https://github.com/OpenLineage/OpenLineage/tree/{__version__}/integration/prefect"
+set_producer(PRODUCER)
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -107,7 +110,7 @@ class PrefectOpenLineageAdapter:
 
         job_facets = {
             "jobType": job_type_job.JobTypeJobFacet(
-                processingType="BATCH", integration="Prefect", jobType="FLOW"
+                processingType="BATCH", integration="PREFECT", jobType="FLOW"
             )
         }
 
@@ -191,7 +194,7 @@ class PrefectOpenLineageAdapter:
 
         job_facets = {
             "jobType": job_type_job.JobTypeJobFacet(
-                processingType="BATCH", integration="Prefect", jobType="TASK"
+                processingType="BATCH", integration="PREFECT", jobType="TASK"
             )
         }
 

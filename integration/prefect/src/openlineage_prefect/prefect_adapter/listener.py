@@ -6,7 +6,6 @@ import dataclasses
 import json
 import logging
 import os
-import re
 from collections import OrderedDict
 from datetime import datetime
 
@@ -88,11 +87,9 @@ class PrefectOpenLineageListener:
             )
         )
 
-    def get_base_name(self, run_name: str) -> str:
-        """
-        Removes auto-generated unique suffixes from a Prefect task run name.
-        """
-        return re.sub(r"-[a-f0-9]{3}$", "", run_name)
+    def get_base_name(self, run_name: str, dynamic_key: str | None) -> str:
+        suffix = f"-{str(dynamic_key)[:3]}" if dynamic_key else None
+        return run_name.removesuffix(suffix) if suffix and run_name.endswith(suffix) else run_name
 
     async def get_deployment_info(self, flow_run_id: str) -> DeploymentInfo:
         """
@@ -132,11 +129,9 @@ class PrefectOpenLineageListener:
         Retrieves the start time, name and namespace for a given flow run.
         """
         flow_id = flow_run.flow_id
-        flow = await self.client.read_flow(flow_id)
-        if FLOW_NAME_TYPE == "flow":
-            flow_name = flow.name
-        elif FLOW_NAME_TYPE == "flow-run":
-            flow_name = flow_run.name
+        flow_name = (
+            flow_run.name if FLOW_NAME_TYPE == "flow-run" else (await self.client.read_flow(flow_id)).name
+        )
 
         return FlowInfo(
             start_time=flow_run.start_time,
@@ -230,7 +225,7 @@ class PrefectOpenLineageListener:
                 try:
                     parent_run = await self.client.read_task_run(task_run_id)
                     if TASK_NAME_TYPE == "base":
-                        parent_name = self.get_base_name(parent_run.name)
+                        parent_name = self.get_base_name(parent_run.name, parent_run.dynamic_key)
                     elif TASK_NAME_TYPE == "full":
                         parent_name = parent_run.name
 
@@ -302,7 +297,6 @@ class PrefectOpenLineageListener:
 
                 else:
                     related_deployment_info = await self.get_deployment_info(flow_run_id)
-                    self._cache_related_deployment_info(flow_run_id, related_deployment_info)
                     flow_info = await self.get_flow_info(related_deployment_info.flow_run)
                     if flow_info.start_time is None:
                         logger.info(
@@ -311,6 +305,7 @@ class PrefectOpenLineageListener:
                             event_state,
                         )
                         continue
+                    self._cache_related_deployment_info(flow_run_id, related_deployment_info)
                     self.cached_flow_info[flow_run_id] = flow_info
 
                 try:
@@ -348,7 +343,6 @@ class PrefectOpenLineageListener:
                     if event_state in [RunState.COMPLETE, RunState.FAIL, RunState.ABORT]:
                         self.related_deployment_info.pop(flow_run_id, None)
                         self.cached_flow_info.pop(flow_run_id, None)
-                        self.ol_adapter.client.close()
 
     def process_task_run_event(self, event: Event, event_state: RunState):
         event_time = event.occurred
@@ -369,7 +363,9 @@ class PrefectOpenLineageListener:
             else ""
         )
         task_name = (
-            self.get_base_name(event.resource.name) if TASK_NAME_TYPE == "base" else event.resource.name
+            self.get_base_name(event.resource.name, task_run.get("dynamic_key"))
+            if TASK_NAME_TYPE == "base"
+            else event.resource.name
         )
         return {
             "event_time": event_time,
@@ -392,7 +388,7 @@ class PrefectOpenLineageListener:
         ]
         return DatasetInfo(input_datasets=input_datasets, output_datasets=output_datasets)
 
-    async def collect_and_process_task_runs(  # NOQA: C901
+    async def collect_and_process_task_runs(
         self, prefect_version: str, event: Event, event_state: RunState
     ) -> None:
         """Retrieves the task runs for a given event and emits OpenLineage events."""
@@ -478,18 +474,14 @@ class PrefectOpenLineageListener:
             state_msg=task_run_data["prefect_state_msg"],
         )
 
-        try:
-            await asyncio.to_thread(
-                self.ol_adapter.create_and_emit_task_event,
-                task_info=task_info,
-                flow_run_id=ol_flow_run_id,
-                flow_name=flow_info.name,
-                deployment=related_deployment_info,
-                datasets=dataset_info,
-            )
-        finally:
-            if event_state in [RunState.COMPLETE, RunState.FAIL, RunState.ABORT]:
-                self.ol_adapter.client.close()
+        await asyncio.to_thread(
+            self.ol_adapter.create_and_emit_task_event,
+            task_info=task_info,
+            flow_run_id=ol_flow_run_id,
+            flow_name=flow_info.name,
+            deployment=related_deployment_info,
+            datasets=dataset_info,
+        )
 
     def convert_prefect_state_to_ol_state(self, prefect_state: str) -> RunState:
         """Converts a Prefect state to an OpenLineage RunState."""
@@ -528,6 +520,8 @@ class PrefectOpenLineageListener:
                         await self.collect_and_process_task_runs(prefect_version, event, event_state)
                 except Exception:
                     logger.exception("Error processing Prefect event %s", event.event)
+                finally:
+                    await asyncio.to_thread(self.ol_adapter.client.close)
 
 
 async def main():

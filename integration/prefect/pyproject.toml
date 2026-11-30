@@ -46,5 +46,4 @@ Homepage = "https://openlineage.io/"
 Source = "https://github.com/OpenLineage/OpenLineage/tree/main/integration/prefect"
 
 [tool.uv.sources]
-openlineage-integration-common = { path = "../common", editable = true }
-
+openlineage-python = { path = "../../client/python", editable = true }
