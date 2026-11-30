@@ -32,8 +32,8 @@ final class IcebergSparkTables {
   /**
    * The version of the Iceberg table behind a Spark table from Iceberg's connector: its current
    * snapshot id, or empty inside when it has no snapshot yet or the snapshot could not be read.
-   * Empty outside when the Spark table is not Iceberg's, so the caller looks the version up another
-   * way.
+   * Empty outside when the Spark table is not Iceberg's, or a wrapper's reflective {@code table()}
+   * fails, so the caller looks the version up another way.
    */
   static Optional<Optional<String>> currentSnapshotId(
       org.apache.spark.sql.connector.catalog.Table sparkTable) {
