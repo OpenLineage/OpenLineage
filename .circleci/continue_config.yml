@@ -189,20 +189,26 @@ jobs:
         type: string
       run_tests:
         type: boolean
+      python_version:
+        type: string
+        default: "3.10"
     working_directory: ~/openlineage/integration/sql
     machine:
       image: ubuntu-2404:current
     resource_class: << parameters.resource_class >>
     steps:
       - *checkout_project_root
-      - run: docker run -it -v $PWD:/code << parameters.image >> bash -c 'cd /code; RUN_TESTS=<<parameters.run_tests>> bash iface-py/script/build.sh'
+      - run: docker run -it -v $PWD:/code << parameters.image >> bash -c 'cd /code; RUN_TESTS=<<parameters.run_tests>> PYTHON_VERSION=<<parameters.python_version>> bash iface-py/script/build.sh'
       - persist_to_workspace:
           root: ./iface-py
           paths:
             - ./target/wheels/*.whl
       - when:
+          # include sdist only once
           condition:
-            equal: ["quay.io/pypa/manylinux_2_28_x86_64", << parameters.image >>]
+            and:
+              - equal: ["quay.io/pypa/manylinux_2_28_x86_64", << parameters.image >>]
+              - equal: ["3.10", << parameters.python_version >>]
           steps:
             - persist_to_workspace:
                 root: ./iface-py
@@ -213,14 +219,19 @@ jobs:
           destination: sql-artifacts
 
   build-integration-sql-python-macos:
+    parameters:
+      python_version:
+        type: string
+        default: "3.10"
     working_directory: ~/openlineage/integration/sql
     macos:
       xcode: 16.4.0
     resource_class: macos.m1.medium.gen1
     steps:
       - *checkout_project_root
-      - run: RUN_TESTS=true bash iface-py/script/build-macos.sh
+      - run: RUN_TESTS=true PYTHON_VERSION=<<parameters.python_version>> bash iface-py/script/build-macos.sh
       - persist_to_workspace:
+          # sdist are build in build-integration-sql-python
           root: ./iface-py
           paths:
             - target/wheels/*.whl

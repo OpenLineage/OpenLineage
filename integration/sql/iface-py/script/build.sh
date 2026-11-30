@@ -8,9 +8,9 @@
 set -e
 
 # Manylinux image has multiple "pythons" - in /opt/python directory.
-# We use Python 3.10, since it's the lowest we want to use
 # and create local virtualenv - it's easier to proceed in venv than use python behind long absolute path
-/opt/python/cp310-cp310/bin/python -m venv .env
+echo "Using Python ${PYTHON_VERSION:-3.10}"
+"python${PYTHON_VERSION:-3.10}" -m venv .env
 source .env/bin/activate
 
 # Maturin is build tool that we're using. It can build python wheels based on standard Rust Cargo.toml.
@@ -35,7 +35,7 @@ fi
 
 # Build release wheels
 cd iface-py
-maturin build --sdist --out target/wheels --release --strip --compatibility manylinux_2_28
+maturin build --interpreter "python${PYTHON_VERSION:-3.10}" --sdist --out target/wheels --release --strip --compatibility manylinux_2_28
 
 ls -halt target/wheels
 

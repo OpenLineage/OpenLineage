@@ -31,8 +31,8 @@ fi
 rustup target add aarch64-apple-darwin
 rustup target add x86_64-apple-darwin
 
-echo "Installing Python 3.10"
-uv python install 3.10
+echo "Installing Python ${PYTHON_VERSION:-3.10}"
+uv python install "${PYTHON_VERSION:-3.10}"
 
 # Maturin is build tool that we're using. It can build python wheels based on standard Rust Cargo.toml.
 echo "Installing Maturin"
@@ -49,7 +49,8 @@ if [[ $RUN_TESTS = true ]]; then
 fi
 
 # Build release wheels
-uv tool run maturin build --target universal2-apple-darwin --out target/wheels --release --strip
+uv tool run maturin build --interpreter "$(uv python find "${PYTHON_VERSION:-3.10}")" --target universal2-apple-darwin --out target/wheels --release --strip
+ls -halt target/wheels
 
 echo "Package build, trying to import"
 echo "Platform:"
