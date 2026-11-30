@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://openlineage.io/spec/facets/1-0-1/TestRunFacet.json",
+  "$id": "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json",
   "$defs": {
     "TestRunFacet": {
       "description": "Results of test executions associated with this run, capturing test outcomes and configured severities independently of dataset attribution.",
@@ -35,7 +35,7 @@
         },
         "status": {
           "type": "string",
-          "description": "Whether the test found issues: 'pass' (no issues found), 'fail' (issues found), 'skip' (not executed). Independent of severity — a test can fail without blocking the pipeline when severity is 'warn'.",
+          "description": "Outcome of the test: 'pass' (no issues found), 'fail' (issues found), 'error' (the test could not be evaluated, e.g. its query failed), 'skip' (not executed). Independent of severity — a test can fail without blocking the pipeline when severity is 'warn'.",
           "example": "pass"
         },
         "severity": {

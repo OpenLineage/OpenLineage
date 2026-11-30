@@ -1,0 +1,32 @@
+{
+  "dataQualityAssertions": {
+    "assertions": [
+      {
+        "assertion": "not_null",
+        "name": "not_null_orders_order_id",
+        "column": "order_id",
+        "success": true,
+        "status": "pass",
+        "severity": "error",
+        "expected": "0",
+        "actual": "0",
+        "content": "select order_id from orders where order_id is null",
+        "contentType": "sql"
+      },
+      {
+        "assertion": "relationships",
+        "name": "relationships_orders_customer_id",
+        "column": "customer_id",
+        "success": false,
+        "status": "skip",
+        "severity": "error",
+        "params": {
+          "to": "ref('customers')",
+          "field": "id"
+        }
+      }
+    ],
+    "_producer": "https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client",
+    "_schemaURL": "https://openlineage.io/spec/facets/1-2-0/DataQualityAssertionsDatasetFacet.json"
+  }
+}

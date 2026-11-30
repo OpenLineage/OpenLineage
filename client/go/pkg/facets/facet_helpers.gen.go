@@ -751,7 +751,7 @@ func NewDataQualityAssertionsDatasetFacet(
 ) *DataQualityAssertionsDatasetFacet {
 	return &DataQualityAssertionsDatasetFacet{
 		Producer:   producer,
-		SchemaURL:  "https://openlineage.io/spec/facets/1-1-0/DataQualityAssertionsDatasetFacet.json",
+		SchemaURL:  "https://openlineage.io/spec/facets/1-2-0/DataQualityAssertionsDatasetFacet.json",
 		Assertions: assertions,
 	}
 }
@@ -1977,7 +1977,7 @@ func NewTestRunFacet(
 ) *TestRunFacet {
 	return &TestRunFacet{
 		Producer:  producer,
-		SchemaURL: "https://openlineage.io/spec/facets/1-0-1/TestRunFacet.json",
+		SchemaURL: "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json",
 		Tests:     tests,
 	}
 }

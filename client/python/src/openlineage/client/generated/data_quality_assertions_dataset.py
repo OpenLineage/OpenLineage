@@ -21,7 +21,9 @@ class Assertion(RedactMixin):
     success: bool
     """
     Whether the test found issues: 'true' (no issues found), 'false' (issues found). Independent of
-    severity - a test can fail without blocking the pipeline when severity is 'warn'.
+    severity - a test can fail without blocking the pipeline when severity is 'warn'. A test that was
+    not executed, or could not be evaluated, reports 'false'; consumers should read 'status' when it is
+    set.
     """
     column: str | None = attr.field(default=None)
     """
@@ -32,8 +34,9 @@ class Assertion(RedactMixin):
     """
     severity: str | None = attr.field(default=None)
     """
-    The configured severity level of the assertion. Common values are 'error' (test failure blocks
-    pipeline) or 'warn' (test failure produces warning only).
+    The configured consequence of a test failure: 'error' (blocks pipeline execution) or 'warn'
+    (produces a warning only, does not block). A test with severity 'warn' and status 'fail' means
+    issues were found but execution continued.
 
     Example: error
     """
@@ -77,6 +80,14 @@ class Assertion(RedactMixin):
     params: dict[str, Any] | None = attr.field(factory=dict)
     """Arbitrary key-value pairs for assertion-specific inputs."""
 
+    status: str | None = attr.field(default=None)
+    """
+    Outcome of the test: 'pass' (no issues found), 'fail' (issues found), 'error' (the test could not be
+    evaluated, e.g. its query failed), 'skip' (not executed). Takes precedence over 'success' when set.
+    Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'.
+
+    Example: pass
+    """
     _skip_redact: ClassVar[list[str]] = ["column"]
 
 
@@ -88,4 +99,4 @@ class DataQualityAssertionsDatasetFacet(InputDatasetFacet):
 
     @staticmethod
     def _get_schema() -> str:
-        return "https://openlineage.io/spec/facets/1-1-0/DataQualityAssertionsDatasetFacet.json#/$defs/DataQualityAssertionsDatasetFacet"
+        return "https://openlineage.io/spec/facets/1-2-0/DataQualityAssertionsDatasetFacet.json#/$defs/DataQualityAssertionsDatasetFacet"

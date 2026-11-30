@@ -12,7 +12,7 @@ Use this facet to record whether quality checks passed or failed alongside the j
 
 These two fields are independent and serve different purposes:
 
-- **`status`** reflects whether the test *found issues*: `pass` means no issues were found, `fail` means issues were found (regardless of whether execution was blocked).
+- **`status`** reflects the *outcome* of the test: `pass` means no issues were found, `fail` means issues were found (regardless of whether execution was blocked), `error` means the test could not be evaluated (e.g. its query failed), and `skip` means it was not executed.
 - **`severity`** reflects the *configured consequence* of a failure: `error` means a failure blocks pipeline execution, `warn` means a failure produces a warning only and does not block.
 
 A test can have `status: "fail"` and `severity: "warn"` — meaning the test detected a violation, but execution continued. The overall run still succeeds. This combination is important to preserve in lineage metadata because it lets consumers distinguish between tests that are enforced hard constraints and tests that are advisory checks.
@@ -22,7 +22,7 @@ Fields per test entry:
 | Field | Required | Description |
 |---|---|---|
 | `name` | yes | Identifier for the test (e.g. `assert_no_orphans`) |
-| `status` | yes | Whether the test found issues: `pass` (no issues), `fail` (issues found), `skip` (not executed) |
+| `status` | yes | Outcome of the test: `pass` (no issues), `fail` (issues found), `error` (could not be evaluated, e.g. its query failed), `skip` (not executed). `error` is documented since 1-0-2. |
 | `severity` | no | Configured consequence of failure: `error` (blocks pipeline) or `warn` (warning only, does not block) |
 | `type` | no | Test classification, e.g. `not_null`, `unique`, `row_count`, `custom_sql` |
 | `description` | no | Human-readable description of what the test checks |
@@ -41,7 +41,7 @@ Example:
         "facets": {
             "test": {
                 "_producer": "https://some.producer.com/version/1.0",
-                "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/TestRunFacet.json",
+                "_schemaURL": "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json",
                 "tests": [
                     {
                         "name": "assert_order_ids_unique",
@@ -67,4 +67,4 @@ Example:
 }
 ```
 
-The facet specification can be found [here](https://openlineage.io/spec/facets/1-0-1/TestRunFacet.json)
+The facet specification can be found [here](https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json)

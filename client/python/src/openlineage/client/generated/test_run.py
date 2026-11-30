@@ -22,9 +22,9 @@ class TestExecution(RedactMixin):
     """
     status: str
     """
-    Whether the test found issues: 'pass' (no issues found), 'fail' (issues found), 'skip' (not
-    executed). Independent of severity — a test can fail without blocking the pipeline when severity is
-    'warn'.
+    Outcome of the test: 'pass' (no issues found), 'fail' (issues found), 'error' (the test could not be
+    evaluated, e.g. its query failed), 'skip' (not executed). Independent of severity — a test can fail
+    without blocking the pipeline when severity is 'warn'.
 
     Example: pass
     """
@@ -78,7 +78,7 @@ class TestExecution(RedactMixin):
 
     @staticmethod
     def _get_schema() -> str:
-        return "https://openlineage.io/spec/facets/1-0-1/TestRunFacet.json#/$defs/TestExecution"
+        return "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json#/$defs/TestExecution"
 
 
 @attr.define
@@ -93,4 +93,4 @@ class TestRunFacet(RunFacet):
 
     @staticmethod
     def _get_schema() -> str:
-        return "https://openlineage.io/spec/facets/1-0-1/TestRunFacet.json#/$defs/TestRunFacet"
+        return "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json#/$defs/TestRunFacet"

@@ -4,6 +4,8 @@
 
 ### Added
 
+* **Spec: Add `status` to the `dataQualityAssertions` facet** [@kacpermuda](https://github.com/kacpermuda)
+  *Each assertion can now say `pass`, `fail`, `error` (the test could not be evaluated, e.g. its query failed) or `skip` (not executed), the same values as `status` in the `test` run facet, which now documents `error` too. A boolean `success` could not say that a test did not run. Skipped and errored tests keep `success: false`. The `severity` description now matches the `test` run facet's. `DataQualityAssertionsDatasetFacet` is now 1-2-0 and `TestRunFacet` 1-0-2; the Python and Go clients include the change.*
 * **Spark: Name Microsoft Fabric lakehouse tables** [`#5147`](https://github.com/OpenLineage/OpenLineage/pull/5147) [@mobuchowski](https://github.com/mobuchowski)
   *Tables in a notebook's default lakehouse, and `<name>.Lakehouse` paths in the notebook's workspace, are named `fabric-lakehouse://<workspace ID>` / `<lakehouse>.<schema>.<table>` instead of by their OneLake path, and `<name>.Warehouse` paths in the notebook's workspace get the `fabric-warehouse` name the connector gives. Other OneLake paths keep their names and get the `fabric_onelake` facet. Vendors can now give datasets their final names through `OpenLineageEventHandlerFactory.createDatasetIdentifierResolvers`.*
 * **Spark: Add the `fabric_spark` run facet to Microsoft Fabric Spark events** [`#5166`](https://github.com/OpenLineage/OpenLineage/pull/5166) [@mobuchowski](https://github.com/mobuchowski)
