@@ -128,13 +128,16 @@ Both facets describe a test the same way:
 |---|---|---|
 | `assertion` | `type` | The generic test's name, prefixed with the package that defines it (`not_null`, `dbt_utils.accepted_range`), or `singular` for singular tests. |
 | `name` | `name` | The test's name in dbt, e.g. `not_null_orders_id` or `assert_positive_amounts`. The test's `unique_id` is the job name of its run and is in the `dbt_node_metadata` job facet. |
-| `success` | `status` | `true` / `pass` only when dbt reports the test as passed. |
+| `status` | `status` | `pass`, `fail` (including warn-severity failures), `error` (the test query failed) or `skip` (not executed, e.g. after an upstream failure in `dbt build`). |
+| `success` | — | `true` only when the status is `pass`. |
 | `severity` | `severity` | The configured severity in lower case, `error` when not set. |
 | `expected` / `actual` | `expected` / `actual` | The `error_if` (or `warn_if`) threshold, `0` for dbt's default `!= 0`, and the number of failing rows. |
 | `description`, `content` (`contentType: sql`), `params` | same | The test's description, its compiled SQL, and the generic test's arguments. |
 
+A skipped singular test's run ends with an **ABORT** event; a `<model>.test` job whose tests were all skipped ends with ABORT too. Skipped tests don't make a `<model>.test` job FAIL.
+
 :::info Changed in 1.56.0
-Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, and package tests had no package prefix. Use `name` to identify a test.
+Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, and package tests had no package prefix. Use `name` to identify a test. Skipped tests were reported as failed, and errored tests as failed with no `status`.
 :::
 
 ## Passing Parent Context from External Orchestrators

@@ -624,6 +624,7 @@ class TestParseSingularTests:
         assert assertion.assertion == "singular"
         assert assertion.name == "assert_no_future_dates"
         assert assertion.success is True
+        assert assertion.status == "pass"
         assert assertion.column is None
 
     def test_seed_parent_resolves_to_alias_not_name(self, processor):
@@ -1456,6 +1457,138 @@ class TestDataTestFacetFields:
         assert dataset.name == f"db.sch.{tested_id.split('.')[-1]}"
         assert [a.name for a in dataset.inputFacets["dataQualityAssertions"].assertions] == ["not_null_id"]
 
+    def test_skipped_tests_are_reported_as_skip_and_abort(self, processor):
+        tests = {
+            "test.project.not_null_orders_id": {
+                "name": "not_null_orders_id",
+                "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}},
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            },
+            "test.project.assert_orders": {"name": "assert_orders", "config": {"severity": "ERROR"}},
+        }
+        results = [
+            {"unique_id": "test.project.not_null_orders_id", "status": "skipped"},
+            {"unique_id": "test.project.assert_orders", "status": "skipped"},
+        ]
+        ctx, nodes = self._context(
+            tests,
+            results,
+            {
+                "test.project.not_null_orders_id": ["model.project.orders"],
+                "test.project.assert_orders": ["model.project.orders"],
+            },
+        )
+
+        assertions = processor.parse_assertions(ctx, nodes)["model.project.orders"]
+        assert [(a.name, a.status, a.success) for a in assertions] == [
+            ("not_null_orders_id", "skip", False),
+            ("assert_orders", "skip", False),
+        ]
+
+        events = processor.parse_test(ctx, nodes)
+        assert events.completes == [] and events.fails == []
+        assert [e.eventType.value for e in events.aborts] == ["ABORT", "ABORT"]
+        assert events.aborts[0].job.name == "db.sch.project.orders.build.test"
+        assert events.aborts[0].outputs == []
+        (per_test,) = [e for e in events.aborts if e.job.name == "test.project.assert_orders"]
+        (execution,) = per_test.run.facets["test"].tests
+        assert (execution.name, execution.status) == ("assert_orders", "skip")
+        assert events.aborts[0] in events.events()
+
+    @pytest.mark.parametrize(
+        "statuses, expected_event",
+        [
+            (["pass", "skipped"], "COMPLETE"),
+            (["fail", "skipped"], "FAIL"),
+            (["error"], "FAIL"),
+            (["warn", "skipped"], "COMPLETE"),
+        ],
+    )
+    def test_aggregate_event_ignores_skipped_tests(self, processor, statuses, expected_event):
+        tests = {
+            f"test.project.t{i}": {
+                "name": f"t{i}",
+                "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}},
+                "attached_node": "model.project.orders",
+                "config": {"severity": "WARN" if status == "warn" else "ERROR"},
+            }
+            for i, status in enumerate(statuses)
+        }
+        results = [{"unique_id": f"test.project.t{i}", "status": status} for i, status in enumerate(statuses)]
+        ctx, nodes = self._context(
+            tests, results, {f"test.project.t{i}": ["model.project.orders"] for i in range(len(statuses))}
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        assert [e.eventType.value for e in events.completes + events.fails + events.aborts] == [
+            expected_event
+        ]
+
+    @pytest.mark.parametrize(
+        "dbt_status, status, success",
+        [
+            ("pass", "pass", True),
+            ("fail", "fail", False),
+            ("warn", "fail", False),
+            ("error", "error", False),
+            ("skipped", "skip", False),
+        ],
+    )
+    def test_dbt_status_maps_to_facet_status(self, processor, dbt_status, status, success):
+        tests = {"test.project.t": {"name": "t", "config": {}}}
+        ctx, nodes = self._context(
+            tests,
+            [{"unique_id": "test.project.t", "status": dbt_status}],
+            {"test.project.t": ["model.project.orders"]},
+        )
+
+        (assertion,) = processor.parse_assertions(ctx, nodes)["model.project.orders"]
+        assert (assertion.status, assertion.success) == (status, success)
+
+        per_test_events = [
+            e for e in processor.parse_test(ctx, nodes).events() if e.job.name == "test.project.t"
+        ]
+        (execution,) = per_test_events[-1].run.facets["test"].tests
+        assert execution.status == status
+
+    def test_package_test_type_is_prefixed_with_its_package(self, processor):
+        tests = {
+            "test.project.dbt_utils_accepted_range_orders_amount": {
+                "name": "dbt_utils_accepted_range_orders_amount",
+                "test_metadata": {
+                    "name": "accepted_range",
+                    "namespace": "dbt_utils",
+                    "kwargs": {"column_name": "amount", "min_value": 0},
+                },
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            },
+            "test.project.unique_orders_id": {
+                "name": "unique_orders_id",
+                "test_metadata": {"name": "unique", "namespace": None, "kwargs": {"column_name": "id"}},
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            },
+        }
+        results = [
+            {"unique_id": "test.project.dbt_utils_accepted_range_orders_amount", "status": "pass"},
+            {"unique_id": "test.project.unique_orders_id", "status": "pass"},
+        ]
+        ctx, nodes = self._context(
+            tests,
+            results,
+            {
+                "test.project.dbt_utils_accepted_range_orders_amount": ["model.project.orders"],
+                "test.project.unique_orders_id": ["model.project.orders"],
+            },
+        )
+
+        assertions = processor.parse_assertions(ctx, nodes)["model.project.orders"]
+
+        assert [a.assertion for a in assertions] == ["dbt_utils.accepted_range", "unique"]
+
     def test_singular_test_with_parent_has_all_test_fields(self, processor):
         tests = {
             "test.project.assert_positive_amounts": {
@@ -1493,39 +1626,3 @@ class TestDataTestFacetFields:
         assert execution.expected == "> 10"
         assert execution.actual == "12"
         assert execution.params == {}
-
-    def test_package_test_type_is_prefixed_with_its_package(self, processor):
-        tests = {
-            "test.project.dbt_utils_accepted_range_orders_amount": {
-                "name": "dbt_utils_accepted_range_orders_amount",
-                "test_metadata": {
-                    "name": "accepted_range",
-                    "namespace": "dbt_utils",
-                    "kwargs": {"column_name": "amount", "min_value": 0},
-                },
-                "attached_node": "model.project.orders",
-                "config": {"severity": "ERROR"},
-            },
-            "test.project.unique_orders_id": {
-                "name": "unique_orders_id",
-                "test_metadata": {"name": "unique", "namespace": None, "kwargs": {"column_name": "id"}},
-                "attached_node": "model.project.orders",
-                "config": {"severity": "ERROR"},
-            },
-        }
-        results = [
-            {"unique_id": "test.project.dbt_utils_accepted_range_orders_amount", "status": "pass"},
-            {"unique_id": "test.project.unique_orders_id", "status": "pass"},
-        ]
-        ctx, nodes = self._context(
-            tests,
-            results,
-            {
-                "test.project.dbt_utils_accepted_range_orders_amount": ["model.project.orders"],
-                "test.project.unique_orders_id": ["model.project.orders"],
-            },
-        )
-
-        assertions = processor.parse_assertions(ctx, nodes)["model.project.orders"]
-
-        assert [a.assertion for a in assertions] == ["dbt_utils.accepted_range", "unique"]

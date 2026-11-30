@@ -17,6 +17,8 @@
 
 ### Changed
 
+* **dbt: Report the status of data tests, and ABORT for skipped tests** [@kacpermuda](https://github.com/kacpermuda)
+  *Assertions carry `status`: `pass`, `fail` (including warn-severity failures), `error` (the test query failed) or `skip` (not executed, e.g. after an upstream failure in `dbt build`); the `test` facet uses the same values. Before, skipped and errored tests were reported as failed. A skipped singular test's run ends with ABORT, as does a `<model>.test` job whose tests were all skipped, and skipped tests no longer make a `<model>.test` job FAIL. Applies to `dbt-ol`, dbt Cloud and Cosmos, and to live mode; consumers reading the artifact processor's `DbtEvents` should also read the new `aborts`.*
 * **dbt: Describe data tests the same way in the `dataQualityAssertions` and `test` facets** [@kacpermuda](https://github.com/kacpermuda)
   *The test classification (`assertion` / `type`) of a singular test is `singular`, and of a package's generic test is prefixed with the package (`dbt_utils.accepted_range`). The `test` facet's `name` is the test's name, as in `dataQualityAssertions`; its `unique_id` stays the job name and is in the `dbt_node` job facet. `severity` defaults to `error`, dbt's default, in both facets. Applies to `dbt-ol`, dbt Cloud and Cosmos, and to live mode. **Breaking:** consumers that read a singular test's name from `assertion`, or the `unique_id` from the `test` facet's `name`, should read `name` or the job name instead.*
 * **dbt: Normalize Fabric warehouse addresses** [`#5133`](https://github.com/OpenLineage/OpenLineage/pull/5133) [@mobuchowski](https://github.com/mobuchowski)

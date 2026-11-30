@@ -2819,3 +2819,47 @@ class TestGetAssertionFields:
         assert assertion.content == "select status from orders where status not in ('placed')"
         assert assertion.contentType == "sql"
         assert assertion.params == {"column_name": "status", "values": ["placed"]}
+
+
+class TestTestStatusInLiveMode:
+    """Live mode reports the same facet statuses as the artifact processor."""
+
+    @pytest.fixture
+    def processor(self):
+        processor = DbtStructuredLogsProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="dbt-test-namespace",
+            project_dir=CURRENT_DIR,
+            target="postgres",
+            dbt_command_line=["dbt", "test"],
+        )
+        processor._compiled_manifest = {
+            "nodes": {
+                "test.project.assert_orders": {
+                    "name": "assert_orders",
+                    "unique_id": "test.project.assert_orders",
+                    "raw_code": "select 1",
+                    "config": {"severity": "ERROR"},
+                },
+                "test.project.not_null_orders_id": {
+                    "name": "not_null_orders_id",
+                    "test_metadata": {"name": "not_null", "namespace": None, "kwargs": {"column_name": "id"}},
+                    "config": {"severity": "ERROR"},
+                },
+            },
+            "sources": {},
+        }
+        return processor
+
+    @pytest.mark.parametrize("status", ["skip", "error"])
+    def test_status_is_passed_to_both_facets(self, processor, status):
+        assertion = processor._get_assertion("test.project.not_null_orders_id", False, None, status)
+        facet = processor._singular_test_facet("test.project.assert_orders", False, None, status)
+
+        assert (assertion.status, assertion.success) == (status, False)
+        (execution,) = facet.tests
+        assert (execution.name, execution.type, execution.status) == ("assert_orders", "singular", status)
+
+    def test_status_defaults_from_success(self, processor):
+        assert processor._get_assertion("test.project.not_null_orders_id", True).status == "pass"
+        assert processor._get_assertion("test.project.not_null_orders_id", False).status == "fail"
