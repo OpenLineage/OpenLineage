@@ -17,7 +17,6 @@ from openlineage.client.event_v2 import (
 )
 from openlineage.client.facet_v2 import (
     error_message_run,
-    job_dependencies_run,
     job_type_job,
     nominal_time_run,
     parent_run,
@@ -26,8 +25,7 @@ from openlineage.client.facet_v2 import (
 
 from openlineage_prefect.prefect_adapter.facets.run_facets import PrefectDeploymentRunFacet
 
-__version__ = "1.56.0"
-PRODUCER = f"https://github.com/OpenLineage/OpenLineage/tree/{__version__}/integration/prefect"
+PRODUCER = "https://github.com/OpenLineage/OpenLineage/tree/main/integration/prefect"
 set_producer(PRODUCER)
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -145,7 +143,6 @@ class PrefectOpenLineageAdapter:
         task_name = task_info.name
         namespace = task_info.namespace
         prefect_version = task_info.prefect_version if task_info.prefect_version else "unknown"
-        job_deps = task_info.job_deps if task_info.job_deps else []
         input_datasets = datasets.input_datasets if datasets else []
         output_datasets = datasets.output_datasets if datasets else []
         state_msg = task_info.state_msg if task_info.state_msg else ""
@@ -179,17 +176,6 @@ class PrefectOpenLineageAdapter:
             run_facets["parent"] = parent_run.ParentRunFacet(
                 run=parent_run.Run(runId=flow_run_id),
                 job=parent_run.Job(namespace=namespace, name=flow_name),
-            )
-
-        if job_deps:
-            upstream_jobs = [
-                job_dependencies_run.JobDependency(
-                    job=job_dependencies_run.JobIdentifier(namespace=dep["namespace"], name=dep["name"])
-                )
-                for dep in job_deps
-            ]
-            run_facets["jobDependencies"] = job_dependencies_run.JobDependenciesRunFacet(
-                upstream=upstream_jobs
             )
 
         job_facets = {
