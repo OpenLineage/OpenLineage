@@ -1505,3 +1505,18 @@ fn table_statement_naming_a_cte_reads_the_cte() {
         vec!["other", "src"]
     );
 }
+
+// `TABLE s.c` names a table even with CTE `c` in scope, and keeps its schema.
+#[test]
+fn schema_qualified_table_statement_names_a_table() {
+    for sql in [
+        "WITH c AS (SELECT a FROM src) SELECT a FROM other UNION ALL TABLE public.c",
+        "SELECT a FROM other UNION ALL TABLE public.c",
+    ] {
+        assert_eq!(
+            in_tables(sql, "postgres"),
+            vec!["other", "public.c"],
+            "{sql}"
+        );
+    }
+}
