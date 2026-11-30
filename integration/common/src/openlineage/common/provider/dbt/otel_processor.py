@@ -966,10 +966,12 @@ class DbtOtelProcessor(DbtLiveProcessor):
         if age_seconds is not None:
             test_execution.actual = str(age_seconds)
         metadata = self._node_metadata(unique_id)
-        criteria = metadata.get("freshness") or (metadata.get("config") or {}).get("freshness") or {}
-        test_execution.params = {
-            key: criteria[key] for key in ("warn_after", "error_after", "filter") if criteria.get(key)
-        }
+        config = metadata.get("config") or {}
+        criteria = metadata.get("freshness") or config.get("freshness") or {}
+        params = {key: criteria[key] for key in ("warn_after", "error_after", "filter") if criteria.get(key)}
+        if loaded_at_field := metadata.get("loaded_at_field") or config.get("loaded_at_field"):
+            params["loaded_at_field"] = loaded_at_field
+        test_execution.params = params
         return test_execution
 
     def _test_failure_message(self, unique_id: str, failing_rows: int | None, test_detail: dict) -> str:

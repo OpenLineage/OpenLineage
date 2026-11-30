@@ -1041,14 +1041,16 @@ def replay_source_freshness() -> dict[str, list[dict]]:
 
 
 @pytest.mark.parametrize(
-    "source, event_type, status, severity, age_seconds",
+    "source, event_type, status, severity, age_seconds, loaded_at_field",
     [
-        ("orders_fresh", "COMPLETE", "pass", None, "0"),
-        ("orders_warn", "COMPLETE", "fail", "warn", "7200"),
-        ("orders_error", "FAIL", "fail", "error", "172800"),
+        ("orders_fresh", "COMPLETE", "pass", None, "0", "current_timestamp"),
+        ("orders_warn", "COMPLETE", "fail", "warn", "7200", "current_timestamp - interval 2 hour"),
+        ("orders_error", "FAIL", "fail", "error", "172800", "current_timestamp - interval 2 day"),
     ],
 )
-def test_source_freshness_reports_each_check_as_a_test(source, event_type, status, severity, age_seconds):
+def test_source_freshness_reports_each_check_as_a_test(
+    source, event_type, status, severity, age_seconds, loaded_at_field
+):
     events = replay_source_freshness()[f"source.otel_jaffle.raw.{source}"]
 
     assert [event["eventType"] for event in events] == ["START", event_type]
@@ -1065,6 +1067,7 @@ def test_source_freshness_reports_each_check_as_a_test(source, event_type, statu
     assert test["params"] == {
         "warn_after": {"count": 1, "period": "hour"},
         "error_after": {"count": 1, "period": "day"},
+        "loaded_at_field": loaded_at_field,
     }
 
 
