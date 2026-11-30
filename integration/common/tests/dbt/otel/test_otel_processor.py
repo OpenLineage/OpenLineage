@@ -1068,6 +1068,45 @@ def test_source_freshness_reports_each_check_as_a_test(source, event_type, statu
     }
 
 
+@pytest.mark.parametrize(
+    "source, message",
+    [
+        ("orders_fresh", None),
+        ("orders_warn", None),
+        ("orders_error", "ERROR STALE freshness of raw.orders_error"),
+    ],
+)
+def test_source_freshness_failure_carries_the_dbt_core_v1_message(source, message):
+    end = replay_source_freshness()[f"source.otel_jaffle.raw.{source}"][-1]
+
+    assert (end["run"]["facets"].get("errorMessage") or {}).get("message") == message
+
+
+def test_source_freshness_check_that_could_not_run_fails_with_the_dbt_core_v1_message():
+    attributes = {
+        "unique_id": "source.otel_jaffle.raw.orders_missing",
+        "source_name": "raw",
+        "name": "orders_missing",
+        "identifier": "missing_table",
+        "database": "db",
+        "schema": "main",
+        "last_phase": "EXECUTION_PHASE_FRESHNESS_ANALYSIS",
+    }
+    end_attributes = {**attributes, "node_outcome": "NODE_OUTCOME_ERROR"}
+    lines = [
+        *invocation(raw_command="dbt source freshness"),
+        record("SpanStart", "NodeProcessed", span_id="src", attributes=attributes),
+        record("SpanEnd", "NodeProcessed", span_id="src", attributes=end_attributes),
+        invocation_end(),
+    ]
+    processor = make_processor(command=FRESHNESS_COMMAND)
+    events = by_job(replay(processor, lines, manifest=None))["source.otel_jaffle.raw.orders_missing"]
+
+    assert [event["eventType"] for event in events] == ["START", "FAIL"]
+    assert events[-1]["run"]["facets"]["errorMessage"]["message"] == "ERROR freshness of raw.orders_missing"
+    assert "test" not in events[-1]["run"]["facets"]
+
+
 def test_source_freshness_events_share_a_run_per_source():
     jobs = replay_source_freshness()
 

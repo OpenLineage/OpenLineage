@@ -77,6 +77,11 @@ _FRESHNESS_SEVERITY = {
     SOURCE_FRESHNESS_OUTCOME_WARNED: "warn",
     SOURCE_FRESHNESS_OUTCOME_FAILED: "error",
 }
+_FRESHNESS_LOG_STATUS = {
+    SOURCE_FRESHNESS_OUTCOME_PASSED: "PASS",
+    SOURCE_FRESHNESS_OUTCOME_WARNED: "WARN",
+    SOURCE_FRESHNESS_OUTCOME_FAILED: "ERROR STALE",
+}
 # dbt Core v2 reads each DBT_ENGINE_<X> environment variable as DBT_<X>, and prefers it when both are set.
 _OTEL_FILE_ENVS = ("DBT_ENGINE_OTEL_FILE_NAME", OTEL_FILE_ENV)
 _LOG_PATH_ENVS = ("DBT_ENGINE_LOG_PATH", "DBT_LOG_PATH")
@@ -911,6 +916,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
         outcome = attributes.get("node_outcome")
         detail = attributes.get("node_freshness_outcome")
         run_facets: dict = {}
+        message: str | None = None
         if outcome == NODE_OUTCOME_SUCCESS and isinstance(detail, dict):
             freshness_outcome = detail.get("node_freshness_outcome", SOURCE_FRESHNESS_OUTCOME_PASSED)
             event_type = (
@@ -919,20 +925,33 @@ class DbtOtelProcessor(DbtLiveProcessor):
             run_facets["test"] = test_run.TestRunFacet(
                 tests=[self._source_freshness_test(unique_id, freshness_outcome, detail.get("age_seconds"))]
             )
+            message = self._freshness_result_message(record, freshness_outcome)
         elif outcome == NODE_OUTCOME_SUCCESS or outcome == NODE_OUTCOME_ERROR:
             event_type = RunState.FAIL
+            message = node.error_message or self._freshness_result_message(record, None)
         elif outcome in (NODE_OUTCOME_SKIPPED, NODE_OUTCOME_CANCELED):
             event_type = RunState.ABORT
         else:
             self.logger.info("Source %s has an unknown outcome %s", unique_id, outcome)
             event_type = RunState.OTHER
-        if event_type == RunState.FAIL and (message := node.error_message or record.status_message):
+        if event_type == RunState.FAIL and message:
             run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
                 message=message, programmingLanguage="sql"
             )
         event = self._source_freshness_event(record, event_type, run_facets)
         self._nodes.pop(unique_id, None)
         return event
+
+    def _freshness_result_message(self, record: OtelRecord, freshness_outcome: str | None) -> str:
+        """The line dbt Core v1 logs for a freshness result, which dbt Core v2 telemetry doesn't carry.
+
+        A ``freshness_outcome`` of None is a check that couldn't run, which dbt Core v1 logs as ``ERROR``.
+        """
+        metadata = self._node_metadata(record.unique_id or "")
+        source_name = metadata.get("source_name") or record.attributes.get("source_name")
+        table_name = metadata.get("name") or record.attributes.get("name")
+        status = _FRESHNESS_LOG_STATUS.get(freshness_outcome, "ERROR")
+        return f"{status} freshness of {source_name}.{table_name}"
 
     def _source_freshness_test(
         self, unique_id: str, freshness_outcome: str, age_seconds: str | int | None
