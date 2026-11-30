@@ -32,7 +32,7 @@ These two fields are independent and serve different purposes:
 - **`success`** reflects whether the test *found issues*: `true` means no issues were found, `false` means issues were found (regardless of whether the final pipeline execution was blocked) or, when `status` is `error` or `skip`, that it is unknown.
 - **`severity`** reflects the *configured consequence* of a failure: `error` means a failure blocks pipeline execution, `warn` means a failure produces a warning only and does not block.
 
-A test can have `status: "fail"` (or, when `status` is not set, `success: false`) and `severity: "warn"` — meaning the test detected a violation, but execution continued. With `status: "error"` or `"skip"`, `success: false` does not mean a violation was found; read `status` when it is present. The overall run still succeeds. This combination is important to preserve in lineage metadata because it lets consumers distinguish between tests that are enforced hard constraints and tests that are advisory checks.
+A test can have `status: "fail"` (or, when `status` is not set, `success: false`) and `severity: "warn"` — meaning the test detected a violation, but execution continued. The overall run still succeeds. This combination is important to preserve in lineage metadata because it lets consumers distinguish between tests that are enforced hard constraints and tests that are advisory checks. With `status: "error"` or `"skip"`, `success: false` does not mean a violation was found, so read `status` when it is present.
 
 ## `success` vs `status`
 
