@@ -36,6 +36,7 @@ from openlineage.common.provider.dbt.utils import (
     get_dbt_command,
     get_dbt_project_dir,
     get_parent_run_metadata,
+    is_freshness_command,
     is_truthy,
 )
 from openlineage.common.utils import (
@@ -183,14 +184,21 @@ def main():
 
     # `send-events` re-emits the last run's artifacts without running dbt.
     send_events = args[:1] == ["send-events"] or args[1:2] == ["send-events"]
+    freshness = False
     if not send_events:
         dbt_command_line = ["dbt", *remove_command_line_option(args, CONSUME_STRUCTURED_LOGS_COMMAND_OPTION)]
-        if get_dbt_command(dbt_command_line) not in HANDLED_COMMANDS:
+        freshness = is_freshness_command(dbt_command_line)
+        if get_dbt_command(dbt_command_line) not in HANDLED_COMMANDS and not freshness:
             # Commands like init, deps or debug may run outside a project, and on any engine they produce no
             # lineage: the engine isn't detected and the project isn't read.
             logger.info("This dbt command produces no lineage; running it without OpenLineage events")
             return run_dbt_untouched(dbt_command_line, logger)
     engine = detect_dbt_engine() if not send_events else (1, None)
+    if freshness and engine[0] < 2:
+        logger.info(
+            "Source freshness is reported only with dbt Core v2; running it without OpenLineage events"
+        )
+        return run_dbt_untouched(dbt_command_line, logger)
     project_dir = get_dbt_project_dir(args, engine=engine)
     if not send_events:
         dbt_major_version, dbt_version = engine

@@ -1027,3 +1027,65 @@ def test_engine_probe_without_core_metadata(capsys):
     ):
         exec(_ENGINE_PROBE)
     assert capsys.readouterr().out == "1\n"
+
+
+FRESHNESS_COMMAND = ["dbt", "source", "freshness", "--profiles-dir", PROJECT_DIR]
+
+
+def replay_source_freshness() -> dict[str, list[dict]]:
+    processor = make_processor(command=FRESHNESS_COMMAND)
+    events = replay(
+        processor, fixture_lines("source_freshness.jsonl"), manifest="source_freshness_manifest.json"
+    )
+    return by_job(events)
+
+
+@pytest.mark.parametrize(
+    "source, event_type, status, severity, age_seconds",
+    [
+        ("orders_fresh", "COMPLETE", "pass", None, "0"),
+        ("orders_warn", "COMPLETE", "fail", "warn", "7200"),
+        ("orders_error", "FAIL", "fail", "error", "172800"),
+    ],
+)
+def test_source_freshness_reports_each_check_as_a_test(source, event_type, status, severity, age_seconds):
+    events = replay_source_freshness()[f"source.otel_jaffle.raw.{source}"]
+
+    assert [event["eventType"] for event in events] == ["START", event_type]
+    end = events[-1]
+    assert end["job"]["facets"]["jobType"]["jobType"] == "SOURCE_FRESHNESS"
+    assert dataset_names(end["inputs"]) == ["raw_orders"]
+    assert end["outputs"] == []
+    [test] = end["run"]["facets"]["test"]["tests"]
+    assert test["name"] == f"source.otel_jaffle.raw.{source}"
+    assert test["type"] == "freshness"
+    assert test["status"] == status
+    assert test["severity"] == severity
+    assert test["actual"] == age_seconds
+    assert test["params"] == {
+        "warn_after": {"count": 1, "period": "hour"},
+        "error_after": {"count": 1, "period": "day"},
+    }
+
+
+def test_source_freshness_events_share_a_run_per_source():
+    jobs = replay_source_freshness()
+
+    sources = [name for name in jobs if name.startswith("source.")]
+    assert sorted(sources) == [
+        "source.otel_jaffle.raw.orders_error",
+        "source.otel_jaffle.raw.orders_fresh",
+        "source.otel_jaffle.raw.orders_warn",
+    ]
+    for name in sources:
+        assert len({event["run"]["runId"] for event in jobs[name]}) == 1
+
+
+def test_source_freshness_without_manifest_names_the_source_from_telemetry():
+    processor = make_processor(command=FRESHNESS_COMMAND)
+    events = by_job(replay(processor, fixture_lines("source_freshness.jsonl"), manifest=None))
+
+    end = events["source.otel_jaffle.raw.orders_warn"][-1]
+    assert dataset_names(end["inputs"]) == ["raw_orders"]
+    [test] = end["run"]["facets"]["test"]["tests"]
+    assert test["params"] == {}

@@ -60,8 +60,23 @@ def get_event_timestamp(timestamp: str):
 _DBT_COMMANDS = frozenset(
     HANDLED_COMMANDS
     + ["clean", "clone", "compile", "debug", "deps", "docs", "init", "list", "ls", "parse"]
-    + ["run-operation", "show", "source"]
+    + ["run-operation", "show", "source", "freshness"]
 )
+
+
+def _dbt_subcommand_index(dbt_command_line: list[str]) -> int | None:
+    previous = None
+    for index, token in enumerate(dbt_command_line[1:], start=1):
+        is_option_value = (
+            previous is not None
+            and previous.startswith("-")
+            and "=" not in previous
+            and token not in _DBT_COMMANDS
+        )
+        if not token.startswith("-") and not is_option_value:
+            return index
+        previous = token
+    return None
 
 
 def get_dbt_command(dbt_command_line: list[str]) -> str | None:
@@ -71,18 +86,20 @@ def get_dbt_command(dbt_command_line: list[str]) -> str | None:
     is `debug`. A word after an option is taken as its value unless it's a dbt subcommand, because boolean
     flags like `--debug` take no value.
     """
-    previous = None
-    for token in dbt_command_line[1:]:
-        is_option_value = (
-            previous is not None
-            and previous.startswith("-")
-            and "=" not in previous
-            and token not in _DBT_COMMANDS
-        )
-        if not token.startswith("-") and not is_option_value:
-            return token if token in HANDLED_COMMANDS else None
-        previous = token
-    return None
+    index = _dbt_subcommand_index(dbt_command_line)
+    if index is None:
+        return None
+    token = dbt_command_line[index]
+    return token if token in HANDLED_COMMANDS else None
+
+
+def is_freshness_command(dbt_command_line: list[str]) -> bool:
+    """Whether the command is `dbt source freshness` or dbt Core v2's `dbt freshness`."""
+    index = _dbt_subcommand_index(dbt_command_line)
+    if index is None:
+        return False
+    words = dbt_command_line[index : index + 2]
+    return words[:1] == ["freshness"] or words == ["source", "freshness"]
 
 
 def generate_run_event(
@@ -306,6 +323,9 @@ _JOB_TYPES_BY_UNIQUE_ID_PREFIX = (
     ("test.", "TEST"),
     ("unit_test.", "UNIT_TEST"),
 )
+
+
+SOURCE_FRESHNESS_JOB_TYPE = "SOURCE_FRESHNESS"
 
 
 def job_type_for_unique_id(unique_id: str) -> str | None:
