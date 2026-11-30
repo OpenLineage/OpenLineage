@@ -2246,8 +2246,8 @@ class TestGetAssertionSeverity:
         assert assertion.column == "name"
         assert assertion.severity == "warn"
 
-    def test_severity_none_when_not_in_config(self, processor):
-        """Test that severity is None when not present in config."""
+    def test_severity_defaults_to_error_when_not_in_config(self, processor):
+        """Severity falls back to dbt's default, error, when not present in config."""
         processor._compiled_manifest = {
             "nodes": {
                 "test.project.test_unique_model_id": {
@@ -2264,10 +2264,10 @@ class TestGetAssertionSeverity:
         assertion = processor._get_assertion("test.project.test_unique_model_id", success=True)
 
         assert assertion is not None
-        assert assertion.severity is None
+        assert assertion.severity == "error"
 
-    def test_severity_none_when_config_missing(self, processor):
-        """Test that severity is None when config key is missing entirely."""
+    def test_severity_defaults_to_error_when_config_missing(self, processor):
+        """Severity falls back to dbt's default, error, when the config key is missing entirely."""
         processor._compiled_manifest = {
             "nodes": {
                 "test.project.test_unique_model_id": {
@@ -2284,7 +2284,7 @@ class TestGetAssertionSeverity:
         assertion = processor._get_assertion("test.project.test_unique_model_id", success=True)
 
         assert assertion is not None
-        assert assertion.severity is None
+        assert assertion.severity == "error"
 
 
 class TestGetAssertionSingularTests:
@@ -2317,7 +2317,9 @@ class TestGetAssertionSingularTests:
         assertion = processor._get_assertion("test.project.assert_no_future_dates", success=True)
 
         assert assertion is not None
-        assert assertion.assertion == "assert_no_future_dates"
+        # The classification of a singular test is "singular"; its name is in `name`.
+        assert assertion.assertion == "singular"
+        assert assertion.name == "assert_no_future_dates"
         assert assertion.success is True
         assert assertion.column is None
         assert assertion.severity == "error"
