@@ -1490,3 +1490,60 @@ class TestDataTestFacetFields:
         assert execution.expected == "> 10"
         assert execution.actual == "12"
         assert execution.params == {}
+
+    @pytest.mark.parametrize(
+        "tested_id, expected_job",
+        [
+            # A project named like a resource type keeps its name in the job name.
+            ("model.seed.orders", "db.sch.seed.orders.build.test"),
+            ("seed.snapshot.raw_payments", "db.sch.snapshot.raw_payments.build.test"),
+        ],
+    )
+    def test_job_name_removes_only_the_resource_prefix(self, processor, tested_id, expected_job):
+        tests = {
+            "test.project.not_null_id": {
+                "name": "not_null_id",
+                "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}},
+                "attached_node": tested_id,
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [{"unique_id": "test.project.not_null_id", "status": "pass", "failures": 0}]
+        ctx, nodes = self._context(tests, results, {"test.project.not_null_id": [tested_id]})
+        alias = tested_id.split(".")[-1]
+        ctx.manifest["nodes"][tested_id] = self._resource(tested_id, alias)
+
+        events = processor.parse_test(ctx, nodes)
+
+        assert [e.job.name for e in events.completes] == [expected_job]
+
+    def test_legacy_manifest_sql_keys_are_read(self, processor):
+        # Manifests before v7 (dbt < 1.3) name the test SQL compiled_sql and raw_sql.
+        tests = {
+            "test.project.compiled": {
+                "name": "compiled",
+                "compiled_sql": "select 1",
+                "raw_sql": "raw",
+                "config": {},
+            },
+            "test.project.raw_only": {"name": "raw_only", "raw_sql": "select {{ 2 }}", "config": {}},
+        }
+        results = [
+            {"unique_id": "test.project.compiled", "status": "pass"},
+            {"unique_id": "test.project.raw_only", "status": "pass"},
+        ]
+        ctx, nodes = self._context(
+            tests,
+            results,
+            {
+                "test.project.compiled": ["model.project.orders"],
+                "test.project.raw_only": ["model.project.orders"],
+            },
+        )
+
+        assertions = processor.parse_assertions(ctx, nodes)["model.project.orders"]
+
+        assert [(a.content, a.contentType) for a in assertions] == [
+            ("select 1", "sql"),
+            ("select {{ 2 }}", "sql"),
+        ]

@@ -112,8 +112,17 @@ def expected_from_test_config(config: dict | None, severity: str | None) -> str:
 
 
 def dbt_test_content(test_node: dict, run: dict | None = None) -> str | None:
-    """The SQL a dbt test ran: compiled code from run results, then from the manifest, then raw code."""
-    return (run or {}).get("compiled_code") or test_node.get("compiled_code") or test_node.get("raw_code")
+    """The SQL a dbt test ran: compiled code from run results, then from the manifest, then raw code.
+
+    Manifests before v7 (dbt < 1.3) name them ``compiled_sql`` and ``raw_sql``.
+    """
+    return (
+        (run or {}).get("compiled_code")
+        or test_node.get("compiled_code")
+        or test_node.get("compiled_sql")
+        or test_node.get("raw_code")
+        or test_node.get("raw_sql")
+    )
 
 
 def dbt_test_params(test_node: dict) -> dict[str, Any]:
@@ -480,10 +489,11 @@ class DbtArtifactProcessor:
             # retaining dataset facets such as the Athena Glue symlink.
             dataset_facets["dataQualityAssertions"] = assertion_facet  # type: ignore[assignment]
 
-            # Sources keep their "source." prefix in the job name, as they always have.
+            # Sources keep their "source." prefix in the job name, as they always have. Only the node's own
+            # prefix is removed: a project can be named "seed" or "snapshot".
             job_node_id = node["unique_id"]
-            for prefix in ("model.", "seed.", "snapshot."):
-                job_node_id = self.removeprefix(job_node_id, prefix)
+            if node_type != "source":
+                job_node_id = self.removeprefix(job_node_id, f"{node_type}.")
             job_name = self._format_dataset_name(node["database"], node["schema"], job_node_id) + (
                 ".build.test" if self.command == "build" else ".test"
             )
