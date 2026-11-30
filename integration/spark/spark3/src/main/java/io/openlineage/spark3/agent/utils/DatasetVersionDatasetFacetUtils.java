@@ -9,8 +9,6 @@ import static io.openlineage.spark.agent.util.ScalaConversionUtils.asJavaOptiona
 
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
 import io.openlineage.spark.api.OpenLineageContext;
-import io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg.IcebergRelationHandler;
-import io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg.IcebergSparkTables;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
@@ -28,18 +26,18 @@ public final class DatasetVersionDatasetFacetUtils {
   /**
    * The version of an input dataset. An Iceberg input relation already holds the table the query
    * reads, so its current snapshot is taken from there instead of loading the table through the
-   * catalog again on every event. Any other relation, or a failure reading the table, falls back to
-   * the catalog lookup. Outputs keep the catalog lookup; they are not changed here.
+   * catalog again on every event; a failure reading that snapshot skips the version rather than
+   * asking the catalog. Any other relation falls back to the catalog lookup. Outputs keep the
+   * catalog lookup; they are not changed here.
    */
   public static Optional<String> extractInputVersionFromDataSourceV2Relation(
       OpenLineageContext context, DataSourceV2Relation table) {
-    Optional<Optional<String>> fromRelation = Optional.empty();
+    Optional<Optional<String>> fromRelation;
     try {
-      if (new IcebergRelationHandler(context).hasClasses()) {
-        fromRelation = IcebergSparkTables.currentSnapshotId(table.table());
-      }
-    } catch (LinkageError e) {
+      fromRelation = CatalogUtils.getDatasetVersionFromRelation(context, table);
+    } catch (Exception | LinkageError e) {
       log.debug("Couldn't read the version from the relation's table, loading it instead", e);
+      fromRelation = Optional.empty();
     }
     return fromRelation.orElseGet(() -> extractVersionFromDataSourceV2Relation(context, table));
   }

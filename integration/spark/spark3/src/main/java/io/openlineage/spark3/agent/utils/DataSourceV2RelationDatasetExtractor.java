@@ -48,8 +48,10 @@ public class DataSourceV2RelationDatasetExtractor {
   }
 
   /** For input datasets: the version comes from the table the relation holds when it can. */
-  public static <D extends OpenLineage.Dataset> List<D> extractIncludingVersionFacet(
-      DatasetFactory<D> datasetFactory, OpenLineageContext context, DataSourceV2Relation relation) {
+  public static List<OpenLineage.InputDataset> extractIncludingVersionFacet(
+      DatasetFactory<OpenLineage.InputDataset> datasetFactory,
+      OpenLineageContext context,
+      DataSourceV2Relation relation) {
     return extract(
         datasetFactory,
         context,
@@ -58,8 +60,8 @@ public class DataSourceV2RelationDatasetExtractor {
         VersionSource.INPUT);
   }
 
-  public static <D extends OpenLineage.Dataset> List<D> extractIncludingVersionFacet(
-      DatasetFactory<D> datasetFactory,
+  public static List<OpenLineage.InputDataset> extractIncludingVersionFacet(
+      DatasetFactory<OpenLineage.InputDataset> datasetFactory,
       OpenLineageContext context,
       DataSourceV2Relation relation,
       DatasetCompositeFacetsBuilder datasetFacetsBuilder) {

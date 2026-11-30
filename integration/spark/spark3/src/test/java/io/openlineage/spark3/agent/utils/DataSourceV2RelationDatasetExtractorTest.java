@@ -14,7 +14,6 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 import io.openlineage.client.OpenLineage;
-import io.openlineage.client.OpenLineage.Dataset;
 import io.openlineage.client.OpenLineage.DatasetFacetsBuilder;
 import io.openlineage.client.dataset.DatasetCompositeFacetsBuilder;
 import io.openlineage.client.utils.DatasetIdentifier;
@@ -61,7 +60,7 @@ class DataSourceV2RelationDatasetExtractorTest {
 
   OpenLineageContext openLineageContext = mock(OpenLineageContext.class);
   SparkSession sparkSession = mock(SparkSession.class);
-  DatasetFactory<Dataset> datasetFactory = mock(DatasetFactory.class);
+  DatasetFactory<OpenLineage.InputDataset> datasetFactory = mock(DatasetFactory.class);
   DataSourceV2Relation dataSourceV2Relation = mock(DataSourceV2Relation.class);
   DatasetCompositeFacetsBuilder datasetFacetsBuilder = mock(DatasetCompositeFacetsBuilder.class);
   TableCatalog tableCatalog = mock(TableCatalog.class);
@@ -147,7 +146,7 @@ class DataSourceV2RelationDatasetExtractorTest {
   @Test
   void testExtractFromDataSourceV2RelationWhenIdentifierEmpty() {
     when(dataSourceV2Relation.identifier()).thenReturn(Option.empty());
-    final List<OpenLineage.Dataset> result =
+    final List<OpenLineage.InputDataset> result =
         DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
             datasetFactory, openLineageContext, dataSourceV2Relation);
     assertEquals(0, result.size());
@@ -157,7 +156,7 @@ class DataSourceV2RelationDatasetExtractorTest {
   void testExtractFromDataSourceV2RelationWhenCatalogEmpty() {
     when(dataSourceV2Relation.identifier()).thenReturn(Option.apply(mock(Identifier.class)));
     when(dataSourceV2Relation.catalog()).thenReturn(Option.empty());
-    final List<OpenLineage.Dataset> result =
+    final List<OpenLineage.InputDataset> result =
         DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
             datasetFactory, openLineageContext, dataSourceV2Relation);
     assertEquals(0, result.size());
@@ -223,10 +222,10 @@ class DataSourceV2RelationDatasetExtractorTest {
             new OpenLineage(
                 new URI("https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client")));
 
-    DatasetFactory<OpenLineage.OutputDataset> datasetFactory =
-        DatasetFactory.output(openLineageContext);
+    DatasetFactory<OpenLineage.InputDataset> datasetFactory =
+        DatasetFactory.input(openLineageContext);
 
-    final List<OpenLineage.OutputDataset> result =
+    final List<OpenLineage.InputDataset> result =
         DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
             datasetFactory, openLineageContext, dataSourceV2Relation);
 
@@ -269,10 +268,10 @@ class DataSourceV2RelationDatasetExtractorTest {
             new OpenLineage(
                 new URI("https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client")));
 
-    DatasetFactory<OpenLineage.OutputDataset> datasetFactory =
-        DatasetFactory.output(openLineageContext);
+    DatasetFactory<OpenLineage.InputDataset> datasetFactory =
+        DatasetFactory.input(openLineageContext);
 
-    final List<OpenLineage.OutputDataset> result =
+    final List<OpenLineage.InputDataset> result =
         DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
             datasetFactory, openLineageContext, dataSourceV2Relation);
 
@@ -535,8 +534,8 @@ class DataSourceV2RelationDatasetExtractorTest {
       try (MockedStatic<PlanUtils> mockedPlanUtils = mockStatic(PlanUtils.class)) {
         try (MockedStatic<DatasetVersionDatasetFacetUtils> versionUtils =
             mockStatic(DatasetVersionDatasetFacetUtils.class)) {
-          DatasetFactory<OpenLineage.OutputDataset> datasetFactory =
-              DatasetFactory.output(openLineageContext);
+          DatasetFactory<OpenLineage.InputDataset> inputFactory =
+              DatasetFactory.input(openLineageContext);
           DatasetIdentifier di = mock(DatasetIdentifier.class);
           when(di.getNamespace()).thenReturn("file://tmp");
           when(di.getName()).thenReturn("dataset-name");
@@ -555,7 +554,7 @@ class DataSourceV2RelationDatasetExtractorTest {
 
           assertThat(
                   DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
-                          datasetFactory, openLineageContext, dataSourceV2Relation)
+                          inputFactory, openLineageContext, dataSourceV2Relation)
                       .get(0)
                       .getFacets()
                       .getVersion()
@@ -563,10 +562,10 @@ class DataSourceV2RelationDatasetExtractorTest {
               .isEqualTo("input-version");
           assertThat(
                   DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
-                          datasetFactory,
+                          inputFactory,
                           openLineageContext,
                           dataSourceV2Relation,
-                          datasetFactory.createCompositeFacetBuilder())
+                          inputFactory.createCompositeFacetBuilder())
                       .get(0)
                       .getFacets()
                       .getVersion()
@@ -574,7 +573,10 @@ class DataSourceV2RelationDatasetExtractorTest {
               .isEqualTo("input-version");
           assertThat(
                   DataSourceV2RelationDatasetExtractor.extract(
-                          datasetFactory, openLineageContext, dataSourceV2Relation, true)
+                          DatasetFactory.output(openLineageContext),
+                          openLineageContext,
+                          dataSourceV2Relation,
+                          true)
                       .get(0)
                       .getFacets()
                       .getVersion()

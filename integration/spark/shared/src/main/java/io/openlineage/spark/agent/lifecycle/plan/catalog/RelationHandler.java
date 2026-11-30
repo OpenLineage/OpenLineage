@@ -49,5 +49,14 @@ public interface RelationHandler {
     return Optional.empty();
   }
 
+  /**
+   * The dataset version read from the table the relation already holds. Empty when the handler does
+   * not read versions that way, so the caller looks the version up through the catalog; empty
+   * inside when the table has no version or it could not be read.
+   */
+  default Optional<Optional<String>> getDatasetVersion(DataSourceV2Relation relation) {
+    return Optional.empty();
+  }
+
   String getName();
 }

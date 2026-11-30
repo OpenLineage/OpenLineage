@@ -10,7 +10,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -20,6 +19,8 @@ import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogHandler;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.RelationHandler;
 import io.openlineage.spark.api.OpenLineageContext;
+import io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg.IcebergRelationHandler;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -127,12 +128,14 @@ class DatasetVersionDatasetFacetUtilsTest {
     SparkTable sparkTable = mock(SparkTable.class);
     org.apache.iceberg.Table icebergTable = mock(org.apache.iceberg.Table.class);
     org.apache.iceberg.Snapshot icebergSnapshot = mock(org.apache.iceberg.Snapshot.class);
+    useIcebergRelationHandler();
     when(v2Relation.table()).thenReturn(sparkTable);
     when(sparkTable.table()).thenReturn(icebergTable);
     when(icebergTable.currentSnapshot()).thenReturn(icebergSnapshot);
     when(icebergSnapshot.snapshotId()).thenReturn(42L);
 
-    try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
+    try (MockedStatic<CatalogUtils> mocked =
+        mockStatic(CatalogUtils.class, Mockito.CALLS_REAL_METHODS)) {
       assertEquals(
           Optional.of("42"),
           DatasetVersionDatasetFacetUtils.extractInputVersionFromDataSourceV2Relation(
@@ -145,16 +148,15 @@ class DatasetVersionDatasetFacetUtilsTest {
   @Test
   void testInputVersionIsEmptyWhenTheRelationsIcebergTableHasNoSnapshot() {
     SparkTable sparkTable = mock(SparkTable.class);
+    useIcebergRelationHandler();
     when(v2Relation.identifier()).thenReturn(Option.apply(identifier));
     when(v2Relation.catalog()).thenReturn(Option.apply(tableCatalog));
     when(v2Relation.table()).thenReturn(sparkTable);
     when(sparkTable.properties()).thenReturn(tableProperties);
     when(sparkTable.table()).thenReturn(mock(org.apache.iceberg.Table.class));
 
-    try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetVersion(
-              openLineageContext, tableCatalog, identifier, tableProperties))
-          .thenReturn(Optional.of("catalog-version"));
+    try (MockedStatic<CatalogUtils> mocked =
+        mockStatic(CatalogUtils.class, Mockito.CALLS_REAL_METHODS)) {
       assertEquals(
           Optional.empty(),
           DatasetVersionDatasetFacetUtils.extractInputVersionFromDataSourceV2Relation(
@@ -163,11 +165,15 @@ class DatasetVersionDatasetFacetUtilsTest {
     }
   }
 
-  /** A failure reading the snapshot of the relation's table falls back to one catalog lookup. */
+  /**
+   * A failure reading the snapshot of the relation's table skips the version, without a catalog
+   * lookup.
+   */
   @Test
-  void testInputVersionFallsBackToTheCatalogWhenTheRelationsTableFails() {
+  void testInputVersionIsSkippedWhenTheRelationsTableFails() {
     SparkTable sparkTable = mock(SparkTable.class);
     org.apache.iceberg.Table icebergTable = mock(org.apache.iceberg.Table.class);
+    useIcebergRelationHandler();
     when(sparkTable.table()).thenReturn(icebergTable);
     when(icebergTable.currentSnapshot()).thenThrow(new IllegalStateException("refresh failed"));
     when(sparkTable.properties()).thenReturn(tableProperties);
@@ -175,34 +181,33 @@ class DatasetVersionDatasetFacetUtilsTest {
     when(v2Relation.catalog()).thenReturn(Option.apply(tableCatalog));
     when(v2Relation.table()).thenReturn(sparkTable);
 
-    try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetVersion(
-              openLineageContext, tableCatalog, identifier, tableProperties))
-          .thenReturn(Optional.of(SOME_VERSION));
+    try (MockedStatic<CatalogUtils> mocked =
+        mockStatic(CatalogUtils.class, Mockito.CALLS_REAL_METHODS)) {
       assertEquals(
-          Optional.of(SOME_VERSION),
+          Optional.empty(),
           DatasetVersionDatasetFacetUtils.extractInputVersionFromDataSourceV2Relation(
               openLineageContext, v2Relation));
       verify(icebergTable).currentSnapshot();
-      mocked.verify(
-          () ->
-              CatalogUtils.getDatasetVersion(
-                  openLineageContext, tableCatalog, identifier, tableProperties),
-          times(1));
+      mocked.verify(() -> CatalogUtils.getDatasetVersion(any(), any(), any(), any()), never());
     }
   }
 
   /** Any other input table keeps the catalog lookup. */
   @Test
   void testInputVersionOfANonIcebergTableComesFromTheCatalog() {
+    useIcebergRelationHandler();
     when(v2Relation.identifier()).thenReturn(Option.apply(identifier));
     when(v2Relation.catalog()).thenReturn(Option.apply(tableCatalog));
     when(v2Relation.table()).thenReturn(table);
     when(table.properties()).thenReturn(tableProperties);
 
-    try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetVersion(
-              openLineageContext, tableCatalog, identifier, tableProperties))
+    try (MockedStatic<CatalogUtils> mocked =
+        mockStatic(CatalogUtils.class, Mockito.CALLS_REAL_METHODS)) {
+      mocked
+          .when(
+              () ->
+                  CatalogUtils.getDatasetVersion(
+                      openLineageContext, tableCatalog, identifier, tableProperties))
           .thenReturn(Optional.of(SOME_VERSION));
       assertEquals(
           Optional.of(SOME_VERSION),
@@ -378,5 +383,12 @@ class DatasetVersionDatasetFacetUtilsTest {
     assertEquals(
         Optional.of("1"),
         DatasetVersionDatasetFacetUtils.extractVersionFromLogicalRelation(logicalRelation));
+  }
+
+  private void useIcebergRelationHandler() {
+    DatasetBuilderFactory factory = mock(DatasetBuilderFactory.class);
+    when(factory.getRelationHandlers(openLineageContext))
+        .thenReturn(Collections.singletonList(new IcebergRelationHandler(openLineageContext)));
+    when(openLineageContext.getDatasetBuilderFactory()).thenReturn(factory);
   }
 }

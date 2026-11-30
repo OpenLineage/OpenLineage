@@ -103,6 +103,11 @@ public class IcebergRelationHandler implements RelationHandler {
     return icebergTable(relation).flatMap(this::owningCatalog);
   }
 
+  @Override
+  public Optional<Optional<String>> getDatasetVersion(DataSourceV2Relation relation) {
+    return IcebergSparkTables.currentSnapshotId(relation.table());
+  }
+
   /**
    * Recovers the catalog that originally loaded the table from the table's fully qualified name.
    * Returns empty when the name cannot be split into catalog and table parts (tables loaded by path

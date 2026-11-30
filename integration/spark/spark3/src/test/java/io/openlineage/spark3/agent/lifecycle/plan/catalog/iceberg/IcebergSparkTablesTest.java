@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.Optional;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.spark.source.RewriteTableStub;
 import org.apache.iceberg.spark.source.SparkTable;
@@ -72,5 +73,19 @@ class IcebergSparkTablesTest {
         .containsSame(icebergTable);
     assertThat(IcebergSparkTables.fromTableAccessor(new RewriteTableStub(icebergTable)))
         .containsSame(icebergTable);
+  }
+
+  @Test
+  void testCurrentSnapshotIdOfAForeignTableIsLeftToTheCaller() {
+    assertThat(IcebergSparkTables.currentSnapshotId(new ForeignTableStub(icebergTable))).isEmpty();
+  }
+
+  /** A Spark table whose unwrapping fails still only skips the version. */
+  @Test
+  void testCurrentSnapshotIdIsSkippedWhenUnwrappingFails() {
+    SparkTable sparkTable = mock(SparkTable.class);
+    when(sparkTable.table()).thenThrow(new IllegalStateException("broken"));
+
+    assertThat(IcebergSparkTables.currentSnapshotId(sparkTable)).contains(Optional.empty());
   }
 }
