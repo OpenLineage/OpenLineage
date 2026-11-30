@@ -13,7 +13,7 @@ Fields per assertion entry:
 | Field | Required | Description |
 |---|---|---|
 | `assertion` | yes | Test classification, e.g. `not_null`, `unique`, `row_count`, `custom_sql`. Equivalent to `type` in `TestRunFacet`. |
-| `success` | yes | Whether the assertion passed (`true`) or not (`false`). A test that was not executed or could not be evaluated reports `false`; read `status` when it is set. See `success` vs `severity` paragraph below. |
+| `success` | yes | Whether the test found issues: `true` (no issues found), `false` (issues found, or unknown because the test could not be evaluated or was not executed). Read `status` when it is set. See the `success` vs `severity` and `success` vs `status` paragraphs below. |
 | `column` | no | Column being tested; omit for table-level assertions |
 | `name` | no | Identifier for the test (e.g. `assert_no_orphans`). |
 | `severity` | no | Configured consequence of a failure: `error` (blocks pipeline) or `warn` (warning only, does not block). See `success` vs `severity` paragraph below. |
@@ -23,27 +23,27 @@ Fields per assertion entry:
 | `content` | no | Assertion body (e.g. a SQL query) |
 | `contentType` | no | Format of `content`, e.g. `sql`, `json`, `expression` |
 | `params` | no | Arbitrary key-value pairs for assertion-specific inputs |
-| `status` | no | Outcome of the test: `pass` (no issues found), `fail` (issues found), `error` (the test could not be evaluated, e.g. its query failed) or `skip` (not executed). Takes precedence over `success`. Same values as `status` in `TestRunFacet`. Added in 1-2-0. |
+| `status` | no | Whether the test found issues: `pass` (no issues found), `fail` (issues found), `error` (unknown: the test could not be evaluated, e.g. its query failed) or `skip` (unknown: the test was not executed). Takes precedence over `success`. Same values as `status` in `TestRunFacet`. Added in 1-2-0. |
 
 ## `success` vs `severity`
 
 These two fields are independent and serve different purposes:
 
-- **`success`** reflects whether the test *found issues*: `true` means no issues were found, `false` means issues were found (regardless of whether the final pipeline execution was blocked).
+- **`success`** reflects whether the test *found issues*: `true` means no issues were found, `false` means issues were found (regardless of whether the final pipeline execution was blocked) or, when `status` is `error` or `skip`, that it is unknown.
 - **`severity`** reflects the *configured consequence* of a failure: `error` means a failure blocks pipeline execution, `warn` means a failure produces a warning only and does not block.
 
 A test can have `success: false` and `severity: "warn"` — meaning the test detected a violation, but execution continued. The overall run still succeeds. This combination is important to preserve in lineage metadata because it lets consumers distinguish between tests that are enforced hard constraints and tests that are advisory checks.
 
 ## `success` vs `status`
 
-`success` is a boolean, so it cannot say that a test did not run. Since 1-2-0, producers can set `status` as well:
+`success` is a boolean, so it cannot say that it is unknown whether a test found issues, because the test did not run or could not be evaluated. Since 1-2-0, producers can set `status` as well:
 
 | `status` | `success` | Meaning |
 |---|---|---|
-| `pass` | `true` | The test ran and found no issues. |
-| `fail` | `false` | The test ran and found issues. |
-| `error` | `false` | The test could not be evaluated, e.g. its query failed. |
-| `skip` | `false` | The test was not executed, e.g. because an upstream step failed. |
+| `pass` | `true` | The test found no issues. |
+| `fail` | `false` | The test found issues. |
+| `error` | `false` | Unknown: the test could not be evaluated, e.g. its query failed. |
+| `skip` | `false` | Unknown: the test was not executed, e.g. because an upstream step failed. |
 
 Consumers should read `status` when it is present and fall back to `success` otherwise. A skipped or errored test reports `success: false`, so consumers that only read `success` treat it as not passed rather than as passed.
 

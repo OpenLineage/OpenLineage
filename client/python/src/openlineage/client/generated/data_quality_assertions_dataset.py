@@ -20,10 +20,9 @@ class Assertion(RedactMixin):
     """
     success: bool
     """
-    Whether the test found issues: 'true' (no issues found), 'false' (issues found). Independent of
-    severity - a test can fail without blocking the pipeline when severity is 'warn'. A test that was
-    not executed, or could not be evaluated, reports 'false'; consumers should read 'status' when it is
-    set.
+    Whether the test found issues: 'true' (no issues found), 'false' (issues found, or unknown because
+    the test could not be evaluated or was not executed; 'status' tells these apart when set).
+    Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'.
     """
     column: str | None = attr.field(default=None)
     """
@@ -82,9 +81,10 @@ class Assertion(RedactMixin):
 
     status: str | None = attr.field(default=None)
     """
-    Outcome of the test: 'pass' (no issues found), 'fail' (issues found), 'error' (the test could not be
-    evaluated, e.g. its query failed), 'skip' (not executed). Takes precedence over 'success' when set.
-    Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'.
+    Whether the test found issues: 'pass' (no issues found), 'fail' (issues found), 'error' (unknown:
+    the test could not be evaluated, e.g. its query failed), 'skip' (unknown: the test was not
+    executed). Takes precedence over 'success' when set. Independent of severity - a test can fail
+    without blocking the pipeline when severity is 'warn'.
 
     Example: pass
     """

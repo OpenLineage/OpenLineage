@@ -22,9 +22,10 @@ class TestExecution(RedactMixin):
     """
     status: str
     """
-    Outcome of the test: 'pass' (no issues found), 'fail' (issues found), 'error' (the test could not be
-    evaluated, e.g. its query failed), 'skip' (not executed). Independent of severity — a test can fail
-    without blocking the pipeline when severity is 'warn'.
+    Whether the test found issues: 'pass' (no issues found), 'fail' (issues found), 'error' (unknown:
+    the test could not be evaluated, e.g. its query failed), 'skip' (unknown: the test was not
+    executed). Independent of severity — a test can fail without blocking the pipeline when severity is
+    'warn'.
 
     Example: pass
     """
