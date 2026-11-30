@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://openlineage.io/spec/facets/1-1-0/DataQualityAssertionsDatasetFacet.json",
+  "$id": "https://openlineage.io/spec/facets/1-2-0/DataQualityAssertionsDatasetFacet.json",
   "$defs": {
     "DataQualityAssertionsDatasetFacet": {
       "description": "list of tests performed on dataset or dataset columns, and their results",
@@ -24,7 +24,7 @@
                   },
                   "success": {
                     "type": "boolean",
-                    "description": "Whether the test found issues: 'true' (no issues found), 'false' (issues found). Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'."
+                    "description": "Whether the test found issues: 'true' (no issues found), 'false' (issues found, or unknown because the test could not be evaluated or was not executed; 'status' tells these apart when set). Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'."
                   },
                   "column": {
                     "type": "string",
@@ -33,7 +33,7 @@
                   },
                   "severity": {
                     "type": "string",
-                    "description": "The configured severity level of the assertion. Common values are 'error' (test failure blocks pipeline) or 'warn' (test failure produces warning only).",
+                    "description": "The configured consequence of a test failure: 'error' (blocks pipeline execution) or 'warn' (produces a warning only, does not block). A test with severity 'warn' and status 'fail' means issues were found but execution continued.",
                     "example": "error"
                   },
                   "name": {
@@ -70,6 +70,11 @@
                     "type": "object",
                     "description": "Arbitrary key-value pairs for assertion-specific inputs.",
                     "additionalProperties": true
+                  },
+                  "status": {
+                    "type": "string",
+                    "description": "Whether the test found issues: 'pass' (no issues found), 'fail' (issues found), 'error' (unknown: the test could not be evaluated, e.g. its query failed), 'skip' (unknown: the test was not executed). Takes precedence over 'success' when set. Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'.",
+                    "example": "pass"
                   }
                 },
                 "required": ["assertion", "success"]
