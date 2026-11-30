@@ -26,7 +26,13 @@ from openlineage.common.provider.dbt.facets import (
     ParentRunMetadata,
 )
 from openlineage.common.provider.dbt.local import DbtLocalArtifactProcessor
-from openlineage.common.provider.dbt.processor import Adapter, ModelNode, expected_from_test_config
+from openlineage.common.provider.dbt.processor import (
+    Adapter,
+    ModelNode,
+    dbt_test_content,
+    dbt_test_params,
+    expected_from_test_config,
+)
 from openlineage.common.provider.dbt.utils import (
     __version__ as openlineage_version,
 )
@@ -231,7 +237,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         actual = str(num_failures) if num_failures is not None else None
         expected = expected_from_test_config(config, severity) if num_failures is not None else None
 
-        return dq.Assertion(
+        assertion = dq.Assertion(
             assertion=name,
             name=manifest_test_node.get("name"),
             success=success,
@@ -239,7 +245,14 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
             severity=severity,
             actual=actual,
             expected=expected,
+            description=manifest_test_node.get("description") or None,
+            content=dbt_test_content(manifest_test_node),
         )
+        if assertion.content:
+            assertion.contentType = "sql"
+        if params := dbt_test_params(manifest_test_node):
+            assertion.params = params
+        return assertion
 
     def _test_datasets_with_assertion(
         self, test_node_id: str, success: bool, num_failures: int | None

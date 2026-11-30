@@ -1295,3 +1295,198 @@ def test_unknown_engine_project_directory_fallback(monkeypatch, tmp_path, legacy
         monkeypatch.setenv("DBT_PROJECT_DIR", legacy)
     monkeypatch.setenv("DBT_ENGINE_PROJECT_DIR", "engine")
     assert get_dbt_project_dir(["send-events"]) == str(tmp_path / expected)
+
+
+class TestDataTestFacetFields:
+    """The dataQualityAssertions and test facets carry every field dbt has for a data test."""
+
+    @pytest.fixture
+    def processor(self):
+        p = DbtArtifactProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="ns",
+        )
+        p.manifest_version = 12
+        p.command = "build"
+        p.dataset_namespace = "postgres://host:5432"
+        p.dbt_run_run_facet = MagicMock(return_value={})
+        return p
+
+    @staticmethod
+    def _resource(unique_id: str, alias: str) -> dict:
+        return {"database": "db", "schema": "sch", "alias": alias, "unique_id": unique_id, "columns": {}}
+
+    def _context(self, tests: dict, results: list, parent_map: dict) -> tuple[DbtRunContext, dict]:
+        manifest = {
+            "nodes": {
+                "model.project.orders": self._resource("model.project.orders", "orders"),
+                "model.project.customers": self._resource("model.project.customers", "customers"),
+                "seed.project.raw_payments": self._resource("seed.project.raw_payments", "raw_payments"),
+                "snapshot.project.orders_snap": self._resource("snapshot.project.orders_snap", "orders_snap"),
+                **tests,
+            },
+            "sources": {},
+            "parent_map": parent_map,
+        }
+        return DbtRunContext(manifest=manifest, run_results={"results": results}, catalog=None), tests
+
+    def test_generic_assertion_has_description_content_and_params(self, processor):
+        tests = {
+            "test.project.accepted_values_orders_status": {
+                "name": "accepted_values_orders_status",
+                "description": "Only known order statuses.",
+                "compiled_code": "select status from orders where status not in ('placed', 'shipped')",
+                "test_metadata": {
+                    "name": "accepted_values",
+                    "kwargs": {
+                        "column_name": "status",
+                        "values": ["placed", "shipped"],
+                        "model": "{{ get_where_subquery(ref('orders')) }}",
+                    },
+                },
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [
+            {"unique_id": "test.project.accepted_values_orders_status", "status": "pass", "failures": 0}
+        ]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.accepted_values_orders_status": ["model.project.orders"]}
+        )
+
+        assertion = processor.parse_assertions(ctx, nodes)["model.project.orders"][0]
+
+        assert assertion.assertion == "accepted_values"
+        assert assertion.name == "accepted_values_orders_status"
+        assert assertion.description == "Only known order statuses."
+        assert assertion.content == "select status from orders where status not in ('placed', 'shipped')"
+        assert assertion.contentType == "sql"
+        assert assertion.params == {"column_name": "status", "values": ["placed", "shipped"]}
+
+    def test_compiled_code_from_run_results_wins(self, processor):
+        tests = {
+            "test.project.t": {"name": "t", "raw_code": "select 1 from {{ ref('orders') }}", "config": {}},
+        }
+        results = [{"unique_id": "test.project.t", "status": "pass", "compiled_code": "select 1 from orders"}]
+        ctx, nodes = self._context(tests, results, {"test.project.t": ["model.project.orders"]})
+
+        assertion = processor.parse_assertions(ctx, nodes)["model.project.orders"][0]
+
+        assert assertion.content == "select 1 from orders"
+        assert assertion.params == {}
+        assert assertion.description is None
+
+    def test_assertion_without_code_has_no_content_type(self, processor):
+        tests = {"test.project.t": {"name": "t", "config": {}}}
+        results = [{"unique_id": "test.project.t", "status": "pass"}]
+        ctx, nodes = self._context(tests, results, {"test.project.t": ["model.project.orders"]})
+
+        assertion = processor.parse_assertions(ctx, nodes)["model.project.orders"][0]
+
+        assert assertion.content is None
+        assert assertion.contentType is None
+
+    def test_relationships_test_attaches_to_tested_model(self, processor):
+        # parent_map lists the tested model first, so the last parent is the referenced one.
+        tests = {
+            "test.project.relationships_orders_customer_id": {
+                "name": "relationships_orders_customer_id",
+                "test_metadata": {
+                    "name": "relationships",
+                    "kwargs": {"column_name": "customer_id", "to": "ref('customers')", "field": "id"},
+                },
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [{"unique_id": "test.project.relationships_orders_customer_id", "status": "pass"}]
+        ctx, nodes = self._context(
+            tests,
+            results,
+            {
+                "test.project.relationships_orders_customer_id": [
+                    "model.project.orders",
+                    "model.project.customers",
+                ]
+            },
+        )
+
+        assertions = processor.parse_assertions(ctx, nodes)
+
+        assert [a.name for a in assertions["model.project.orders"]] == ["relationships_orders_customer_id"]
+        assert assertions["model.project.customers"] == []
+
+    def test_without_attached_node_falls_back_to_last_parent(self, processor):
+        tests = {"test.project.t": {"name": "t", "config": {}}}
+        results = [{"unique_id": "test.project.t", "status": "pass"}]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.t": ["model.project.orders", "model.project.customers"]}
+        )
+
+        assertions = processor.parse_assertions(ctx, nodes)
+
+        assert len(assertions["model.project.customers"]) == 1
+
+    @pytest.mark.parametrize(
+        "tested_id, expected_job",
+        [
+            ("seed.project.raw_payments", "db.sch.project.raw_payments.build.test"),
+            ("snapshot.project.orders_snap", "db.sch.project.orders_snap.build.test"),
+        ],
+    )
+    def test_seed_and_snapshot_tests_are_emitted(self, processor, tested_id, expected_job):
+        tests = {
+            "test.project.not_null_id": {
+                "name": "not_null_id",
+                "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}},
+                "attached_node": tested_id,
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [{"unique_id": "test.project.not_null_id", "status": "pass", "failures": 0}]
+        ctx, nodes = self._context(tests, results, {"test.project.not_null_id": [tested_id]})
+
+        events = processor.parse_test(ctx, nodes)
+
+        assert [e.job.name for e in events.completes] == [expected_job]
+        (dataset,) = events.completes[0].inputs
+        assert dataset.name == f"db.sch.{tested_id.split('.')[-1]}"
+        assert [a.name for a in dataset.inputFacets["dataQualityAssertions"].assertions] == ["not_null_id"]
+
+    def test_singular_test_with_parent_has_all_test_fields(self, processor):
+        tests = {
+            "test.project.assert_positive_amounts": {
+                "name": "assert_positive_amounts",
+                "description": "Ensures all order amounts are positive.",
+                "raw_code": "select * from {{ ref('orders') }} where amount < 0",
+                "config": {"severity": "WARN", "warn_if": "> 10"},
+            }
+        }
+        results = [
+            {
+                "unique_id": "test.project.assert_positive_amounts",
+                "status": "warn",
+                "failures": 12,
+                "compiled_code": "select * from db.sch.orders where amount < 0",
+            }
+        ]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.assert_positive_amounts": ["model.project.orders"]}
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        per_test = [e for e in events.completes if e.job.name == "test.project.assert_positive_amounts"]
+        assert [i.name for i in per_test[0].inputs] == ["db.sch.orders"]
+        (execution,) = per_test[0].run.facets["test"].tests
+        assert execution.name == "test.project.assert_positive_amounts"
+        assert execution.status == "fail"
+        assert execution.severity == "warn"
+        assert execution.type == "singular"
+        assert execution.description == "Ensures all order amounts are positive."
+        assert execution.content == "select * from db.sch.orders where amount < 0"
+        assert execution.contentType == "sql"
+        assert execution.expected == "> 10"
+        assert execution.actual == "12"
+        assert execution.params == {}

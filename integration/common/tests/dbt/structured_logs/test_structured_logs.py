@@ -2779,3 +2779,41 @@ def test_random_log_directory_is_removed(monkeypatch, tmp_path):
 
     assert processor.dbt_log_dirname.startswith(str(tmp_path))
     assert not Path(processor.dbt_log_dirname).exists()
+
+
+class TestGetAssertionFields:
+    """Live mode fills the same assertion fields as the artifact processor."""
+
+    @pytest.fixture
+    def processor(self):
+        return DbtStructuredLogsProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="dbt-test-namespace",
+            project_dir=CURRENT_DIR,
+            target="postgres",
+            dbt_command_line=["dbt", "test"],
+        )
+
+    def test_description_content_and_params(self, processor):
+        processor._compiled_manifest = {
+            "nodes": {
+                "test.project.accepted_values_orders_status": {
+                    "name": "accepted_values_orders_status",
+                    "description": "Only known order statuses.",
+                    "compiled_code": "select status from orders where status not in ('placed')",
+                    "test_metadata": {
+                        "name": "accepted_values",
+                        "kwargs": {"column_name": "status", "values": ["placed"], "model": "ref('orders')"},
+                    },
+                    "config": {"severity": "ERROR"},
+                }
+            },
+            "sources": {},
+        }
+
+        assertion = processor._get_assertion("test.project.accepted_values_orders_status", success=True)
+
+        assert assertion.description == "Only known order statuses."
+        assert assertion.content == "select status from orders where status not in ('placed')"
+        assert assertion.contentType == "sql"
+        assert assertion.params == {"column_name": "status", "values": ["placed"]}
