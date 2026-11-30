@@ -125,6 +125,26 @@ def dbt_test_params(test_node: dict) -> dict[str, Any]:
     return {k: v for k, v in kwargs.items() if k != "model"}
 
 
+def dbt_test_type(test_node: dict) -> str:
+    """The classification of a dbt test, for ``Assertion.assertion`` and ``TestExecution.type``.
+
+    Generic tests use their test name, prefixed with the package that defines it when there is one
+    (``not_null``, ``dbt_utils.accepted_range``). Singular tests (plain SQL files) are ``singular``;
+    their name is in the ``name`` field.
+    """
+    test_metadata = test_node.get("test_metadata")
+    if not test_metadata:
+        return "singular"
+    if namespace := test_metadata.get("namespace"):
+        return f"{namespace}.{test_metadata['name']}"
+    return test_metadata["name"]
+
+
+def dbt_test_severity(test_node: dict) -> str:
+    """The configured severity of a dbt test in lower case, ``error`` (dbt's default) when not set."""
+    return ((test_node.get("config") or {}).get("severity") or "error").lower()
+
+
 @attr.define
 class ModelNode:
     # in reality Literal["model", "test", "snapshot", "source", "seed"]
@@ -623,14 +643,14 @@ class DbtArtifactProcessor:
         has parent datasets; ``inputs`` is kept for backwards compatibility.
         """
         config = test_node.get("config") or {}
-        severity = (config.get("severity") or "error").lower()
-        test_metadata = test_node.get("test_metadata")
+        severity = dbt_test_severity(test_node)
 
         obj = test_run.TestExecution(
-            name=run["unique_id"],
+            # The test's unique_id is the job name of its run and is in the dbt_node job facet.
+            name=test_node.get("name") or run["unique_id"],
             status="pass" if run["status"] == "pass" else "fail",
             severity=severity,
-            type=test_metadata["name"] if test_metadata else "singular",
+            type=dbt_test_type(test_node),
             content=dbt_test_content(test_node, run),
         )
         if obj.content:
@@ -689,27 +709,17 @@ class DbtArtifactProcessor:
             # test_metadata presence is the canonical dbt discriminator between generic tests
             # (always have test_metadata, regardless of manifest version) and singular tests
             # (plain SQL files, never have it). Do not gate this on manifest_version.
-            test_metadata = test_node.get("test_metadata")
-            if test_metadata:
-                name = test_metadata["name"]
-                node_columns = test_metadata
-            else:
-                # Singular test — no test_metadata, use node name directly
-                name = test_node["name"]
-                node_columns = test_node
+            node_columns = test_node.get("test_metadata") or test_node
 
-            # Extract severity from config, normalize to lowercase
             config = test_node.get("config") or {}
-            severity = config.get("severity")
-            if severity:
-                severity = severity.lower()
+            severity = dbt_test_severity(test_node)
 
             failures = run.get("failures")
             actual = str(failures) if failures is not None else None
             expected = expected_from_test_config(config, severity) if failures is not None else None
 
             assertion = data_quality_assertions_dataset.Assertion(
-                assertion=name,
+                assertion=dbt_test_type(test_node),
                 name=test_node.get("name"),
                 success=True if run["status"] == "pass" else False,
                 column=get_from_nullable_chain(node_columns, ["kwargs", "column_name"])

@@ -11,7 +11,7 @@
           "_schemaURL": "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json#/$defs/TestRunFacet",
           "tests": [
             {
-              "name": "test.my_project.assert_positive_amounts",
+              "name": "assert_positive_amounts",
               "status": "pass",
               "severity": "error",
               "type": "singular",
@@ -109,7 +109,7 @@
           "_schemaURL": "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json#/$defs/TestRunFacet",
           "tests": [
             {
-              "name": "test.my_project.assert_row_count_within_range",
+              "name": "assert_row_count_within_range",
               "status": "fail",
               "severity": "warn",
               "type": "singular",
@@ -207,7 +207,7 @@
           "_schemaURL": "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json#/$defs/TestRunFacet",
           "tests": [
             {
-              "name": "test.my_project.assert_positive_amounts",
+              "name": "assert_positive_amounts",
               "status": "pass",
               "severity": "error",
               "type": "singular",
@@ -305,7 +305,7 @@
           "_schemaURL": "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json#/$defs/TestRunFacet",
           "tests": [
             {
-              "name": "test.my_project.assert_row_count_within_range",
+              "name": "assert_row_count_within_range",
               "status": "fail",
               "severity": "warn",
               "type": "singular",

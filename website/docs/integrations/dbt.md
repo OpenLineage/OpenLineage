@@ -115,6 +115,28 @@ Orchestrator Parent Run (Airflow / Cosmos)
 
 ---
 
+## dbt Data Tests
+
+Every processor reports dbt data tests with two standard facets:
+
+* **Dataset Facet — [`dataQualityAssertions`](../spec/facets/dataset-facets/data_quality_assertions.md)**: one assertion per generic or singular test, on the model, source, seed or snapshot the test checks. For generic tests that is the node in the manifest's `attached_node`, which picks the tested model for tests with several parents such as `relationships`. The Artifact Processor emits one `<model>.test` (or `<model>.build.test`) job per tested resource, holding all its assertions.
+* **Run Facet — [`test`](../spec/facets/run-facets/test_run.md)**: one entry on the run of each singular test.
+
+Both facets describe a test the same way:
+
+| Assertion field | `TestExecution` field | Value |
+|---|---|---|
+| `assertion` | `type` | The generic test's name, prefixed with the package that defines it (`not_null`, `dbt_utils.accepted_range`), or `singular` for singular tests. |
+| `name` | `name` | The test's name in dbt, e.g. `not_null_orders_id` or `assert_positive_amounts`. The test's `unique_id` is the job name of its run and is in the `dbt_node_metadata` job facet. |
+| `success` | `status` | `true` / `pass` only when dbt reports the test as passed. |
+| `severity` | `severity` | The configured severity in lower case, `error` when not set. |
+| `expected` / `actual` | `expected` / `actual` | The `error_if` (or `warn_if`) threshold, `0` for dbt's default `!= 0`, and the number of failing rows. |
+| `description`, `content` (`contentType: sql`), `params` | same | The test's description, its compiled SQL, and the generic test's arguments. |
+
+:::info Changed in 1.56.0
+Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, and package tests had no package prefix. Use `name` to identify a test.
+:::
+
 ## Passing Parent Context from External Orchestrators
 
 Whether using the `dbt-ol` CLI wrapper, `DbtLocalArtifactProcessor`, or `DbtStructuredLogsProcessor`, you can link the dbt execution to a parent orchestrator run (such as an Airflow DAG or Cosmos task):
