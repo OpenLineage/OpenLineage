@@ -53,7 +53,7 @@
     "eventType": "START",
     "inputs": [
       {
-        "name": "random-gcp-project.dbt_test1.test_second_parallel_dbt_model.test",
+        "name": "random-gcp-project.dbt_test1.test_second_parallel_dbt_model",
         "namespace": "bigquery"
       }
     ],
