@@ -23,7 +23,6 @@ from openlineage_prefect.prefect_adapter.adapter import (
 )
 from openlineage_prefect.prefect_adapter.listener import PrefectOpenLineageListener
 from prefect.events.schemas.events import Event
-from prefect.exceptions import ObjectNotFound
 from test_events import FLOW_START_EVENT, TASK_START_EVENT
 
 FLOW_NAME_TYPE = "flow-run"
@@ -317,129 +316,6 @@ async def test_get_artifacts_by_task_run_empty_list(listener, mock_prefect_clien
     assert result == []
 
 
-# ========== Tests for get_parent_runs ==========
-
-
-@pytest.mark.asyncio
-async def test_get_parent_runs_success(listener, mock_prefect_client):
-    """Test successful retrieval of parent task runs."""
-    payload = {
-        "task_run": {
-            "task_inputs": {
-                "__parents__": [
-                    {"input_type": "task_run", "id": "parent-task-123"},
-                    {"input_type": "parameter", "id": "param-456"},
-                ]
-            }
-        }
-    }
-
-    parent_task_run = MagicMock()
-    parent_task_run.name = "parent_task-abc"
-    parent_task_run.dynamic_key = "abcdef00-1234-5678-90ab-cdef12345678"
-    parent_task_run.start_time = datetime.fromisoformat("2026-07-06T11:04:46.467291+00:00")
-    parent_task_run.flow_run_id = None
-
-    mock_prefect_client.read_task_run.return_value = parent_task_run
-
-    with patch.object(
-        listener,
-        "get_deployment_info",
-        new_callable=AsyncMock,
-    ) as get_deployment_info:
-        result = await listener.get_parent_runs(payload, "task-run-123")
-
-    assert len(result) == 1
-    assert result[0]["name"] == "parent_task"
-    assert result[0]["namespace"] == "default"
-    get_deployment_info.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "lookup_error",
-    [
-        ObjectNotFound(Exception("parent task run not found")),
-        httpx.ConnectError("Prefect API unavailable"),
-    ],
-)
-async def test_get_parent_runs_skips_failed_parent_and_continues(listener, mock_prefect_client, lookup_error):
-    payload = {
-        "task_run": {
-            "task_inputs": {
-                "__parents__": [
-                    {"input_type": "task_run", "id": "missing-parent"},
-                    {"input_type": "task_run", "id": "available-parent"},
-                ]
-            }
-        }
-    }
-    available_parent = MagicMock()
-    available_parent.name = "available_parent"
-    available_parent.flow_run_id = None
-    mock_prefect_client.read_task_run.side_effect = [lookup_error, available_parent]
-
-    result = await listener.get_parent_runs(payload, "task-run-123")
-
-    assert result == [{"name": "available_parent", "namespace": "default"}]
-
-
-@pytest.mark.asyncio
-async def test_get_parent_runs_no_parents(listener):
-    """Test handling when task has no parent dependencies."""
-    payload = {"task_run": {"task_inputs": {"__parents__": []}}}
-
-    result = await listener.get_parent_runs(payload, "task-run-123")
-
-    assert result == []
-
-
-@pytest.mark.asyncio
-async def test_get_parent_runs_missing_key(listener):
-    """Test handling when __parents__ key is missing."""
-    payload = {"task_run": {"task_inputs": {}}}
-
-    result = await listener.get_parent_runs(payload, "task-run-123")
-
-    assert result == []
-
-
-@pytest.mark.asyncio
-async def test_get_parent_runs_filters_non_task_inputs(listener, mock_prefect_client):
-    """Test that non-task parent inputs are filtered out."""
-    payload = {
-        "task_run": {
-            "task_inputs": {
-                "__parents__": [
-                    {"input_type": "task_run", "id": "parent-task-123"},
-                    {"input_type": "task_run", "id": "parent-task-456"},
-                    {"input_type": "parameter", "id": "param-789"},
-                ]
-            }
-        }
-    }
-
-    parent_task_run = MagicMock()
-    parent_task_run.name = "parent_task-abc"
-    parent_task_run.dynamic_key = "abcdef00-1234-5678-90ab-cdef12345678"
-    parent_task_run.start_time = datetime.fromisoformat("2026-07-06T11:04:46.467291+00:00")
-    parent_task_run.flow_run_id = UUID("123e4567-e89b-12d3-a456-426614174000")
-
-    mock_prefect_client.read_task_run.return_value = parent_task_run
-
-    with patch.object(
-        listener,
-        "get_deployment_info",
-        new_callable=AsyncMock,
-        return_value=DeploymentInfo(namespace="default", flow_run=None),
-    ) as get_deployment_info:
-        result = await listener.get_parent_runs(payload, "task-run-123")
-
-    assert [run["name"] for run in result] == ["parent_task", "parent_task"]
-    get_deployment_info.assert_awaited_once_with(str(parent_task_run.flow_run_id))
-    assert list(listener.related_deployment_info) == [str(parent_task_run.flow_run_id)]
-
-
 # ========== Tests for collect_and_process_flow_runs ==========
 
 
@@ -553,7 +429,6 @@ async def test_collect_and_process_task_runs_does_not_close_client_when_terminal
         patch.object(listener, "get_deployment_info", new_callable=AsyncMock, return_value=deployment),
         patch.object(listener, "build_run_id", return_value="task-run-id"),
         patch.object(listener, "process_datasets", new_callable=AsyncMock),
-        patch.object(listener, "get_parent_runs", new_callable=AsyncMock, return_value=[]),
         patch.object(listener, "get_flow_info", new_callable=AsyncMock, return_value=flow_info),
         pytest.raises(RuntimeError, match="emit failed"),
     ):
@@ -586,7 +461,6 @@ async def test_collect_and_process_task_runs_with_datasets(listener, sample_task
         patch.object(listener, "get_deployment_info", new_callable=AsyncMock, return_value=deployment),
         patch.object(listener, "build_run_id", return_value="task-run-id"),
         patch.object(listener, "get_artifacts_by_task_run", new_callable=AsyncMock, return_value=datasets),
-        patch.object(listener, "get_parent_runs", new_callable=AsyncMock, return_value=[]),
         patch.object(listener, "get_flow_info", new_callable=AsyncMock, return_value=flow_info),
     ):
         await listener.collect_and_process_task_runs("3.7.6", sample_task_event, RunState.COMPLETE)

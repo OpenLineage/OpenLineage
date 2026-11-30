@@ -182,26 +182,6 @@ def test_create_and_emit_task_complete_event(adapter, task_info):
     assert event.eventType == RunState.COMPLETE
 
 
-def test_create_and_emit_task_event_includes_job_dependencies(adapter, task_info):
-    task_info.job_deps = [
-        {"namespace": "default", "name": "parent_task_1"},
-        {"namespace": "default", "name": "parent_task_2"},
-    ]
-    adapter.create_and_emit_task_event(task_info=task_info)
-
-    upstream = adapter.client.emit.call_args.args[0].run.facets["jobDependencies"].upstream
-    assert [item.job.name for item in upstream] == ["parent_task_1", "parent_task_2"]
-    assert upstream[0].job.namespace == "default"
-
-
-def test_create_and_emit_task_event_omits_empty_job_dependencies(adapter, task_info):
-    adapter.create_and_emit_task_event(task_info=task_info)
-
-    event = adapter.client.emit.call_args.args[0]
-    assert "jobDependencies" not in event.run.facets
-    assert event.run.facets["processingEngine"].version == "3.7.6"
-
-
 def test_create_and_emit_task_event_includes_datasets(adapter, task_info):
     datasets = DatasetInfo(
         input_datasets=[
@@ -237,4 +217,4 @@ def test_adapter_initialization_with_client(mock_client):
 
 
 def test_producer_constant():
-    assert PRODUCER == "https://github.com/OpenLineage/OpenLineage/tree/1.56.0/integration/prefect"
+    assert PRODUCER == "https://github.com/OpenLineage/OpenLineage/tree/main/integration/prefect"
