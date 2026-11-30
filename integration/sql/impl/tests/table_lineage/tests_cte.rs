@@ -1372,7 +1372,7 @@ fn create_table_and_view_target_named_like_query_cte_is_output() {
 }
 
 #[test]
-fn non_recursive_cte_does_not_resolve_forward_to_later_sibling() {
+fn forward_sibling_cte_visibility_follows_dialect_rules() {
     for dialect in ["postgres", "snowflake"] {
         assert_eq!(
             in_tables(
@@ -1391,12 +1391,37 @@ fn non_recursive_cte_does_not_resolve_forward_to_later_sibling() {
         ),
         vec!["public.b"]
     );
+    // PostgreSQL allows forward sibling references with WITH RECURSIVE.
     assert_eq!(
         in_tables(
             "WITH RECURSIVE a AS (SELECT * FROM b), b AS (SELECT * FROM t1) SELECT * FROM a",
             "postgres"
         ),
         vec!["t1"]
+    );
+    // Snowflake forbids forward sibling references even with WITH RECURSIVE.
+    assert_eq!(
+        in_tables(
+            "WITH RECURSIVE a AS (SELECT * FROM b), b AS (SELECT * FROM t1) SELECT * FROM a",
+            "snowflake"
+        ),
+        vec!["b"]
+    );
+    // SQLite resolves forward sibling references with or without RECURSIVE,
+    // while keeping qualified references as physical tables.
+    assert_eq!(
+        in_tables(
+            "SELECT * FROM (WITH a AS (SELECT * FROM b), b AS (SELECT * FROM t1) SELECT * FROM a) q",
+            "sqlite"
+        ),
+        vec!["t1"]
+    );
+    assert_eq!(
+        in_tables(
+            "WITH a AS (SELECT * FROM main.b), b AS (SELECT * FROM t1) SELECT * FROM a",
+            "sqlite"
+        ),
+        vec!["main.b"]
     );
 }
 

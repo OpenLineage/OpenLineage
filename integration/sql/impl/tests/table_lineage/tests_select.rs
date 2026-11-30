@@ -638,3 +638,33 @@ fn select_from_quoted_empty_name_has_no_input() {
         }
     );
 }
+
+#[test]
+fn select_from_quoted_whitespace_name_is_input() {
+    assert_eq!(
+        test_sql_dialect("SELECT * FROM \" \"", "postgres")
+            .unwrap()
+            .table_lineage,
+        TableLineage {
+            in_tables: tables(vec!["\" \""]),
+            out_tables: vec![],
+        }
+    );
+}
+
+#[test]
+fn union_all_arm_from_alias_does_not_hide_second_arm_table() {
+    for sql in [
+        "SELECT * FROM src AS x UNION ALL SELECT * FROM x AS x",
+        "SELECT a FROM src AS x UNION ALL SELECT b FROM x",
+    ] {
+        assert_eq!(
+            test_sql_dialect(sql, "postgres").unwrap().table_lineage,
+            TableLineage {
+                in_tables: tables(vec!["src", "x"]),
+                out_tables: vec![],
+            },
+            "{sql}"
+        );
+    }
+}

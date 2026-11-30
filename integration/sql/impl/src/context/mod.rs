@@ -5,7 +5,7 @@ mod alias_table;
 
 use std::collections::{HashMap, HashSet};
 
-use crate::dialect::{fold_ident, ident_key, CanonicalDialect};
+use crate::dialect::{allows_forward_cte_reference, fold_ident, ident_key, CanonicalDialect};
 use crate::lineage::*;
 use alias_table::AliasTable;
 use sqlparser::ast::Ident;
@@ -627,6 +627,7 @@ impl<'a> Context<'a> {
         }
 
         let dialect = self.dialect.as_base();
+        let allow_forward = allows_forward_cte_reference(dialect, recursive);
 
         let own_references: Vec<String> = body_frame
             .dependencies
@@ -656,11 +657,10 @@ impl<'a> Context<'a> {
             if let Some(cte) = with_frame.cte_dependencies.get(&key) {
                 for dep in &cte.deps {
                     // Backward sibling references are already expanded in
-                    // definition order by `adjust_cte_dependencies`. Only
-                    // `WITH RECURSIVE` allows forward references to a later
-                    // sibling CTE; in a non-recursive WITH, a bare reference
-                    // to a later sibling's name reads the physical table.
-                    if recursive {
+                    // definition order by `adjust_cte_dependencies`. Follow
+                    // forward sibling references only when the active dialect
+                    // permits them (see `allows_forward_cte_reference`).
+                    if allow_forward {
                         if let Some(dep_key) = dep.cte_key(dialect) {
                             if dep_key != key && with_frame.cte_dependencies.contains_key(&dep_key)
                             {

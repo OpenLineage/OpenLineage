@@ -103,3 +103,21 @@ pub(crate) fn allows_implicit_recursive_cte(dialect: &dyn Dialect) -> bool {
         || dialect.is::<MsSqlDialect>()
         || dialect.is::<SQLiteDialect>()
 }
+
+/// Whether a CTE in this dialect may reference a sibling CTE defined later in
+/// the same `WITH` clause.
+///
+/// - SQLite resolves any sibling CTE in the same `WITH` clause regardless of
+///   `RECURSIVE`.
+/// - Snowflake forbids referencing later siblings even with `WITH RECURSIVE`.
+/// - PostgreSQL and the SQL standard allow forward sibling references only
+///   with `WITH RECURSIVE`.
+pub(crate) fn allows_forward_cte_reference(dialect: &dyn Dialect, recursive: bool) -> bool {
+    if dialect.is::<SQLiteDialect>() {
+        true
+    } else if dialect.is::<SnowflakeDialect>() {
+        false
+    } else {
+        recursive
+    }
+}

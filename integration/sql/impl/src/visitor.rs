@@ -726,8 +726,17 @@ impl Visit for SetExpr {
                 left,
                 right,
             } => {
-                left.visit(context)?;
-                right.visit(context)
+                // Visit each arm in its own frame so FROM aliases from one arm
+                // cannot mask physical tables in another arm; `collect` still
+                // unions column ancestry and merges dependencies from both.
+                for arm in [left.as_ref(), right.as_ref()] {
+                    context.push_frame();
+                    let result = arm.visit(context);
+                    let frame = context.pop_frame().unwrap();
+                    context.collect(frame);
+                    result?;
+                }
+                Ok(())
             }
             SetExpr::Table(table) => table.visit(context),
             SetExpr::Update(stmt) => stmt.visit(context),
@@ -1152,7 +1161,7 @@ fn resolve_insert_target_name(
         };
         if let Some(value) = pseudo_column {
             let resolved = parse_identifier_string(value, dialect);
-            return (!is_empty_idents(&resolved)).then_some(resolved);
+            return (!is_blank_idents(&resolved)).then_some(resolved);
         }
         // Any other argument form - quoted parts, a variable, several
         // values - cannot be resolved, and then the target is an
@@ -1221,12 +1230,17 @@ fn resolve_effective_table_name(
         convert_to_idents(name)
     };
 
-    // An empty or blank name (e.g. `""`, `IDENTIFIER('')`, or the empty
-    // placeholder multi-table inserts leave on `insert.table`) names nothing.
+    // A zero-length name (e.g. `""` or the empty placeholder multi-table
+    // inserts leave on `insert.table`) names nothing; whitespace-only quoted
+    // identifiers such as `" "` remain valid table names (e.g. in PostgreSQL).
     (!is_empty_idents(&idents)).then_some(idents)
 }
 
 fn is_empty_idents(idents: &[Ident]) -> bool {
+    idents.is_empty() || matches!(idents, [ident] if ident.value.is_empty())
+}
+
+fn is_blank_idents(idents: &[Ident]) -> bool {
     idents.is_empty() || matches!(idents, [ident] if ident.value.trim().is_empty())
 }
 
@@ -1239,7 +1253,10 @@ fn identifier_function_arg(args: &[FunctionArg], dialect: &dyn Dialect) -> Optio
         Expr::Value(ValueWithSpan {
             value: Value::SingleQuotedString(ident),
             ..
-        }) => Some(parse_identifier_string(ident, dialect)),
+        }) => {
+            let resolved = parse_identifier_string(ident, dialect);
+            (!is_blank_idents(&resolved)).then_some(resolved)
+        }
         _ => None,
     }
 }
