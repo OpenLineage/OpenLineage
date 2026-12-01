@@ -10,6 +10,7 @@ from collections import OrderedDict
 from datetime import datetime
 
 import httpx
+from blinker import signal
 from openlineage.client.event_v2 import RunState
 from openlineage.client.uuid import generate_static_uuid
 from prefect.client.orchestration import get_client
@@ -181,7 +182,7 @@ class PrefectOpenLineageListener:
             artifact_data = artifact.model_dump(mode="json")
             dataset_type = self.process_artifact_description(artifact_data)
             if dataset_type is None:
-                logger.warning(
+                logger.debug(
                     "Failed to retrieve dataset_type from artifact description for task run %s", run_id
                 )
                 continue
@@ -460,7 +461,13 @@ class PrefectOpenLineageListener:
 
                         if prefect_state not in ["running", "completed", "cancelled", "failed", "crashed"]:
                             continue
-                        event_state = self.convert_prefect_state_to_ol_state(prefect_state)
+                        if (
+                            prefect_state == "running"
+                            and event.resource.get("prefect.state-name") != "Running"
+                        ):
+                            event_state = RunState.RUNNING
+                        else:
+                            event_state = self.convert_prefect_state_to_ol_state(prefect_state)
 
                         if entity_type == "flow-run":
                             await self.collect_and_process_flow_runs(prefect_version, event, event_state)
@@ -475,6 +482,8 @@ class PrefectOpenLineageListener:
 
 async def main():
     logger.info("Starting PrefectOpenLineageListener...")
+    task = asyncio.current_task()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     await PrefectOpenLineageListener().collect_and_process_runs()
 
 

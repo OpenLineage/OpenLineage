@@ -59,7 +59,6 @@ class TaskInfo:
     event_type: RunState
     expected_start_time: str | None = None
     prefect_version: str | None = None
-    job_deps: list | None = None
     state_msg: str | None = None
 
 
