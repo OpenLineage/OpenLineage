@@ -688,21 +688,21 @@ class DbtArtifactProcessor:
         return None
 
     @classmethod
-    def _tested_node_id(cls, test_id: str, test_node: dict, parent_map: dict) -> str | None:
-        """The resource a data test checks.
+    def _tested_node_ids(cls, test_id: str, test_node: dict, parent_map: dict) -> list[str]:
+        """The resources a data test checks.
 
-        Generic tests name it in ``attached_node`` (manifest v10+, dbt 1.5+), which also picks the
-        right one for tests with several parents such as ``relationships``. Singular tests and older
-        manifests fall back to the last model/source/seed/snapshot parent.
+        Generic tests name the one they check in ``attached_node`` (manifest v10+, dbt 1.5+), which also
+        picks the right one for tests with several parents such as ``relationships``; older manifests fall
+        back to the last model/source/seed/snapshot parent. A singular test checks every model, source, seed
+        and snapshot it reads, as in live mode.
         """
+        parents = [p for p in parent_map.get(test_id, []) if cls._tested_node_type(p)]
+        if test_node.get("test_metadata") is None:
+            return parents
         attached = test_node.get("attached_node")
         if attached and cls._tested_node_type(attached):
-            return attached
-        tested = None
-        for parent_id in parent_map.get(test_id, []):
-            if cls._tested_node_type(parent_id):
-                tested = parent_id
-        return tested
+            return [attached]
+        return parents[-1:]
 
     def parse_assertions(
         self, context: DbtRunContext, nodes: dict
@@ -713,7 +713,15 @@ class DbtArtifactProcessor:
                 continue
             test_node = nodes[run["unique_id"]]
 
-            model_node = self._tested_node_id(run["unique_id"], test_node, context.manifest["parent_map"])
+            tested_node_ids = self._tested_node_ids(
+                run["unique_id"], test_node, context.manifest["parent_map"]
+            )
+            if not tested_node_ids:
+                # e.g. a singular test that reads no model; its test facet still has the result
+                self.logger.warning(
+                    "Data test %s checks no model, source, seed or snapshot", run["unique_id"]
+                )
+                continue
 
             # test_metadata presence is the canonical dbt discriminator between generic tests
             # (always have test_metadata, regardless of manifest version) and singular tests
@@ -753,10 +761,8 @@ class DbtArtifactProcessor:
                 assertion.contentType = "sql"
             if params := dbt_test_params(test_node):
                 assertion.params = params
-            assertions[model_node].append(assertion)
-
-            if not model_node:
-                self.logger.warning(f"Model node connected to test {nodes[run['unique_id']]} not found")
+            for tested_node_id in tested_node_ids:
+                assertions[tested_node_id].append(assertion)
         return assertions  # type: ignore
 
     def to_openlineage_events(self, *args, **kwargs) -> DbtRunResult | None:

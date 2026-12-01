@@ -1553,6 +1553,23 @@ def test_validate_manifest_integrity_empty_manifest(caplog):
 ##################
 
 
+@pytest.fixture(autouse=True)
+def _fixture_manifests_count_as_this_invocation(request, monkeypatch):
+    """The recorded logs and manifests come from different dbt runs, so their invocation_ids never match.
+
+    Tests of that check request the ``real_invocation_check`` fixture to keep it.
+    """
+    if "real_invocation_check" not in request.fixturenames:
+        monkeypatch.setattr(
+            DbtStructuredLogsProcessor, "_written_by_this_invocation", lambda self, artifact: True
+        )
+
+
+@pytest.fixture
+def real_invocation_check():
+    """Keeps the invocation_id check that other tests turn off."""
+
+
 def _make_processor():
     return DbtStructuredLogsProcessor(
         producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
@@ -1567,7 +1584,6 @@ def test_artifact_written_triggers_manifest_load(monkeypatch):
     """ArtifactWritten with WritableManifest causes compiled_manifest to be populated."""
     processor = _make_processor()
     processor.manifest_path = CURRENT_DIR + "/postgres/run/target/manifest.json"
-    # No _dbt_started_at set — mtime guard is skipped, simulating ArtifactWritten path.
 
     artifact_written_event = json.dumps(
         {
@@ -1599,45 +1615,68 @@ def test_artifact_written_triggers_manifest_load(monkeypatch):
     assert "nodes" in processor._compiled_manifest
 
 
-def test_stale_manifest_mtime_guard_warns_and_skips(caplog, monkeypatch, tmp_path):
-    """compiled_manifest returns {} and warns when manifest mtime predates dbt start."""
-    import os
-    import shutil
+def _manifest_from_invocation(tmp_path, invocation_id):
+    manifest = json.loads(Path(CURRENT_DIR + "/postgres/run/target/manifest.json").read_text())
+    manifest["metadata"]["invocation_id"] = invocation_id
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    return path
 
+
+def test_manifest_from_another_invocation_is_skipped(caplog, tmp_path, real_invocation_check):
+    """compiled_manifest returns {} and warns when dbt's invocation_id in the manifest is not this run's."""
     processor = _make_processor()
+    processor.manifest_path = str(_manifest_from_invocation(tmp_path, "earlier-run"))
+    processor._dbt_invocation_id = "this-run"
 
-    # Write a manifest file then backdate its mtime.
-    stale_manifest = tmp_path / "manifest.json"
-    shutil.copy(CURRENT_DIR + "/postgres/run/target/manifest.json", stale_manifest)
-    old_time = 1000.0  # Unix epoch + 1000s — definitely older than any real run
-    os.utime(stale_manifest, (old_time, old_time))
+    with mock.patch.object(processor, "load_metadata", wraps=processor.load_metadata) as load:
+        assert processor.compiled_manifest == {}
+        # not read again until dbt rewrites it
+        assert processor.compiled_manifest == {}
 
-    processor.manifest_path = str(stale_manifest)
-    processor._dbt_started_at = old_time + 100.0  # started well after manifest was written
-
-    result = processor.compiled_manifest
-
-    assert result == {}
-    assert "predates this dbt invocation" in caplog.text
+    assert load.call_count == 1
+    assert "was written by another dbt invocation (earlier-run, this one is this-run)" in caplog.text
 
 
-def test_fresh_manifest_mtime_guard_loads_normally(monkeypatch, tmp_path):
-    """compiled_manifest loads normally when manifest mtime is after dbt start."""
-    import shutil
-    import time as time_mod
-
+def test_manifest_from_this_invocation_loads(tmp_path, real_invocation_check):
+    """compiled_manifest loads a manifest dbt wrote in this invocation."""
     processor = _make_processor()
+    processor.manifest_path = str(_manifest_from_invocation(tmp_path, "this-run"))
+    processor._dbt_invocation_id = "this-run"
 
-    fresh_manifest = tmp_path / "manifest.json"
-    shutil.copy(CURRENT_DIR + "/postgres/run/target/manifest.json", fresh_manifest)
+    assert "nodes" in processor.compiled_manifest
 
-    processor.manifest_path = str(fresh_manifest)
-    processor._dbt_started_at = time_mod.time() - 60.0  # started 60s ago; manifest is newer
 
-    result = processor.compiled_manifest
+def test_rewritten_manifest_is_read_again(tmp_path, real_invocation_check):
+    """A rejected manifest is loaded once dbt rewrites it for this invocation."""
+    processor = _make_processor()
+    path = _manifest_from_invocation(tmp_path, "earlier-run")
+    processor.manifest_path = str(path)
+    processor._dbt_invocation_id = "this-run"
+    assert processor.compiled_manifest == {}
 
-    assert result != {}
-    assert "nodes" in result
+    _manifest_from_invocation(tmp_path, "this-run")
+    os.utime(path, ns=(path.stat().st_mtime_ns + 1_000_000, path.stat().st_mtime_ns + 1_000_000))
+
+    assert "nodes" in processor.compiled_manifest
+
+
+@pytest.mark.parametrize(
+    "written_by, this_run, expected",
+    [
+        ("01a1362d-e32a-7a10-8d04-62f853999b91", "01a1362d-e32a-7a10-8d04-62f853999b91", True),
+        # dbt Core v2 falls back to the trace id: the same UUID without dashes
+        ("01a1362d-e32a-7a10-8d04-62f853999b91", "01a1362de32a7a108d0462f853999b91", True),
+        ("01a1362d-e32a-7a10-8d04-62f853999b91", "11111111-e32a-7a10-8d04-62f853999b91", False),
+        (None, "this-run", True),
+        ("earlier-run", None, True),
+    ],
+)
+def test_written_by_this_invocation(written_by, this_run, expected, real_invocation_check):
+    processor = _make_processor()
+    processor._dbt_invocation_id = this_run
+
+    assert processor._written_by_this_invocation({"metadata": {"invocation_id": written_by}}) is expected
 
 
 def test_validate_manifest_integrity_missing_sections(caplog):
@@ -2870,6 +2909,8 @@ class TestCompiledTestSql:
             "sources": {},
             "parent_map": {self.SINGULAR_ID: []},
         }
+        # as if dbt logged WritingInjectedSQLForNode for both tests in this run
+        processor._compiled_this_run.update({self.GENERIC_ID, self.SINGULAR_ID})
         return processor
 
     @staticmethod
@@ -2926,24 +2967,23 @@ class TestCompiledTestSql:
             result["run"]["facets"]["test"]["tests"][0]["content"] == "select * from orders where amount <= 0"
         )
 
-    def test_file_from_an_earlier_run_is_ignored(self, processor, tmp_path):
+    def test_file_not_written_in_this_run_is_ignored(self, processor, tmp_path):
         # dbt writes no file for a test it skips, so one left by an earlier run must not be reported.
-        compiled = self._write_compiled(
-            tmp_path, "tests/assert_positive_amounts.sql", "select * from old_orders where amount <= 0"
-        )
-        os.utime(compiled, (1000.0, 1000.0))
-        processor._dbt_started_at = 1100.0
+        self._write_compiled(tmp_path, "tests/assert_positive_amounts.sql", "select * from old_orders")
+        processor._compiled_this_run.clear()
 
         assert processor._compiled_test_sql(self.SINGULAR_ID) is None
 
-    def test_file_written_during_this_run_is_read(self, processor, tmp_path):
-        compiled = self._write_compiled(
-            tmp_path, "tests/assert_positive_amounts.sql", "select * from orders where amount <= 0"
-        )
-        os.utime(compiled, (1100.0, 1100.0))
-        processor._dbt_started_at = 1050.0
+    def test_writing_event_marks_the_file_as_written_in_this_run(self, processor, tmp_path):
+        self._write_compiled(tmp_path, "tests/assert_positive_amounts.sql", "select * from orders")
+        processor._compiled_this_run.clear()
+        event = {
+            "info": {"name": "WritingInjectedSQLForNode", "ts": "2024-01-01T00:00:00.000000Z"},
+            "data": {"node_info": {"unique_id": self.SINGULAR_ID, "resource_type": "test"}},
+        }
 
-        assert processor._compiled_test_sql(self.SINGULAR_ID) == "select * from orders where amount <= 0"
+        assert processor._parse_structured_log_event(json.dumps(event)) is None
+        assert processor._compiled_test_sql(self.SINGULAR_ID) == "select * from orders"
 
     def test_missing_file_or_node_gives_none(self, processor):
         assert processor._compiled_test_sql(self.SINGULAR_ID) is None

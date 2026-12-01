@@ -151,7 +151,6 @@ class DbtOtelProcessor(DbtLiveProcessor):
         # False when the user chose the OTel file: it's read in place and never deleted. Only one dbt
         # invocation writes to it at a time.
         self.owns_otel_file = True
-        self._dbt_started_at: float | None = None
         # How the pre-parse went: succeeded, failed, timed_out or skipped.
         self._pre_parse: str | None = None
         # Whether dbt writes manifest.json at the end of the run, from its Invocation record.
@@ -369,7 +368,6 @@ class DbtOtelProcessor(DbtLiveProcessor):
         # dbt appends to the file; start reading where this run starts.
         start_offset = os.path.getsize(self.otel_file_path) if os.path.exists(self.otel_file_path) else 0
 
-        self._dbt_started_at = time.time()
         try:
             process = subprocess.Popen(self.dbt_command_line, env=env, stdout=sys.stdout, stderr=sys.stderr)
         except OSError as e:
@@ -741,14 +739,16 @@ class DbtOtelProcessor(DbtLiveProcessor):
         for path in candidates:
             if not os.path.isfile(path):
                 continue
-            if self._dbt_started_at is not None and os.path.getmtime(path) < self._dbt_started_at - 2.0:
-                continue
             try:
-                self._compiled_manifest = self.load_metadata(path, list(range(2, 13)), self.logger)
-                self.node_id_to_inputs.clear()
-                return
+                manifest = self.load_metadata(path, list(range(2, 13)), self.logger)
             except (OSError, ValueError):
                 self.logger.warning("Could not load the end-of-run manifest %s", path, exc_info=True)
+                continue
+            if not self._written_by_this_invocation(manifest):
+                continue
+            self._compiled_manifest = manifest
+            self.node_id_to_inputs.clear()
+            return
 
     def _release_held_node_ends(self) -> Iterator[RunEvent]:
         held, self._held_node_ends = self._held_node_ends, []

@@ -176,6 +176,18 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
     def invocation_id(self) -> str | None:
         return self._dbt_invocation_id
 
+    def _written_by_this_invocation(self, artifact: dict) -> bool:
+        """Whether a dbt artifact comes from this dbt invocation, going by the invocation_id dbt stamps on it.
+
+        dbt rewrites its artifacts on every invocation, so one with another invocation_id was left by an
+        earlier run. When either id is unknown there is nothing to tell them apart, so it counts as this one.
+        """
+        written_by = (artifact.get("metadata") or {}).get("invocation_id")
+        if not written_by or not self.invocation_id:
+            return True
+        # dbt Core v2 trace ids, used when its invocation_id is missing, are the same UUID without dashes.
+        return written_by.replace("-", "").lower() == self.invocation_id.replace("-", "").lower()
+
     @cached_property
     def profile(self):
         profile_dict = self.load_yaml_with_jinja(

@@ -1456,8 +1456,9 @@ class TestDataTestFacetFields:
         assert [a.name for a in assertions["model.project.orders"]] == ["relationships_orders_customer_id"]
         assert assertions["model.project.customers"] == []
 
-    def test_without_attached_node_falls_back_to_last_parent(self, processor):
-        tests = {"test.project.t": {"name": "t", "config": {}}}
+    def test_generic_test_without_attached_node_falls_back_to_last_parent(self, processor):
+        # manifests before v10 (dbt < 1.5) have no attached_node
+        tests = {"test.project.t": {"name": "t", "test_metadata": {"name": "relationships"}, "config": {}}}
         results = [{"unique_id": "test.project.t", "status": "pass"}]
         ctx, nodes = self._context(
             tests, results, {"test.project.t": ["model.project.orders", "model.project.customers"]}
@@ -1466,6 +1467,53 @@ class TestDataTestFacetFields:
         assertions = processor.parse_assertions(ctx, nodes)
 
         assert len(assertions["model.project.customers"]) == 1
+        assert "model.project.orders" not in assertions
+
+    def test_singular_test_is_reported_on_every_model_it_reads(self, processor):
+        # as in live mode: a singular test checks all the models it reads, not only the last one
+        tests = {"test.project.assert_orders_match_customers": {"name": "assert_orders_match_customers"}}
+        results = [
+            {"unique_id": "test.project.assert_orders_match_customers", "status": "fail", "failures": 1}
+        ]
+        ctx, nodes = self._context(
+            tests,
+            results,
+            {
+                "test.project.assert_orders_match_customers": [
+                    "model.project.orders",
+                    "model.project.customers",
+                ]
+            },
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        per_model = {e.job.name: e.inputs[0] for e in events.fails if e.job.name.endswith(".build.test")}
+        assert sorted(per_model) == [
+            "db.sch.project.customers.build.test",
+            "db.sch.project.orders.build.test",
+        ]
+        for dataset in per_model.values():
+            (assertion,) = dataset.facets["dataQualityAssertions"].assertions
+            assert assertion.name == "assert_orders_match_customers"
+
+    def test_test_that_reads_no_model_is_skipped_with_a_short_warning(self, processor, caplog):
+        tests = {
+            "test.project.assert_constant": {"name": "assert_constant", "raw_code": "select 1 where false"}
+        }
+        results = [{"unique_id": "test.project.assert_constant", "status": "pass", "failures": 0}]
+        ctx, nodes = self._context(tests, results, {"test.project.assert_constant": []})
+
+        assertions = processor.parse_assertions(ctx, nodes)
+
+        assert dict(assertions) == {}
+        assert (
+            "Data test test.project.assert_constant checks no model, source, seed or snapshot" in caplog.text
+        )
+        assert "select 1 where false" not in caplog.text
+        # the result is still reported in the test's own run facet
+        (event,) = processor.parse_test(ctx, nodes).completes
+        assert event.run.facets["test"].tests[0].name == "test.project.assert_constant"
 
     @pytest.mark.parametrize(
         "tested_id, expected_job",

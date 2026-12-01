@@ -338,6 +338,26 @@ def test_skip_parse_holds_final_events_for_the_end_of_run_manifest():
     assert tested == "model.otel_jaffle.stg_customers"
 
 
+def test_end_of_run_manifest_from_another_invocation_is_not_used(tmp_path):
+    # dbt stamps each manifest with its invocation_id; one left by an earlier run must not be used.
+    manifest = json.loads((FIXTURES / "end_of_run_manifest.json").read_text())
+    manifest["metadata"]["invocation_id"] = "11111111-1111-1111-1111-111111111111"
+    stale = tmp_path / "manifest.json"
+    stale.write_text(json.dumps(manifest))
+    processor = make_processor(skip_parse=True)
+    processor.manifest_path = str(stale)
+
+    events = replay(processor, fixture_lines())
+
+    final = next(
+        e
+        for e in events
+        if e["job"]["name"] == "model.otel_jaffle.customer_totals" and e["eventType"] != "START"
+    )
+    assert final["inputs"] == []
+    assert processor._compiled_manifest == {}
+
+
 def test_skip_parse_without_end_of_run_manifest_still_closes_runs():
     processor = make_processor(skip_parse=True)
     processor.manifest_path = "/nonexistent/manifest.json"
