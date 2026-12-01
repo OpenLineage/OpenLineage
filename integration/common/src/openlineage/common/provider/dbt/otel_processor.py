@@ -69,18 +69,16 @@ from openlineage.common.provider.dbt.utils import (
     generate_run_event,
     get_dbt_profiles_dir,
     job_type_for_unique_id,
+    source_freshness_message,
+    source_freshness_test,
 )
 from openlineage.common.utils import IncrementalFileReader, parse_single_arg
 
 OTEL_FILE_ENV = "DBT_OTEL_FILE_NAME"
-_FRESHNESS_SEVERITY = {
+_FRESHNESS_STATUS = {
+    SOURCE_FRESHNESS_OUTCOME_PASSED: "pass",
     SOURCE_FRESHNESS_OUTCOME_WARNED: "warn",
     SOURCE_FRESHNESS_OUTCOME_FAILED: "error",
-}
-_FRESHNESS_LOG_STATUS = {
-    SOURCE_FRESHNESS_OUTCOME_PASSED: "PASS",
-    SOURCE_FRESHNESS_OUTCOME_WARNED: "WARN",
-    SOURCE_FRESHNESS_OUTCOME_FAILED: "ERROR STALE",
 }
 # dbt Core v2 reads each DBT_ENGINE_<X> environment variable as DBT_<X>, and prefers it when both are set.
 _OTEL_FILE_ENVS = ("DBT_ENGINE_OTEL_FILE_NAME", OTEL_FILE_ENV)
@@ -928,10 +926,15 @@ class DbtOtelProcessor(DbtLiveProcessor):
             event_type = (
                 RunState.FAIL if freshness_outcome == SOURCE_FRESHNESS_OUTCOME_FAILED else RunState.COMPLETE
             )
+            status = _FRESHNESS_STATUS.get(freshness_outcome)
             run_facets["test"] = test_run.TestRunFacet(
-                tests=[self._source_freshness_test(unique_id, freshness_outcome, detail.get("age_seconds"))]
+                tests=[
+                    source_freshness_test(
+                        unique_id, self._node_metadata(unique_id), status, detail.get("age_seconds")
+                    )
+                ]
             )
-            message = self._freshness_result_message(record, freshness_outcome)
+            message = self._freshness_result_message(record, status)
         elif outcome == NODE_OUTCOME_SUCCESS or outcome == NODE_OUTCOME_ERROR:
             event_type = RunState.FAIL
             message = node.error_message or self._freshness_result_message(record, None)
@@ -948,37 +951,15 @@ class DbtOtelProcessor(DbtLiveProcessor):
         self._nodes.pop(unique_id, None)
         return event
 
-    def _freshness_result_message(self, record: OtelRecord, freshness_outcome: str | None) -> str:
+    def _freshness_result_message(self, record: OtelRecord, status: str | None) -> str:
         """The line dbt Core v1 logs for a freshness result, which dbt Core v2 telemetry doesn't carry.
 
-        A ``freshness_outcome`` of None is a check that couldn't run, which dbt Core v1 logs as ``ERROR``.
+        A ``status`` of None is a check that couldn't run, which dbt Core v1 logs as ``ERROR``.
         """
         metadata = self._node_metadata(record.unique_id or "")
         source_name = metadata.get("source_name") or record.attributes.get("source_name")
         table_name = metadata.get("name") or record.attributes.get("name")
-        status = _FRESHNESS_LOG_STATUS.get(freshness_outcome, "ERROR")
-        return f"{status} freshness of {source_name}.{table_name}"
-
-    def _source_freshness_test(
-        self, unique_id: str, freshness_outcome: str, age_seconds: str | int | None
-    ) -> test_run.TestExecution:
-        """The freshness check as a test: a warned or failed check fails with its threshold as severity."""
-        test_execution = test_run.TestExecution(
-            name=unique_id,
-            status="pass" if freshness_outcome == SOURCE_FRESHNESS_OUTCOME_PASSED else "fail",
-            severity=_FRESHNESS_SEVERITY.get(freshness_outcome),
-        )
-        test_execution.type = "freshness"
-        if age_seconds is not None:
-            test_execution.actual = str(age_seconds)
-        metadata = self._node_metadata(unique_id)
-        config = metadata.get("config") or {}
-        criteria = metadata.get("freshness") or config.get("freshness") or {}
-        params = {key: criteria[key] for key in ("warn_after", "error_after", "filter") if criteria.get(key)}
-        if loaded_at_field := metadata.get("loaded_at_field") or config.get("loaded_at_field"):
-            params["loaded_at_field"] = loaded_at_field
-        test_execution.params = params
-        return test_execution
+        return source_freshness_message(source_name, table_name, status)
 
     def _test_failure_message(self, unique_id: str, failing_rows: int | None, test_detail: dict) -> str:
         """The message dbt Core v1 gives a failed test, which dbt Core v2 telemetry doesn't carry."""

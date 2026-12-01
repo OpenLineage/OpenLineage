@@ -1202,6 +1202,9 @@ class TestModelRunStatus:
         (["dbt", "deps"], None),
         (["dbt", "--version"], None),
         (["dbt"], None),
+        (["dbt", "source", "freshness", "--select", "source:raw"], "source freshness"),
+        (["dbt", "freshness"], "freshness"),
+        (["dbt", "source"], None),
     ],
 )
 def test_get_dbt_command_takes_the_subcommand_not_option_values(command_line, expected):

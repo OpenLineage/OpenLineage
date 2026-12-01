@@ -11,6 +11,7 @@ from unittest import mock
 import attr
 import pytest
 from openlineage.client import set_producer
+from openlineage.client.event_v2 import RunState
 from openlineage.client.facet_v2 import column_lineage_dataset
 from openlineage.common.provider.dbt.local import (
     DbtLocalArtifactProcessor,
@@ -603,3 +604,50 @@ class TestDbtMetadataExceptions:
         processor.load_metadata["args"]["profiles_dir"] = "./non_existent_dir/dbt/test"
         processor.get_dbt_metadata = self.simple_get_dbt_metadata(processor)
         assert processor.get_dbt_metadata is FileNotFoundError
+
+
+def _freshness_end_events(events):
+    return {event.job.name.rsplit(".", 1)[-1]: event for event in events if event.eventType != RunState.START}
+
+
+def test_source_freshness_events_from_sources_json():
+    project_dir = f"{CURRENT_DIR}/source_freshness"
+    processor = DbtLocalArtifactProcessor(
+        producer="https://github.com/OpenLineage/OpenLineage",
+        job_namespace="dbt",
+        project_dir=project_dir,
+        dbt_command_line=["dbt", "source", "freshness", "--profiles-dir", project_dir],
+    )
+
+    events = processor.parse().events()
+
+    assert processor.result_path == f"{project_dir}/target/sources.json"
+    starts = [event for event in events if event.eventType == RunState.START]
+    ends = _freshness_end_events(events)
+    assert sorted(ends) == ["orders_error", "orders_fresh", "orders_warn"]
+    assert len(starts) == 3
+    for event in events:
+        assert event.job.facets["jobType"].jobType == "SOURCE_FRESHNESS"
+        assert [dataset.name for dataset in event.inputs] == ["db.main.raw_orders"]
+        assert event.outputs == []
+    assert [ends[name].eventType for name in ("orders_fresh", "orders_warn", "orders_error")] == [
+        RunState.COMPLETE,
+        RunState.COMPLETE,
+        RunState.FAIL,
+    ]
+    tests = {name: event.run.facets["test"].tests[0] for name, event in ends.items()}
+    assert [(tests[name].status, tests[name].severity, tests[name].actual) for name in sorted(tests)] == [
+        ("fail", "error", "172800"),
+        ("pass", None, "0"),
+        ("fail", "warn", "7200"),
+    ]
+    assert tests["orders_warn"].params == {
+        "warn_after": {"count": 1, "period": "hour"},
+        "error_after": {"count": 1, "period": "day"},
+        "loaded_at_field": "current_timestamp - interval 2 hour",
+    }
+    assert (
+        ends["orders_error"].run.facets["errorMessage"].message == "ERROR STALE freshness of raw.orders_error"
+    )
+    assert "errorMessage" not in ends["orders_warn"].run.facets
+    assert ends["orders_warn"].eventTime == "2026-12-01T07:00:28.708724Z"

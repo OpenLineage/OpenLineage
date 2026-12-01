@@ -493,15 +493,26 @@ def test_freshness_consumes_otel_on_dbt_core_v2(args, monkeypatch):
     assert consume_otel.call_args.kwargs["args"] == args
 
 
-def test_freshness_runs_untouched_on_dbt_core_v1(monkeypatch):
-    for consume in ("consume_otel", "consume_structured_logs", "consume_local_artifacts"):
-        monkeypatch.setattr(f"openlineage.dbt.{consume}", mock.MagicMock(side_effect=AssertionError))
-    run_untouched = mock.MagicMock(return_value=1)
-    monkeypatch.setattr("openlineage.dbt.run_dbt_untouched", run_untouched)
-    monkeypatch.setattr("sys.argv", ["dbt-ol", "source", "freshness"])
+@pytest.mark.parametrize(
+    "argv, consume",
+    [
+        (["dbt-ol", "source", "freshness"], "consume_local_artifacts"),
+        (
+            ["dbt-ol", CONSUME_STRUCTURED_LOGS_COMMAND_OPTION, "source", "freshness"],
+            "consume_structured_logs",
+        ),
+    ],
+)
+def test_source_freshness_is_consumed_on_dbt_core_v1(argv, consume, monkeypatch):
+    for other in {"consume_otel", "consume_structured_logs", "consume_local_artifacts"} - {consume}:
+        monkeypatch.setattr(f"openlineage.dbt.{other}", mock.MagicMock(side_effect=AssertionError))
+    consumer = mock.MagicMock(return_value=1)
+    monkeypatch.setattr(f"openlineage.dbt.{consume}", consumer)
+    monkeypatch.setattr("openlineage.dbt.run_dbt_untouched", mock.MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr("sys.argv", argv)
 
     assert main() == 1
-    assert run_untouched.call_args.args[0] == ["dbt", "source", "freshness"]
+    assert consumer.call_args.kwargs["args"][-2:] == ["source", "freshness"]
 
 
 def test_skip_parse_flag_is_removed_on_dbt_core_v1(monkeypatch):

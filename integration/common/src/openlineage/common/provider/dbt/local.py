@@ -10,6 +10,7 @@ from typing import Any, TypeVar
 import yaml
 from jinja2 import Environment, Undefined
 from openlineage.common.provider.dbt.processor import DbtArtifactProcessor, DbtRunRunFacet
+from openlineage.common.provider.dbt.utils import is_freshness_command
 from openlineage.common.utils import get_from_nullable_chain, parse_single_arg
 
 DBT_TARGET_PATH_ENVVAR = "DBT_TARGET_PATH"
@@ -104,6 +105,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
 
         self.manifest_path = os.path.join(absolute_dir, target_path, "manifest.json")
         self.run_result_path = os.path.join(absolute_dir, target_path, "run_results.json")
+        self.sources_path = os.path.join(absolute_dir, target_path, "sources.json")
         self.catalog_path = os.path.join(absolute_dir, target_path, "catalog.json")
 
         self.target = target
@@ -112,6 +114,13 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         self.profile_name = profile_name or dbt_project.get("profile")
         if not self.profile_name:
             raise KeyError(f"profile not found in {dbt_project}")
+
+    @property
+    def result_path(self) -> str:
+        """The results the command writes: sources.json for source freshness, else run_results.json."""
+        if is_freshness_command(self.dbt_command_line):  # type: ignore[arg-type]
+            return self.sources_path
+        return self.run_result_path
 
     @property
     def _use_extended_job_name(self):
@@ -258,7 +267,11 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
     ) -> tuple[dict[Any, Any], dict[Any, Any], dict[Any, Any], dict[Any, Any] | None]:
         manifest = self.load_metadata(self.manifest_path, list(range(2, 13)), self.logger)
 
-        run_result = self.load_metadata(self.run_result_path, list(range(2, 7)), self.logger)
+        freshness = is_freshness_command(self.dbt_command_line)  # type: ignore[arg-type]
+        if freshness:
+            run_result = self.load_metadata(self.sources_path, list(range(1, 4)), self.logger)
+        else:
+            run_result = self.load_metadata(self.run_result_path, list(range(2, 7)), self.logger)
 
         try:
             catalog: dict[Any, Any] | None = self.load_metadata(self.catalog_path, [1], self.logger)
@@ -269,10 +282,11 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
             profile_dir = run_result["args"]["profiles_dir"]
             profile = self.load_yaml_with_jinja(os.path.join(profile_dir, "profiles.yml"))[self.profile_name]
         except (KeyError, FileNotFoundError):
-            self.logger.warning(
-                "Could not load profile directory from run_results.json. "
-                "Falling back to default profiles.yml location."
-            )
+            if not freshness:
+                self.logger.warning(
+                    "Could not load profile directory from run_results.json. "
+                    "Falling back to default profiles.yml location."
+                )
             profile = self.load_yaml_with_jinja(
                 os.path.join(self.get_dbt_profiles_dir(self.dbt_command_line), "profiles.yml")  # type: ignore[arg-type]
             )[self.profile_name]
