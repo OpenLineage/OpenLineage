@@ -124,6 +124,30 @@ type DocumentationDatasetFacet struct {
 	Description string `json:"description"`
 }
 
+// FabricOneLakeDatasetFacet
+type FabricOneLakeDatasetFacet struct {
+	// URI identifying the producer of this metadata.
+	Producer string `json:"_producer"`
+	// The JSON Pointer URL to the corresponding version of the schema definition for this facet
+	SchemaURL string `json:"_schemaURL"`
+	// set to true to delete a facet
+	Deleted *bool `json:"_deleted,omitempty"`
+	// ID of the Fabric item that holds the table, such as a lakehouse or a warehouse, in lowercase.
+	ItemID *string `json:"itemId,omitempty"`
+	// Name of the Fabric item that holds the table.
+	ItemName *string `json:"itemName,omitempty"`
+	// Type of the Fabric item that holds the table, as Fabric names item types, for example Lakehouse, Warehouse or MirroredDatabase. Set only when the producer knows it.
+	ItemType *string `json:"itemType,omitempty"`
+	// Location of the table's files in OneLake, Microsoft Fabric's storage, using IDs only: abfss://{workspaceId}@onelake.dfs.fabric.microsoft.com/{itemId}/Tables/{schema}/{table}, or .../Tables/{table} in a lakehouse without schemas. IDs are lowercase, with no trailing slash.
+	Location *string `json:"location,omitempty"`
+	// ID of the table's Delta metadata (metaData.id in the Delta log), in lowercase. For a table reached through a shortcut, this is the ID of the target table.
+	TableID *string `json:"tableId,omitempty"`
+	// ID of the Fabric workspace that holds the item, in lowercase.
+	WorkspaceID *string `json:"workspaceId,omitempty"`
+	// Name of the Fabric workspace that holds the item.
+	WorkspaceName *string `json:"workspaceName,omitempty"`
+}
+
 // HierarchyDatasetFacet
 type HierarchyDatasetFacet struct {
 	// URI identifying the producer of this metadata.
@@ -384,6 +408,18 @@ type OwnershipJobFacet struct {
 	Owners []OwnershipJobFacetOwner `json:"owners,omitempty"`
 }
 
+// The parent job of this job, if this job is a sub-job of another job by design (for example, a task defined within a DAG). Should be used on job events. It may also be used on run events when the specific run of the parent job is not known; if a ParentRunFacet is also present, it takes precedence.
+type ParentJobFacet struct {
+	// URI identifying the producer of this metadata.
+	Producer string `json:"_producer"`
+	// The JSON Pointer URL to the corresponding version of the schema definition for this facet
+	SchemaURL string `json:"_schemaURL"`
+	// set to true to delete a facet
+	Deleted *bool               `json:"_deleted,omitempty"`
+	Job     ParentJobFacetJob   `json:"job"`
+	Root    *ParentJobFacetRoot `json:"root,omitempty"`
+}
+
 // SQLJobFacet
 type SQLJobFacet struct {
 	// URI identifying the producer of this metadata.
@@ -544,6 +580,24 @@ type ExtractionErrorRunFacet struct {
 	FailedTasks int64 `json:"failedTasks"`
 	// The number of distinguishable tasks in a run that were processed by OpenLineage, whether successfully or not. Those could be, for example, distinct SQL statements.
 	TotalTasks int64 `json:"totalTasks"`
+}
+
+// FabricSparkRunFacet
+type FabricSparkRunFacet struct {
+	// URI identifying the producer of this metadata.
+	Producer string `json:"_producer"`
+	// The JSON Pointer URL to the corresponding version of the schema definition for this facet
+	SchemaURL string `json:"_schemaURL"`
+	// ID of the Fabric item the Spark session runs for, in lowercase: the notebook or Spark Job Definition that started it, or the lakehouse a Livy API session or batch runs against. A notebook run from another notebook reports the outer notebook, because both run in the same session.
+	ItemID *string `json:"itemId,omitempty"`
+	// Type of that item, as Fabric names it in the session's settings, for example SynapseNotebook, SparkJobDefinition or Lakehouse.
+	ItemType *string `json:"itemType,omitempty"`
+	// ID of the Fabric job instance the session belongs to, in lowercase. All attempts of one Spark Job Definition run share it.
+	JobInstanceID *string `json:"jobInstanceId,omitempty"`
+	// ID of the Livy session that runs the Spark application, in lowercase. Fabric's Livy session list and run history key runs on it. A retried Spark Job Definition gets a new Livy session for each attempt.
+	LivyID *string `json:"livyId,omitempty"`
+	// ID of the Microsoft Fabric workspace that holds the item the Spark session runs for, in lowercase.
+	WorkspaceID *string `json:"workspaceId,omitempty"`
 }
 
 // GcpComposerRunFacet
@@ -909,9 +963,11 @@ type DataQualityAssertionsDatasetFacetAssertion struct {
 	Name *string `json:"name,omitempty"`
 	// Arbitrary key-value pairs for assertion-specific inputs.
 	Params map[string]interface{} `json:"params,omitempty"`
-	// The configured severity level of the assertion. Common values are 'error' (test failure blocks pipeline) or 'warn' (test failure produces warning only).
+	// The configured consequence of a test failure: 'error' (blocks pipeline execution) or 'warn' (produces a warning only, does not block). A test with severity 'warn' and status 'fail' means issues were found but execution continued.
 	Severity *string `json:"severity,omitempty"`
-	// Whether the test found issues: 'true' (no issues found), 'false' (issues found). Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'.
+	// Whether the test found issues: 'pass' (no issues found), 'fail' (issues found), 'error' (unknown: the test could not be evaluated, e.g. its query failed), 'skip' (unknown: the test was not executed). Takes precedence over 'success' when set. Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'.
+	Status *string `json:"status,omitempty"`
+	// Whether the test found issues: 'true' (no issues found), 'false' (issues found, or unknown because the test could not be evaluated or was not executed; 'status' tells these apart when set). Producers that set 'status' set 'success' to 'true' only for 'pass'. Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'.
 	Success bool `json:"success"`
 }
 
@@ -1316,6 +1372,21 @@ type OwnershipJobFacetOwner struct {
 	Type *string `json:"type,omitempty"`
 }
 
+// ParentJobFacetJob
+type ParentJobFacetJob struct {
+	// Selected subset of facets of the referenced job (not the current job), forwarded here for convenience. See the referenced job's own event for full information.
+	Facets map[string]interface{} `json:"facets,omitempty"`
+	// The unique name for that job within that namespace
+	Name string `json:"name"`
+	// The namespace containing that job
+	Namespace string `json:"namespace"`
+}
+
+// ParentJobFacetRoot
+type ParentJobFacetRoot struct {
+	Job ParentJobFacetJob `json:"job"`
+}
+
 // ParentRunFacetJob
 type ParentRunFacetJob struct {
 	// Selected subset of facets of the parent job (not the current job), forwarded here for convenience. See the parent job's own event for full information.
@@ -1451,7 +1522,7 @@ type TestExecution struct {
 	Params map[string]interface{} `json:"params,omitempty"`
 	// The configured consequence of a test failure: 'error' (blocks pipeline execution) or 'warn' (produces a warning only, does not block). A test with severity 'warn' and status 'fail' means issues were found but execution continued.
 	Severity *string `json:"severity,omitempty"`
-	// Whether the test found issues: 'pass' (no issues found), 'fail' (issues found), 'skip' (not executed). Independent of severity — a test can fail without blocking the pipeline when severity is 'warn'.
+	// Whether the test found issues: 'pass' (no issues found), 'fail' (issues found), 'error' (unknown: the test could not be evaluated, e.g. its query failed), 'skip' (unknown: the test was not executed). Independent of severity — a test can fail without blocking the pipeline when severity is 'warn'.
 	Status string `json:"status"`
 	// Classification of the test, e.g. 'not_null', 'unique', 'row_count', 'freshness', 'custom_sql'.
 	Type *string `json:"type,omitempty"`

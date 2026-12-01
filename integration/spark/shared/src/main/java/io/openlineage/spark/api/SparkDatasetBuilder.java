@@ -17,6 +17,7 @@ import io.openlineage.client.dataset.DatasetCompositeFacetsBuilder;
 import io.openlineage.client.dataset.namespace.resolver.DatasetNamespaceCombinedResolver;
 import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.util.CatalogDatasetFacetUtils;
+import io.openlineage.spark.agent.util.DatasetIdentityFacetUtils;
 import io.openlineage.spark.agent.util.DatasetVersionUtils;
 import io.openlineage.spark.agent.util.PathUtils;
 import io.openlineage.spark.agent.util.PlanUtils;
@@ -39,6 +40,9 @@ import org.apache.spark.sql.types.StructType;
  * <p>All methods return {@code this} for fluent chaining. The underlying {@link
  * DatasetCompositeFacetsBuilder} is accessible via {@link #getInner()} for passing to existing APIs
  * that still require it.
+ *
+ * <p>Use one builder per dataset: call {@link #dataset(DatasetIdentifier)} once, then {@link
+ * #build()} once. Builders aren't meant to be reused.
  */
 public abstract class SparkDatasetBuilder<T extends OpenLineage.Dataset> {
 
@@ -59,7 +63,15 @@ public abstract class SparkDatasetBuilder<T extends OpenLineage.Dataset> {
     this.inner = inner;
   }
 
-  public SparkDatasetBuilder<T> dataset(DatasetIdentifier datasetIdentifier) {
+  /**
+   * Sets the dataset's name, namespace and symlinks, after the vendors' resolvers have renamed it.
+   */
+  public SparkDatasetBuilder<T> dataset(DatasetIdentifier identifier) {
+    // the name vendors give the dataset, such as a Fabric lakehouse table's logical name
+    DatasetIdentifier datasetIdentifier = DatasetIdentifierResolver.resolve(context, identifier);
+    if (this.name != null) {
+      inner.getFacets().symlinks(null);
+    }
     this.name = datasetIdentifier.getName();
     this.namespace = datasetIdentifier.getNamespace();
     dataSource(datasetIdentifier.getNamespace());
@@ -93,7 +105,7 @@ public abstract class SparkDatasetBuilder<T extends OpenLineage.Dataset> {
   }
 
   public SparkDatasetBuilder<T> symlink(List<DatasetIdentifier.Symlink> symlinks) {
-    if (!symlinks.isEmpty()) {
+    if (symlinks != null && !symlinks.isEmpty()) {
       List<OpenLineage.SymlinksDatasetFacetIdentifiers> symlinkIdentifiers =
           symlinks.stream()
               .map(
@@ -206,6 +218,18 @@ public abstract class SparkDatasetBuilder<T extends OpenLineage.Dataset> {
   public SparkDatasetBuilder<T> version(DatasetVersionDatasetFacet versionFacet) {
     inner.getFacets().version(versionFacet);
     return this;
+  }
+
+  /**
+   * Adds the facets that follow from the dataset's identity (see {@link
+   * DatasetIdentityFacetUtils}). Subclasses call this when building the dataset, so it uses the
+   * final name, namespace and {@code symlinks} facet.
+   */
+  protected void addIdentityFacets() {
+    if (name == null || namespace == null) {
+      return;
+    }
+    DatasetIdentityFacetUtils.buildIdentityFacets(context, inner, name, namespace);
   }
 
   public abstract T build();

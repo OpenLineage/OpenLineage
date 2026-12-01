@@ -2,6 +2,29 @@
 
 ## [Unreleased](https://github.com/OpenLineage/OpenLineage/compare/1.55.0...HEAD)
 
+### Added
+
+* **Spec: Add `status` to the `dataQualityAssertions` facet** [`#5210`](https://github.com/OpenLineage/OpenLineage/pull/5210) [@kacpermuda](https://github.com/kacpermuda)
+  *Each assertion can now say whether the test found issues as `pass`, `fail`, `error` (unknown: the test could not be evaluated, e.g. its query failed) or `skip` (unknown: the test was not executed), the same values as `status` in the `test` run facet, which now documents `error` too. A boolean `success` could not say that this is unknown. Skipped and errored tests keep `success: false`, and `status` takes precedence when set. The `severity` description now matches the `test` run facet's. `DataQualityAssertionsDatasetFacet` is now 1-2-0 and `TestRunFacet` 1-0-2; the Python and Go clients include the change.*
+* **Spark: Name Microsoft Fabric lakehouse tables** [`#5147`](https://github.com/OpenLineage/OpenLineage/pull/5147) [@mobuchowski](https://github.com/mobuchowski)
+  *Tables in a notebook's default lakehouse, and `<name>.Lakehouse` paths in the notebook's workspace, are named `fabric-lakehouse://<workspace ID>` / `<lakehouse>.<schema>.<table>` instead of by their OneLake path, and `<name>.Warehouse` paths in the notebook's workspace get the `fabric-warehouse` name the connector gives. Other OneLake paths keep their names and get the `fabric_onelake` facet. Vendors can now give datasets their final names through `OpenLineageEventHandlerFactory.createDatasetIdentifierResolvers`.*
+* **Spark: Add the `fabric_spark` run facet to Microsoft Fabric Spark events** [`#5166`](https://github.com/OpenLineage/OpenLineage/pull/5166) [@mobuchowski](https://github.com/mobuchowski)
+  *Every event of a Spark application running in Microsoft Fabric names the Fabric item the session runs for (workspace, item ID and type), its Livy session and its job instance, read from the settings Fabric sets when it starts the session. No `spark.openlineage.capturedProperties` needed.*
+* **Spec: Add the Microsoft Fabric `fabric_onelake` dataset facet** [`#5139`](https://github.com/OpenLineage/OpenLineage/pull/5139) [@mobuchowski](https://github.com/mobuchowski)
+  *A new dataset facet describes where a table is stored in OneLake, Microsoft Fabric's storage: the workspace and item (such as a lakehouse or a warehouse) that hold it, by ID and name, the item's type, the table's OneLake location written with IDs, and its Delta table ID. It is in the new `microsoft/fabric` facet registry. Spark adds it to Fabric warehouse tables. The Java and Go clients include the new facet.*
+* **Spark: Report Microsoft Fabric warehouse tables read and written with `synapsesql`** [`#5132`](https://github.com/OpenLineage/OpenLineage/pull/5132) [@mobuchowski](https://github.com/mobuchowski)
+  *Tables read or written with Microsoft's Spark connector for Fabric warehouses are named `fabric-warehouse://<workspace SQL address>` / `<warehouse>.<schema>.<table>`. Before, reads were named `sqlserver://` and writes were reported as the connector's temporary folder. Passing the `DatawarehouseId` option also reports the table's OneLake file location. Requires loading the `openlineage-spark` jar yourself; Fabric's bundled copy is unchanged.*
+
+### Changed
+
+* **dbt: Normalize Fabric warehouse addresses** [`#5133`](https://github.com/OpenLineage/OpenLineage/pull/5133) [@mobuchowski](https://github.com/mobuchowski)
+  *dbt-fabric dataset namespaces are lowercased and leave out port 1433 and the `.z8b`-style label Fabric sometimes adds, so the same table always gets the same name, matching the Spark integration. **Breaking:** users whose dbt-fabric profile sets `port: 1433`, uses upper case, or includes such a label will see new dataset names.*
+
+### Fixed
+
+* **Spark: parse dotted property keys of nested transports** [`#5117`](https://github.com/OpenLineage/OpenLineage/pull/5117) [@anshu1991](https://github.com/anshu1991)
+  *Keys like `spark.openlineage.transport.transport.properties.bootstrap.servers` (Kafka under `transform`) or `transport.transports.<name>.properties.*` (under `composite`) are no longer split into nested objects, which failed with `Cannot deserialize value of type java.lang.String from Object value`. Fixes [`#4985`](https://github.com/OpenLineage/OpenLineage/issues/4985).*
+
 ## [1.55.0](https://github.com/OpenLineage/OpenLineage/compare/1.54.0...1.55.0)
 
 ### Added

@@ -25,6 +25,7 @@ A dataset, or `table`, is organized according to a producer, namespace, database
 | Cassandra                     | Warehouse                            | `cassandra://{host}:{port}`                                                                                                        | `{keyspace}.{table}`                                                         |
 | Milvus                        | Vector database                      | `milvus://{host}:{port}`                                                                                                            | `{database}.{collection}`                                                         |
 | Microsoft Fabric Warehouse    | Warehouse                            | `fabric-warehouse://{sql analytics endpoint}` or `fabric-warehouse://{sql analytics endpoint}:{port}`                              | `{database}.{schema}.{table}`                                                |
+| Microsoft Fabric Lakehouse    | Data lake                            | `fabric-lakehouse://{workspace id}`                                                                                                | `{lakehouse}.{schema}.{table}`                                               |
 | MySQL                         | Warehouse                            | `mysql://{host}:{port}`                                                                                                            | `{database}.{table}`                                                         |
 | CrateDB                       | Warehouse                            | `crate://{host}:{port}`                                                                                                            | `{database}.{schema}.{table}`                                                |
 | DB2                           | Warehouse                            | `db2://{host}:{port}`                                                                                                              | `{database}.{schema}.{table}`                                                |
@@ -63,6 +64,28 @@ Using the legacy Snowflake account locator format (that will create `snowflake:/
 but it forces dataset IDs that won’t match IDs created with the orgname-account_name format.
 If you switch formats later, existing lineage nodes won’t connect to new ones.
 
+For Microsoft Fabric Warehouse, each workspace has one SQL address, shared by all its warehouses and lakehouses;
+`{database}` is the warehouse or lakehouse name. The same address can be written in several ways, so to make sure
+every tool reports a table under the same name, write the address:
+- in lowercase;
+- without the `.z{xx}` label that Fabric sometimes adds before `.datawarehouse.fabric.microsoft.com`;
+- without port 1433, the default.
+
+For example, `ABC-DEF.z8b.datawarehouse.fabric.microsoft.com,1433` becomes
+`fabric-warehouse://abc-def.datawarehouse.fabric.microsoft.com`.
+
+If you know only the tenant and workspace IDs, you can build the address as
+`{tenant part}-{workspace part}.datawarehouse.fabric.microsoft.com`. Each part is the ID's bytes, in the order
+Microsoft's .NET stores them, written in lowercase base32 without `=` padding. Microsoft doesn't document this.
+
+If you know the warehouse's ID, also add the table's OneLake file location as a `LOCATION` symlink, using IDs only:
+`abfss://{workspace id}@onelake.dfs.fabric.microsoft.com` with name `{warehouse id}/Tables/{schema}/{table}`.
+
+Microsoft Fabric lakehouse tables use the workspace ID in lowercase. Lakehouses without schemas use the schema `dbo`,
+as Fabric's SQL analytics endpoint does. If you know the lakehouse's ID, also add the table's OneLake file location as
+a `LOCATION` symlink, using IDs only: `abfss://{workspace id}@onelake.dfs.fabric.microsoft.com` with name
+`{lakehouse id}/Tables/{schema}/{table}`, or `{lakehouse id}/Tables/{table}` in a lakehouse without schemas.
+
 ## Job Naming
 
 A `Job` is a recurring data transformation with inputs and outputs. Each execution is captured as a `Run` with
@@ -71,12 +94,13 @@ A `Run` event identifies the `Job` it instances by providing the job’s unique 
 The `Job` identifier is composed of a `Namespace` and `Name`. The job namespace is usually set in OpenLineage client
 config. The job name is unique within its namespace.
 
-| Job type     | Name                          | Example                                                      |
-|:-------------|:------------------------------|:-------------------------------------------------------------|
-| Airflow task | `{dag_id}.{task_id}`          | `orders_etl.count_orders`                                    |
-| Spark job    | `{appName}.{command}.{table}` | `my_awesome_app.execute_insert_into_hive_table.mydb_mytable` |
-| SQL          | `{schema}.{table}`            | `gx.validate_datasets`                                       |
-| Debezium     | `{topic.prefix}.{taskId}`     | `inventory.0`                                                |
+| Job type                   | Recommended Namespace                                                              | Name                          | Example                                                      |
+|:---------------------------|:-----------------------------------------------------------------------|:------------------------------|:-------------------------------------------------------------|
+| Airflow task               |                                  | `{dag_id}.{task_id}`          | `orders_etl.count_orders`                                    |
+| Spark job                  |                                  | `{appName}.{command}.{table}` | `my_awesome_app.execute_insert_into_hive_table.mydb_mytable` |
+| SQL                        |                                  | `{schema}.{table}`            | `gx.validate_datasets`                                       |
+| Docling pipelines | `docpipe://{host}:{port}`                                                | `{flow_name}.{node_name}`     | `my_flow.chunker`                                            |
+| Debezium                   |                                  | `{topic.prefix}.{taskId}`     | `inventory.0`                                                |
 
 ## Run Naming
 

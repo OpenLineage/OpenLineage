@@ -105,6 +105,7 @@ dependencies {
     implementation(project(path: ":spark40", configuration: "scala213RuntimeElements"))
     implementation(project(path: ":iceberg"))
     implementation(project(path: ":gcp"))
+    implementation(project(path: ":fabric"))
 
     implementation("org.apache.httpcomponents.client5:httpclient5:5.6.5")
 
@@ -268,6 +269,8 @@ tasks.named("shadowJar", ShadowJar.class) {
         exclude(project(path: ":spark35", configuration: activeRuntimeElementsConfiguration))
         exclude(project(path: ":spark40", configuration: "scala213RuntimeElements"))
         exclude(project(path: ":iceberg"))
+        // vendors are loaded by class name, which minimize() doesn't see
+        exclude(project(path: ":fabric"))
     }
 
     dependencies {
@@ -598,7 +601,8 @@ List<Dependency> deltaDependencies(String spark, String scala) {
             "3.2.4": "1.1.0",
             "3.3.4": "2.1.0",
             "3.4.4": "2.4.0",
-            "3.5.6": "3.3.2",
+            // 3.3.3 is the first Delta that writes CREATE OR REPLACE TABLE ... AS SELECT on Spark 3.5.6
+            "3.5.6": "3.3.3",
             "4.0.0": "4.0.0"
     ]
 
