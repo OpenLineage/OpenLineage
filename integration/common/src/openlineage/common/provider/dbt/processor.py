@@ -115,6 +115,10 @@ def dbt_test_content(test_node: dict, run: dict | None = None) -> str | None:
     """The SQL a dbt test ran: compiled code from run results, then from the manifest, then raw code.
 
     Manifests before v7 (dbt < 1.3) name them ``compiled_sql`` and ``raw_sql``.
+
+    A test dbt never compiled, e.g. one skipped because an upstream node failed, has no compiled code
+    anywhere, so its content is the uncompiled Jinja from ``raw_code``. That is expected, not a bug: it is
+    the only SQL there is for that test.
     """
     return (
         (run or {}).get("compiled_code")

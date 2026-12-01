@@ -152,7 +152,8 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
 
         The manifest is loaded when dbt writes it at the start of the run, before it compiles the tests, so
         its test nodes hold Jinja instead of the SQL that ran. dbt writes no file for a test it does not run,
-        so a file from before this invocation is from an earlier run and is ignored.
+        so a file from before this invocation is from an earlier run and is ignored; such a test falls back to
+        the manifest's Jinja (see ``dbt_test_content``).
         """
         test_node = self._node_metadata(test_node_id)
         package_name = test_node.get("package_name")
