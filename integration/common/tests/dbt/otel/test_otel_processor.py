@@ -1131,3 +1131,19 @@ def test_source_freshness_without_manifest_names_the_source_from_telemetry():
     assert dataset_names(end["inputs"]) == ["raw_orders"]
     [test] = end["run"]["facets"]["test"]["tests"]
     assert test["params"] == {}
+
+
+def test_source_freshness_without_a_parse_waits_for_the_end_of_run_manifest():
+    processor = make_processor(command=FRESHNESS_COMMAND, skip_parse=True)
+    processor.manifest_path = str(FIXTURES / "source_freshness_manifest.json")
+    jobs = by_job(replay(processor, fixture_lines("source_freshness.jsonl"), manifest=None))
+
+    parsed = replay_source_freshness()
+    sources = [name for name in parsed if name.startswith("source.")]
+    assert sources
+    for name in sources:
+        held, live = jobs[name][-1], parsed[name][-1]
+        assert held["eventType"] == live["eventType"]
+        assert held["eventTime"] == live["eventTime"]
+        assert held["run"]["facets"]["test"] == live["run"]["facets"]["test"]
+        assert held["run"]["facets"].get("errorMessage") == live["run"]["facets"].get("errorMessage")

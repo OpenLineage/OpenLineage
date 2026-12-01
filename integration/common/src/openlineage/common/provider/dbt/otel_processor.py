@@ -515,7 +515,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
                 self._remember_node_identity(record)
                 yield self._source_freshness_event(record, RunState.START)
             elif record.record_type == SPAN_END:
-                yield self._source_freshness_end_event(record)
+                yield from self._on_node_end(record)
         elif record.name == NODE_PROCESSED and record.record_type == SPAN_START:
             self._remember_node_identity(record)
         elif record.name == COMPILED_CODE and record.unique_id:
@@ -751,7 +751,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
             # after the RUN phase.
             self._held_node_ends.append(record)
             return
-        yield self._node_end_event(record)
+        yield self._final_node_event(record)
 
     def _on_end_of_run_manifest(self, record: OtelRecord) -> Iterator[RunEvent]:
         if not self._held_node_ends:
@@ -781,11 +781,17 @@ class DbtOtelProcessor(DbtLiveProcessor):
         for node_end in held:
             # Each held end is a record of its own: one that fails mustn't drop the ones after it.
             try:
-                event = self._node_end_event(node_end)
+                event = self._final_node_event(node_end)
             except Exception:
                 self._skip_failed_record(node_end)
                 continue
             yield event
+
+    def _final_node_event(self, record: OtelRecord) -> RunEvent:
+        """The event that closes a node's run, built from its end record."""
+        if self._is_source_freshness_check(record):
+            return self._source_freshness_end_event(record)
+        return self._node_end_event(record)
 
     def _node_end_event(self, record: OtelRecord) -> RunEvent:
         unique_id = record.unique_id
