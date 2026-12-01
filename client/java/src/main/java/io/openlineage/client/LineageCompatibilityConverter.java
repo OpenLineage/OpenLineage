@@ -5,17 +5,44 @@
 
 package io.openlineage.client;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.openlineage.client.OpenLineage.ColumnLineageDatasetFacet;
+import io.openlineage.client.OpenLineage.ColumnLineageDatasetFacetBuilder;
+import io.openlineage.client.OpenLineage.ColumnLineageDatasetFacetFields;
+import io.openlineage.client.OpenLineage.ColumnLineageDatasetFacetFieldsAdditional;
+import io.openlineage.client.OpenLineage.ColumnLineageDatasetFacetFieldsAdditionalBuilder;
+import io.openlineage.client.OpenLineage.ColumnLineageDatasetFacetFieldsBuilder;
+import io.openlineage.client.OpenLineage.DatasetFacet;
+import io.openlineage.client.OpenLineage.DatasetFacets;
+import io.openlineage.client.OpenLineage.DatasetFacetsBuilder;
+import io.openlineage.client.OpenLineage.InputDataset;
+import io.openlineage.client.OpenLineage.InputField;
+import io.openlineage.client.OpenLineage.InputFieldTransformations;
+import io.openlineage.client.OpenLineage.Job;
 import io.openlineage.client.OpenLineage.JobEvent;
+import io.openlineage.client.OpenLineage.JobFacet;
+import io.openlineage.client.OpenLineage.JobFacets;
+import io.openlineage.client.OpenLineage.JobFacetsBuilder;
+import io.openlineage.client.OpenLineage.LineageDatasetEntry;
+import io.openlineage.client.OpenLineage.LineageDatasetEntryFields;
+import io.openlineage.client.OpenLineage.LineageDatasetEntryFieldsBuilder;
+import io.openlineage.client.OpenLineage.LineageDatasetInput;
+import io.openlineage.client.OpenLineage.LineageEntry;
+import io.openlineage.client.OpenLineage.LineageFieldEntry;
+import io.openlineage.client.OpenLineage.LineageInput;
+import io.openlineage.client.OpenLineage.LineageJobEntry;
+import io.openlineage.client.OpenLineage.LineageJobFacet;
+import io.openlineage.client.OpenLineage.LineageTransformation;
+import io.openlineage.client.OpenLineage.OutputDataset;
 import io.openlineage.client.OpenLineage.RunEvent;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,537 +50,975 @@ import java.util.Set;
 
 /** Translates between explicit lineage facets and legacy inputs, outputs and column lineage. */
 final class LineageCompatibilityConverter {
-  private static final String DATASET = "DATASET";
-  private static final String LINEAGE_SCHEMA_URL =
-      "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageJobFacet";
-  private static final String COLUMN_LINEAGE_SCHEMA_URL =
-      "https://openlineage.io/spec/facets/1-2-0/ColumnLineageDatasetFacet.json#/$defs/ColumnLineageDatasetFacet";
-  private static final ObjectMapper MAPPER = OpenLineageClientUtils.newObjectMapper();
+  private static final String LINEAGE_FACET = "lineage";
+  private static final String COLUMN_LINEAGE_FACET = "columnLineage";
+
+  private static final List<FacetPropertyCopier> JOB_FACET_COPIERS =
+      buildFacetCopiers(JobFacets.class, JobFacetsBuilder.class, LINEAGE_FACET);
+  private static final List<FacetPropertyCopier> DATASET_FACET_COPIERS =
+      buildFacetCopiers(DatasetFacets.class, DatasetFacetsBuilder.class, COLUMN_LINEAGE_FACET);
 
   private LineageCompatibilityConverter() {}
 
   static RunEvent convert(RunEvent event, LineageCompatibility compatibility) {
-    return convert(event, compatibility, RunEvent.class);
+    return convert(event, compatibility, Collections.emptySet());
+  }
+
+  static RunEvent convert(
+      RunEvent event, LineageCompatibility compatibility, Set<String> disabledFacets) {
+    if (event == null) {
+      return null;
+    }
+    TranslatedParts translated =
+        translate(
+            event.getProducer(),
+            event.getJob(),
+            event.getInputs(),
+            event.getOutputs(),
+            compatibility,
+            disabledFacets);
+    if (translated == null) {
+      return event;
+    }
+    return new OpenLineage(event.getProducer())
+        .newRunEventBuilder()
+        .eventTime(event.getEventTime())
+        .eventType(event.getEventType())
+        .run(event.getRun())
+        .job(translated.job)
+        .inputs(translated.inputs)
+        .outputs(translated.outputs)
+        .build();
   }
 
   static JobEvent convert(JobEvent event, LineageCompatibility compatibility) {
-    return convert(event, compatibility, JobEvent.class);
+    return convert(event, compatibility, Collections.emptySet());
   }
 
-  private static <T> T convert(
-      T event, LineageCompatibility configuredCompatibility, Class<T> eventClass) {
+  static JobEvent convert(
+      JobEvent event, LineageCompatibility compatibility, Set<String> disabledFacets) {
+    if (event == null) {
+      return null;
+    }
+    TranslatedParts translated =
+        translate(
+            event.getProducer(),
+            event.getJob(),
+            event.getInputs(),
+            event.getOutputs(),
+            compatibility,
+            disabledFacets);
+    if (translated == null) {
+      return event;
+    }
+    return new OpenLineage(event.getProducer())
+        .newJobEventBuilder()
+        .eventTime(event.getEventTime())
+        .job(translated.job)
+        .inputs(translated.inputs)
+        .outputs(translated.outputs)
+        .build();
+  }
+
+  private static TranslatedParts translate(
+      URI eventProducer,
+      Job job,
+      List<InputDataset> inputs,
+      List<OutputDataset> outputs,
+      LineageCompatibility configuredCompatibility,
+      Set<String> disabledFacets) {
     LineageCompatibility compatibility =
         configuredCompatibility == null ? LineageCompatibility.NONE : configuredCompatibility;
-    if (compatibility == LineageCompatibility.NONE) {
-      return event;
+    if (compatibility == LineageCompatibility.NONE || job == null) {
+      return null;
     }
 
-    ObjectNode eventNode = MAPPER.valueToTree(event);
-    ObjectNode facets = getJobFacets(eventNode, false);
-    boolean hasLineage = facets != null && hasValue(facets, "lineage");
-    boolean changed;
+    Set<String> disabled = disabledFacets == null ? Collections.emptySet() : disabledFacets;
+    if (disabled.contains(LINEAGE_FACET)) {
+      return null;
+    }
+    boolean columnLineageDisabled = disabled.contains(COLUMN_LINEAGE_FACET);
+
+    LineageFacetState lineageState = inspectLineageFacet(job.getFacets());
     switch (compatibility) {
       case LEGACY:
-        changed = hasLineage && addLegacyLineage(eventNode, facets.get("lineage"));
-        break;
+        return lineageState.activeFacet == null
+            ? null
+            : addLegacyLineage(
+                eventProducer,
+                job,
+                inputs,
+                outputs,
+                lineageState.activeFacet,
+                columnLineageDisabled);
       case MODERN:
-        changed = !hasLineage && addModernLineage(eventNode);
-        break;
+        return lineageState.present
+            ? null
+            : addModernLineage(eventProducer, job, inputs, outputs, columnLineageDisabled, false);
       case BOTH:
-        changed =
-            hasLineage
-                ? addLegacyLineage(eventNode, facets.get("lineage"))
-                : addModernLineage(eventNode);
-        break;
+        if (lineageState.present) {
+          return lineageState.activeFacet == null
+              ? null
+              : addLegacyLineage(
+                  eventProducer,
+                  job,
+                  inputs,
+                  outputs,
+                  lineageState.activeFacet,
+                  columnLineageDisabled);
+        }
+        return addModernLineage(eventProducer, job, inputs, outputs, columnLineageDisabled, true);
       default:
-        changed = false;
-        break;
+        return null;
     }
+  }
 
-    if (!changed) {
-      return event;
+  private static LineageFacetState inspectLineageFacet(JobFacets jobFacets) {
+    if (jobFacets == null) {
+      return LineageFacetState.ABSENT;
     }
-    try {
-      return MAPPER.treeToValue(eventNode, eventClass);
-    } catch (JsonProcessingException e) {
-      throw new OpenLineageClientException("Unable to translate lineage compatibility fields", e);
+    LineageJobFacet typed = jobFacets.getLineage();
+    if (typed != null) {
+      if (Boolean.TRUE.equals(typed.get_deleted())) {
+        return LineageFacetState.PRESENT_INACTIVE;
+      }
+      return new LineageFacetState(true, typed);
     }
+    Map<String, JobFacet> additional = jobFacets.getAdditionalProperties();
+    if (additional != null && additional.containsKey(LINEAGE_FACET)) {
+      JobFacet raw = additional.get(LINEAGE_FACET);
+      if (raw == null) {
+        return LineageFacetState.ABSENT;
+      }
+      if (Boolean.TRUE.equals(raw.get_deleted()) || !(raw instanceof LineageJobFacet)) {
+        return LineageFacetState.PRESENT_INACTIVE;
+      }
+      return new LineageFacetState(true, (LineageJobFacet) raw);
+    }
+    return LineageFacetState.ABSENT;
   }
 
   /** Adds inputs, outputs and representable column lineage from a LineageJobFacet. */
-  private static boolean addLegacyLineage(ObjectNode event, JsonNode lineage) {
-    JsonNode entriesNode = lineage.get("entries");
-    if (!entriesNodeIsUsable(entriesNode)) {
-      return false;
+  private static TranslatedParts addLegacyLineage(
+      URI eventProducer,
+      Job job,
+      List<InputDataset> existingInputs,
+      List<OutputDataset> existingOutputs,
+      LineageJobFacet lineage,
+      boolean columnLineageDisabled) {
+    List<LineageEntry> entries = lineage.getEntries();
+    if (entries == null || entries.isEmpty()) {
+      return null;
     }
 
-    ArrayNode inputs = arrayOrEmpty(event.get("inputs"));
-    ArrayNode outputs = arrayOrEmpty(event.get("outputs"));
-    Map<DatasetIdentifier, JsonNode> knownInputs = indexDatasets(inputs);
-    Map<DatasetIdentifier, List<ObjectNode>> knownOutputs = indexObjectDatasets(outputs);
-    Map<DatasetIdentifier, ObjectNode> generatedColumnLineage = new LinkedHashMap<>();
-    boolean changed = false;
+    OpenLineage eventOl = new OpenLineage(eventProducer);
+    URI facetProducer = lineage.get_producer() != null ? lineage.get_producer() : eventProducer;
+    OpenLineage facetOl = new OpenLineage(facetProducer);
 
-    for (JsonNode entryNode : entriesNode) {
-      if (!entryNode.isObject()) {
-        continue;
-      }
-      ObjectNode entry = (ObjectNode) entryNode;
-      DatasetIdentifier target = isDataset(entry) ? DatasetIdentifier.from(entry) : null;
-      if (target != null && !knownOutputs.containsKey(target)) {
-        ObjectNode output = datasetIdentity(entry);
-        outputs.add(output);
-        knownOutputs.computeIfAbsent(target, unused -> new ArrayList<>()).add(output);
-        changed = true;
-      }
-
-      changed |=
-          collectLegacyInputsAndDatasetLineage(
-              entry.get("inputs"), target, lineage, inputs, knownInputs, generatedColumnLineage);
-      if (target != null) {
-        changed |=
-            collectLegacyFieldLineage(
-                entry.get("fields"), target, lineage, inputs, knownInputs, generatedColumnLineage);
+    Set<DatasetIdentifier> knownInputs = new HashSet<>();
+    if (existingInputs != null) {
+      for (InputDataset input : existingInputs) {
+        DatasetIdentifier id = DatasetIdentifier.from(input);
+        if (id != null) {
+          knownInputs.add(id);
+        }
       }
     }
 
-    if (inputs.size() > 0 && !inputs.equals(event.get("inputs"))) {
-      event.set("inputs", inputs);
-    }
-    if (outputs.size() > 0 && !outputs.equals(event.get("outputs"))) {
-      event.set("outputs", outputs);
-    }
-
-    for (Map.Entry<DatasetIdentifier, ObjectNode> generated : generatedColumnLineage.entrySet()) {
-      List<ObjectNode> targetOutputs = knownOutputs.get(generated.getKey());
-      if (targetOutputs != null) {
-        changed |= mergeColumnLineage(targetOutputs, generated.getValue());
+    List<OutputDataset> workingOutputs =
+        existingOutputs == null ? new ArrayList<>() : new ArrayList<>(existingOutputs);
+    Map<DatasetIdentifier, List<Integer>> outputIndicesByTarget = new LinkedHashMap<>();
+    for (int i = 0; i < workingOutputs.size(); i++) {
+      DatasetIdentifier id = DatasetIdentifier.from(workingOutputs.get(i));
+      if (id != null) {
+        outputIndicesByTarget.computeIfAbsent(id, unused -> new ArrayList<>()).add(i);
       }
     }
-    return changed;
+
+    List<InputDataset> addedInputs = new ArrayList<>();
+    boolean outputsChanged = false;
+    Map<DatasetIdentifier, GeneratedColumnLineage> generatedColumnLineage = new LinkedHashMap<>();
+
+    for (LineageEntry entry : entries) {
+      if (entry instanceof LineageDatasetEntry) {
+        LineageDatasetEntry datasetEntry = (LineageDatasetEntry) entry;
+        DatasetIdentifier target = DatasetIdentifier.from(datasetEntry);
+        if (target != null && !outputIndicesByTarget.containsKey(target)) {
+          OutputDataset newOutput =
+              eventOl
+                  .newOutputDatasetBuilder()
+                  .namespace(target.namespace)
+                  .name(target.name)
+                  .build();
+          int newIndex = workingOutputs.size();
+          workingOutputs.add(newOutput);
+          outputIndicesByTarget.computeIfAbsent(target, unused -> new ArrayList<>()).add(newIndex);
+          outputsChanged = true;
+        }
+
+        collectLegacyInputsAndDatasetLineage(
+            datasetEntry.getInputs(),
+            target,
+            eventOl,
+            facetOl,
+            knownInputs,
+            addedInputs,
+            generatedColumnLineage,
+            columnLineageDisabled);
+        if (target != null) {
+          collectLegacyFieldLineage(
+              datasetEntry.getFields(),
+              target,
+              eventOl,
+              facetOl,
+              knownInputs,
+              addedInputs,
+              generatedColumnLineage,
+              columnLineageDisabled);
+        }
+      } else if (entry instanceof LineageJobEntry) {
+        LineageJobEntry jobEntry = (LineageJobEntry) entry;
+        collectLegacyInputsAndDatasetLineage(
+            jobEntry.getInputs(),
+            null,
+            eventOl,
+            facetOl,
+            knownInputs,
+            addedInputs,
+            generatedColumnLineage,
+            true);
+      }
+    }
+
+    if (!columnLineageDisabled) {
+      for (Map.Entry<DatasetIdentifier, GeneratedColumnLineage> generated :
+          generatedColumnLineage.entrySet()) {
+        List<Integer> targetIndices = outputIndicesByTarget.get(generated.getKey());
+        if (targetIndices != null && !targetIndices.isEmpty()) {
+          outputsChanged |=
+              mergeColumnLineage(
+                  workingOutputs, targetIndices, generated.getValue(), eventOl, facetOl);
+        }
+      }
+    }
+
+    if (addedInputs.isEmpty() && !outputsChanged) {
+      return null;
+    }
+
+    List<InputDataset> finalInputs;
+    if (addedInputs.isEmpty()) {
+      finalInputs = existingInputs;
+    } else {
+      finalInputs = existingInputs == null ? new ArrayList<>() : new ArrayList<>(existingInputs);
+      finalInputs.addAll(addedInputs);
+    }
+    List<OutputDataset> finalOutputs = outputsChanged ? workingOutputs : existingOutputs;
+    return new TranslatedParts(job, finalInputs, finalOutputs);
   }
 
-  private static boolean entriesNodeIsUsable(JsonNode entries) {
-    return entries != null && entries.isArray() && entries.size() > 0;
-  }
-
-  private static boolean collectLegacyInputsAndDatasetLineage(
-      JsonNode lineageInputs,
+  private static void collectLegacyInputsAndDatasetLineage(
+      List<LineageInput> lineageInputs,
       DatasetIdentifier target,
-      JsonNode lineage,
-      ArrayNode eventInputs,
-      Map<DatasetIdentifier, JsonNode> knownInputs,
-      Map<DatasetIdentifier, ObjectNode> generatedColumnLineage) {
-    if (lineageInputs == null || !lineageInputs.isArray()) {
-      return false;
+      OpenLineage eventOl,
+      OpenLineage facetOl,
+      Set<DatasetIdentifier> knownInputs,
+      List<InputDataset> addedInputs,
+      Map<DatasetIdentifier, GeneratedColumnLineage> generatedColumnLineage,
+      boolean columnLineageDisabled) {
+    if (lineageInputs == null) {
+      return;
     }
-    boolean changed = false;
-    for (JsonNode inputNode : lineageInputs) {
-      if (!inputNode.isObject() || !isDataset(inputNode)) {
+    for (LineageInput input : lineageInputs) {
+      if (!(input instanceof LineageDatasetInput)) {
         continue;
       }
-      ObjectNode input = (ObjectNode) inputNode;
-      changed |= addLegacyInput(input, eventInputs, knownInputs);
-      if (target != null && hasValue(input, "field")) {
-        ObjectNode columnLineage =
-            generatedColumnLineage.computeIfAbsent(
-                target, unused -> newColumnLineageFacet(lineage));
-        changed |= appendUnique(array(columnLineage, "dataset"), toLegacyInputField(input));
+      LineageDatasetInput datasetInput = (LineageDatasetInput) input;
+      DatasetIdentifier inputId = DatasetIdentifier.from(datasetInput);
+      if (inputId == null) {
+        continue;
+      }
+      addLegacyInput(inputId, eventOl, knownInputs, addedInputs);
+      if (!columnLineageDisabled && target != null && datasetInput.getField() != null) {
+        generatedColumnLineage
+            .computeIfAbsent(target, unused -> new GeneratedColumnLineage())
+            .dataset
+            .add(toLegacyInputField(facetOl, datasetInput));
       }
     }
-    return changed;
   }
 
-  private static boolean collectLegacyFieldLineage(
-      JsonNode fieldsNode,
+  private static void collectLegacyFieldLineage(
+      LineageDatasetEntryFields fields,
       DatasetIdentifier target,
-      JsonNode lineage,
-      ArrayNode eventInputs,
-      Map<DatasetIdentifier, JsonNode> knownInputs,
-      Map<DatasetIdentifier, ObjectNode> generatedColumnLineage) {
-    if (fieldsNode == null || !fieldsNode.isObject()) {
-      return false;
+      OpenLineage eventOl,
+      OpenLineage facetOl,
+      Set<DatasetIdentifier> knownInputs,
+      List<InputDataset> addedInputs,
+      Map<DatasetIdentifier, GeneratedColumnLineage> generatedColumnLineage,
+      boolean columnLineageDisabled) {
+    if (fields == null || fields.getAdditionalProperties() == null) {
+      return;
     }
-    boolean changed = false;
-    Iterator<Map.Entry<String, JsonNode>> fields = fieldsNode.fields();
-    while (fields.hasNext()) {
-      Map.Entry<String, JsonNode> field = fields.next();
-      JsonNode lineageInputs = field.getValue().get("inputs");
-      if (lineageInputs == null || !lineageInputs.isArray()) {
+    for (Map.Entry<String, LineageFieldEntry> fieldEntry :
+        fields.getAdditionalProperties().entrySet()) {
+      LineageFieldEntry fieldValue = fieldEntry.getValue();
+      if (fieldValue == null || fieldValue.getInputs() == null) {
         continue;
       }
-      for (JsonNode inputNode : lineageInputs) {
-        if (!inputNode.isObject() || !isDataset(inputNode)) {
+      List<LineageInput> lineageInputs = fieldValue.getInputs();
+      if (!columnLineageDisabled && lineageInputs.isEmpty()) {
+        generatedColumnLineage
+            .computeIfAbsent(target, unused -> new GeneratedColumnLineage())
+            .fields
+            .computeIfAbsent(fieldEntry.getKey(), unused -> new LinkedHashSet<>());
+        continue;
+      }
+      for (LineageInput input : lineageInputs) {
+        if (!(input instanceof LineageDatasetInput)) {
           continue;
         }
-        ObjectNode input = (ObjectNode) inputNode;
-        changed |= addLegacyInput(input, eventInputs, knownInputs);
-        if (hasValue(input, "field")) {
-          ObjectNode columnLineage =
-              generatedColumnLineage.computeIfAbsent(
-                  target, unused -> newColumnLineageFacet(lineage));
-          ObjectNode legacyField = object(object(columnLineage, "fields"), field.getKey());
-          changed |= appendUnique(array(legacyField, "inputFields"), toLegacyInputField(input));
+        LineageDatasetInput datasetInput = (LineageDatasetInput) input;
+        DatasetIdentifier inputId = DatasetIdentifier.from(datasetInput);
+        if (inputId == null) {
+          continue;
+        }
+        addLegacyInput(inputId, eventOl, knownInputs, addedInputs);
+        if (!columnLineageDisabled && datasetInput.getField() != null) {
+          generatedColumnLineage
+              .computeIfAbsent(target, unused -> new GeneratedColumnLineage())
+              .fields
+              .computeIfAbsent(fieldEntry.getKey(), unused -> new LinkedHashSet<>())
+              .add(toLegacyInputField(facetOl, datasetInput));
         }
       }
     }
-    return changed;
   }
 
-  private static boolean addLegacyInput(
-      ObjectNode input, ArrayNode eventInputs, Map<DatasetIdentifier, JsonNode> knownInputs) {
-    DatasetIdentifier identifier = DatasetIdentifier.from(input);
-    if (identifier == null || knownInputs.containsKey(identifier)) {
-      return false;
+  private static void addLegacyInput(
+      DatasetIdentifier identifier,
+      OpenLineage eventOl,
+      Set<DatasetIdentifier> knownInputs,
+      List<InputDataset> addedInputs) {
+    if (knownInputs.add(identifier)) {
+      addedInputs.add(
+          eventOl
+              .newInputDatasetBuilder()
+              .namespace(identifier.namespace)
+              .name(identifier.name)
+              .build());
     }
-    ObjectNode legacyInput = datasetIdentity(input);
-    eventInputs.add(legacyInput);
-    knownInputs.put(identifier, legacyInput);
-    return true;
   }
 
-  private static ObjectNode toLegacyInputField(ObjectNode input) {
-    ObjectNode legacyInput = datasetIdentity(input);
-    copyIfPresent(input, legacyInput, "field");
-    copyIfPresent(input, legacyInput, "transformations");
-    return legacyInput;
+  private static InputField toLegacyInputField(OpenLineage ol, LineageDatasetInput input) {
+    OpenLineage.InputFieldBuilder builder =
+        ol.newInputFieldBuilder()
+            .namespace(input.getNamespace())
+            .name(input.getName())
+            .field(input.getField());
+    if (input.getTransformations() != null) {
+      builder.transformations(toLegacyTransformations(ol, input.getTransformations()));
+    }
+    return builder.build();
   }
 
-  private static ObjectNode newColumnLineageFacet(JsonNode lineage) {
-    ObjectNode columnLineage = MAPPER.createObjectNode();
-    copyIfPresent(lineage, columnLineage, "_producer");
-    columnLineage.put("_schemaURL", COLUMN_LINEAGE_SCHEMA_URL);
-    columnLineage.set("fields", MAPPER.createObjectNode());
-    return columnLineage;
+  private static List<InputFieldTransformations> toLegacyTransformations(
+      OpenLineage ol, List<LineageTransformation> transformations) {
+    List<InputFieldTransformations> result = new ArrayList<>(transformations.size());
+    for (LineageTransformation transformation : transformations) {
+      if (transformation == null) {
+        continue;
+      }
+      result.add(
+          ol.newInputFieldTransformationsBuilder()
+              .type(transformation.getType())
+              .subtype(transformation.getSubtype())
+              .description(transformation.getDescription())
+              .masking(transformation.getMasking())
+              .build());
+    }
+    return result;
   }
 
   /** Adds a LineageJobFacet from legacy inputs, outputs and column lineage. */
-  private static boolean addModernLineage(ObjectNode event) {
-    JsonNode outputsNode = event.get("outputs");
-    if (outputsNode == null || !outputsNode.isArray() || outputsNode.size() == 0) {
-      return false;
+  private static TranslatedParts addModernLineage(
+      URI eventProducer,
+      Job job,
+      List<InputDataset> existingInputs,
+      List<OutputDataset> existingOutputs,
+      boolean columnLineageDisabled,
+      boolean backfillMissingEventInputs) {
+    if (existingOutputs == null || existingOutputs.isEmpty()) {
+      return null;
     }
 
-    ArrayNode legacyInputs = arrayOrEmpty(event.get("inputs"));
-    ArrayNode commonInputs = MAPPER.createArrayNode();
-    for (JsonNode input : legacyInputs) {
-      if (input.isObject()) {
-        appendUnique(commonInputs, toModernDatasetInput((ObjectNode) input));
+    OpenLineage openLineage = new OpenLineage(eventProducer);
+    Set<DatasetIdentifier> knownEventInputs = new HashSet<>();
+    Set<LineageInput> commonInputs = new LinkedHashSet<>();
+    if (existingInputs != null) {
+      for (InputDataset input : existingInputs) {
+        DatasetIdentifier inputId = DatasetIdentifier.from(input);
+        if (inputId != null) {
+          knownEventInputs.add(inputId);
+          commonInputs.add(
+              openLineage
+                  .newLineageDatasetInputBuilder()
+                  .namespace(inputId.namespace)
+                  .name(inputId.name)
+                  .type(LineageDatasetInput.Type.DATASET)
+                  .build());
+        }
       }
     }
 
     Set<DatasetIdentifier> targetsWithColumnLineage = new HashSet<>();
-    for (JsonNode outputNode : outputsNode) {
-      if (outputNode.isObject() && getColumnLineage((ObjectNode) outputNode) != null) {
-        DatasetIdentifier target = DatasetIdentifier.from(outputNode);
-        if (target != null) {
-          targetsWithColumnLineage.add(target);
-        }
+    for (OutputDataset output : existingOutputs) {
+      DatasetIdentifier target = DatasetIdentifier.from(output);
+      if (target != null
+          && hasColumnLineageData(getActiveColumnLineage(output, columnLineageDisabled))) {
+        targetsWithColumnLineage.add(target);
       }
     }
 
-    Map<DatasetIdentifier, ObjectNode> entriesByTarget = new LinkedHashMap<>();
-    for (JsonNode outputNode : outputsNode) {
-      if (!outputNode.isObject()) {
-        continue;
-      }
-      ObjectNode output = (ObjectNode) outputNode;
+    Map<DatasetIdentifier, ModernEntryAccumulator> entriesByTarget = new LinkedHashMap<>();
+    Set<DatasetIdentifier> referencedColumnInputs = new LinkedHashSet<>();
+    for (OutputDataset output : existingOutputs) {
       DatasetIdentifier target = DatasetIdentifier.from(output);
       if (target == null) {
         continue;
       }
-      ObjectNode entry = entriesByTarget.computeIfAbsent(target, unused -> newLineageEntry(output));
-      JsonNode columnLineage = getColumnLineage(output);
+      ModernEntryAccumulator accumulator =
+          entriesByTarget.computeIfAbsent(target, ModernEntryAccumulator::new);
       if (!targetsWithColumnLineage.contains(target)) {
-        ArrayNode entryInputs = array(entry, "inputs");
-        appendUnique(entryInputs, commonInputs);
+        accumulator.hasExplicitInputs = true;
+        accumulator.inputs.addAll(commonInputs);
       }
-      addModernColumnLineage(entry, columnLineage);
+      ColumnLineageDatasetFacet columnLineage =
+          getActiveColumnLineage(output, columnLineageDisabled);
+      if (columnLineage != null) {
+        addModernColumnLineage(openLineage, accumulator, columnLineage, referencedColumnInputs);
+      }
     }
 
     if (entriesByTarget.isEmpty()) {
-      return false;
-    }
-    ObjectNode lineage = MAPPER.createObjectNode();
-    copyIfPresent(event, lineage, "producer", "_producer");
-    lineage.put("_schemaURL", LINEAGE_SCHEMA_URL);
-    ArrayNode entries = MAPPER.createArrayNode();
-    entriesByTarget.values().forEach(entries::add);
-    lineage.set("entries", entries);
-    ObjectNode jobFacets = getJobFacets(event, true);
-    if (jobFacets == null) {
-      return false;
-    }
-    jobFacets.set("lineage", lineage);
-    return true;
-  }
-
-  private static ObjectNode newLineageEntry(ObjectNode output) {
-    ObjectNode entry = datasetIdentity(output);
-    entry.put("type", DATASET);
-    entry.set("inputs", MAPPER.createArrayNode());
-    return entry;
-  }
-
-  private static JsonNode getColumnLineage(ObjectNode output) {
-    JsonNode facets = output.get("facets");
-    if (facets == null || !facets.isObject()) {
       return null;
     }
-    JsonNode columnLineage = facets.get("columnLineage");
-    return columnLineage != null && columnLineage.isObject() ? columnLineage : null;
-  }
 
-  private static void addModernColumnLineage(ObjectNode entry, JsonNode columnLineage) {
-    if (columnLineage == null) {
-      return;
+    List<LineageEntry> entries = new ArrayList<>(entriesByTarget.size());
+    for (ModernEntryAccumulator accumulator : entriesByTarget.values()) {
+      entries.add(accumulator.build(openLineage));
     }
-    JsonNode datasetInputs = columnLineage.get("dataset");
-    if (datasetInputs != null && datasetInputs.isArray()) {
-      ArrayNode entryInputs = array(entry, "inputs");
-      for (JsonNode input : datasetInputs) {
-        if (input.isObject()) {
-          appendUnique(entryInputs, toModernInputField((ObjectNode) input));
-        }
+
+    LineageJobFacet lineageFacet = openLineage.newLineageJobFacet(entries);
+    JobFacets updatedJobFacets =
+        copyJobFacetsWithLineage(openLineage, job.getFacets(), lineageFacet);
+    Job updatedJob =
+        openLineage
+            .newJobBuilder()
+            .namespace(job.getNamespace())
+            .name(job.getName())
+            .facets(updatedJobFacets)
+            .build();
+
+    List<InputDataset> finalInputs = existingInputs;
+    if (backfillMissingEventInputs && !referencedColumnInputs.isEmpty()) {
+      List<InputDataset> addedInputs = new ArrayList<>();
+      for (DatasetIdentifier referenced : referencedColumnInputs) {
+        addLegacyInput(referenced, openLineage, knownEventInputs, addedInputs);
+      }
+      if (!addedInputs.isEmpty()) {
+        finalInputs = existingInputs == null ? new ArrayList<>() : new ArrayList<>(existingInputs);
+        finalInputs.addAll(addedInputs);
       }
     }
 
-    JsonNode fieldsNode = columnLineage.get("fields");
-    if (fieldsNode == null || !fieldsNode.isObject()) {
+    return new TranslatedParts(updatedJob, finalInputs, existingOutputs);
+  }
+
+  private static void addModernColumnLineage(
+      OpenLineage openLineage,
+      ModernEntryAccumulator accumulator,
+      ColumnLineageDatasetFacet columnLineage,
+      Set<DatasetIdentifier> referencedColumnInputs) {
+    List<InputField> datasetInputs = columnLineage.getDataset();
+    if (datasetInputs != null && !datasetInputs.isEmpty()) {
+      for (InputField input : datasetInputs) {
+        DatasetIdentifier inputId = DatasetIdentifier.from(input);
+        if (inputId == null) {
+          continue;
+        }
+        accumulator.hasExplicitInputs = true;
+        accumulator.inputs.add(toModernInputField(openLineage, input));
+        referencedColumnInputs.add(inputId);
+      }
+    }
+
+    ColumnLineageDatasetFacetFields fields = columnLineage.getFields();
+    if (fields == null || fields.getAdditionalProperties() == null) {
       return;
     }
-    Iterator<Map.Entry<String, JsonNode>> fields = fieldsNode.fields();
-    while (fields.hasNext()) {
-      Map.Entry<String, JsonNode> field = fields.next();
-      JsonNode inputFields = field.getValue().get("inputFields");
-      if (inputFields == null || !inputFields.isArray()) {
+    for (Map.Entry<String, ColumnLineageDatasetFacetFieldsAdditional> field :
+        fields.getAdditionalProperties().entrySet()) {
+      ColumnLineageDatasetFacetFieldsAdditional fieldValue = field.getValue();
+      if (fieldValue == null || fieldValue.getInputFields() == null) {
         continue;
       }
-      ObjectNode modernField = object(object(entry, "fields"), field.getKey());
-      ArrayNode modernInputs = array(modernField, "inputs");
-      for (JsonNode input : inputFields) {
-        if (input.isObject()) {
-          appendUnique(modernInputs, toModernInputField((ObjectNode) input));
+      Set<LineageInput> modernInputs =
+          accumulator.fields.computeIfAbsent(field.getKey(), unused -> new LinkedHashSet<>());
+      for (InputField input : fieldValue.getInputFields()) {
+        DatasetIdentifier inputId = DatasetIdentifier.from(input);
+        if (inputId == null) {
+          continue;
         }
+        modernInputs.add(toModernInputField(openLineage, input));
+        referencedColumnInputs.add(inputId);
       }
     }
   }
 
-  private static ObjectNode toModernDatasetInput(ObjectNode input) {
-    ObjectNode modernInput = datasetIdentity(input);
-    modernInput.put("type", DATASET);
-    return modernInput;
+  private static LineageDatasetInput toModernInputField(OpenLineage ol, InputField input) {
+    OpenLineage.LineageDatasetInputBuilder builder =
+        ol.newLineageDatasetInputBuilder()
+            .namespace(input.getNamespace())
+            .name(input.getName())
+            .type(LineageDatasetInput.Type.DATASET)
+            .field(input.getField());
+    if (input.getTransformations() != null) {
+      builder.transformations(toModernTransformations(ol, input.getTransformations()));
+    }
+    return builder.build();
   }
 
-  private static ObjectNode toModernInputField(ObjectNode input) {
-    ObjectNode modernInput = toModernDatasetInput(input);
-    copyIfPresent(input, modernInput, "field");
-    copyIfPresent(input, modernInput, "transformations");
-    return modernInput;
+  private static List<LineageTransformation> toModernTransformations(
+      OpenLineage ol, List<InputFieldTransformations> transformations) {
+    List<LineageTransformation> result = new ArrayList<>(transformations.size());
+    for (InputFieldTransformations transformation : transformations) {
+      if (transformation == null) {
+        continue;
+      }
+      result.add(
+          ol.newLineageTransformationBuilder()
+              .type(transformation.getType())
+              .subtype(transformation.getSubtype())
+              .description(transformation.getDescription())
+              .masking(transformation.getMasking())
+              .build());
+    }
+    return result;
   }
 
-  private static boolean mergeColumnLineage(List<ObjectNode> outputs, ObjectNode generated) {
-    List<ObjectNode> existingFacets = new ArrayList<>();
-    for (ObjectNode output : outputs) {
-      JsonNode existing = getColumnLineage(output);
-      if (existing != null) {
-        existingFacets.add((ObjectNode) existing);
-      }
+  private static ColumnLineageDatasetFacet getActiveColumnLineage(
+      OutputDataset output, boolean columnLineageDisabled) {
+    if (columnLineageDisabled || output == null || output.getFacets() == null) {
+      return null;
     }
-    if (existingFacets.isEmpty()) {
-      object(outputs.get(0), "facets").set("columnLineage", generated);
-      return true;
+    if (isDeletedColumnLineage(output)) {
+      return null;
     }
-
-    ObjectNode destination = existingFacets.get(0);
-    boolean changed = false;
-    JsonNode generatedDataset = generated.get("dataset");
-    if (generatedDataset != null && generatedDataset.isArray()) {
-      for (JsonNode input : generatedDataset) {
-        if (!containsDatasetInput(existingFacets, input)) {
-          array(destination, "dataset").add(input);
-          changed = true;
-        }
-      }
+    ColumnLineageDatasetFacet typed = output.getFacets().getColumnLineage();
+    if (typed != null) {
+      return typed;
     }
-
-    Iterator<Map.Entry<String, JsonNode>> generatedFields = generated.get("fields").fields();
-    while (generatedFields.hasNext()) {
-      Map.Entry<String, JsonNode> field = generatedFields.next();
-      JsonNode generatedInputs = field.getValue().get("inputFields");
-      if (generatedInputs != null && generatedInputs.isArray()) {
-        ObjectNode destinationField = findField(existingFacets, field.getKey());
-        for (JsonNode input : generatedInputs) {
-          if (!containsFieldInput(existingFacets, field.getKey(), input)) {
-            if (destinationField == null) {
-              destinationField = object(object(destination, "fields"), field.getKey());
-            }
-            array(destinationField, "inputFields").add(input);
-            changed = true;
-          }
-        }
-      }
-    }
-    return changed;
-  }
-
-  private static boolean containsDatasetInput(List<ObjectNode> facets, JsonNode input) {
-    for (ObjectNode facet : facets) {
-      JsonNode dataset = facet.get("dataset");
-      if (dataset != null && dataset.isArray() && contains((ArrayNode) dataset, input)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private static boolean containsFieldInput(
-      List<ObjectNode> facets, String fieldName, JsonNode input) {
-    for (ObjectNode facet : facets) {
-      ObjectNode field = findField(facet, fieldName);
-      if (field != null) {
-        JsonNode inputs = field.get("inputFields");
-        if (inputs != null && inputs.isArray() && contains((ArrayNode) inputs, input)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  private static ObjectNode findField(List<ObjectNode> facets, String fieldName) {
-    for (ObjectNode facet : facets) {
-      ObjectNode field = findField(facet, fieldName);
-      if (field != null) {
-        return field;
+    Map<String, DatasetFacet> additional = output.getFacets().getAdditionalProperties();
+    if (additional != null) {
+      DatasetFacet raw = additional.get(COLUMN_LINEAGE_FACET);
+      if (raw instanceof ColumnLineageDatasetFacet) {
+        return (ColumnLineageDatasetFacet) raw;
       }
     }
     return null;
   }
 
-  private static ObjectNode findField(ObjectNode facet, String fieldName) {
-    JsonNode fields = facet.get("fields");
-    if (fields == null || !fields.isObject()) {
-      return null;
-    }
-    JsonNode field = fields.get(fieldName);
-    return field != null && field.isObject() ? (ObjectNode) field : null;
-  }
-
-  private static ObjectNode getJobFacets(ObjectNode event, boolean create) {
-    JsonNode jobNode = event.get("job");
-    if (jobNode == null || !jobNode.isObject()) {
-      return null;
-    }
-    JsonNode facetsNode = jobNode.get("facets");
-    if (facetsNode != null && facetsNode.isObject()) {
-      return (ObjectNode) facetsNode;
-    }
-    if (!create) {
-      return null;
-    }
-    ObjectNode facets = MAPPER.createObjectNode();
-    ((ObjectNode) jobNode).set("facets", facets);
-    return facets;
-  }
-
-  private static Map<DatasetIdentifier, JsonNode> indexDatasets(ArrayNode datasets) {
-    Map<DatasetIdentifier, JsonNode> indexed = new LinkedHashMap<>();
-    for (JsonNode dataset : datasets) {
-      DatasetIdentifier identifier = DatasetIdentifier.from(dataset);
-      if (identifier != null) {
-        indexed.putIfAbsent(identifier, dataset);
-      }
-    }
-    return indexed;
-  }
-
-  private static Map<DatasetIdentifier, List<ObjectNode>> indexObjectDatasets(ArrayNode datasets) {
-    Map<DatasetIdentifier, List<ObjectNode>> indexed = new LinkedHashMap<>();
-    for (JsonNode dataset : datasets) {
-      DatasetIdentifier identifier = DatasetIdentifier.from(dataset);
-      if (identifier != null && dataset.isObject()) {
-        indexed.computeIfAbsent(identifier, unused -> new ArrayList<>()).add((ObjectNode) dataset);
-      }
-    }
-    return indexed;
-  }
-
-  private static ObjectNode datasetIdentity(JsonNode dataset) {
-    ObjectNode identity = MAPPER.createObjectNode();
-    copyIfPresent(dataset, identity, "namespace");
-    copyIfPresent(dataset, identity, "name");
-    return identity;
-  }
-
-  private static boolean isDataset(JsonNode node) {
-    JsonNode type = node.get("type");
-    return type != null && DATASET.equals(type.asText());
-  }
-
-  private static boolean hasValue(JsonNode node, String field) {
-    JsonNode value = node.get(field);
-    return value != null && !value.isNull();
-  }
-
-  private static ArrayNode arrayOrEmpty(JsonNode node) {
-    return node != null && node.isArray() ? (ArrayNode) node : MAPPER.createArrayNode();
-  }
-
-  private static ArrayNode array(ObjectNode parent, String field) {
-    JsonNode value = parent.get(field);
-    if (value != null && value.isArray()) {
-      return (ArrayNode) value;
-    }
-    ArrayNode array = MAPPER.createArrayNode();
-    parent.set(field, array);
-    return array;
-  }
-
-  private static ObjectNode object(ObjectNode parent, String field) {
-    JsonNode value = parent.get(field);
-    if (value != null && value.isObject()) {
-      return (ObjectNode) value;
-    }
-    ObjectNode object = MAPPER.createObjectNode();
-    parent.set(field, object);
-    return object;
-  }
-
-  private static boolean appendUnique(ArrayNode target, ArrayNode values) {
-    boolean changed = false;
-    for (JsonNode value : values) {
-      changed |= appendUnique(target, value);
-    }
-    return changed;
-  }
-
-  private static boolean appendUnique(ArrayNode target, JsonNode value) {
-    if (contains(target, value)) {
+  private static boolean isDeletedColumnLineage(OutputDataset output) {
+    if (output == null || output.getFacets() == null) {
       return false;
     }
-    target.add(value);
-    return true;
-  }
-
-  private static boolean contains(ArrayNode values, JsonNode candidate) {
-    for (JsonNode value : values) {
-      if (value.equals(candidate)) {
+    ColumnLineageDatasetFacet typed = output.getFacets().getColumnLineage();
+    if (typed != null && Boolean.TRUE.equals(typed.get_deleted())) {
+      return true;
+    }
+    Map<String, DatasetFacet> additional = output.getFacets().getAdditionalProperties();
+    if (additional != null) {
+      DatasetFacet raw = additional.get(COLUMN_LINEAGE_FACET);
+      if (raw != null && Boolean.TRUE.equals(raw.get_deleted())) {
         return true;
       }
     }
     return false;
   }
 
-  private static void copyIfPresent(JsonNode source, ObjectNode target, String field) {
-    copyIfPresent(source, target, field, field);
+  private static boolean hasColumnLineageData(ColumnLineageDatasetFacet facet) {
+    if (facet == null) {
+      return false;
+    }
+    if (facet.getDataset() != null && !facet.getDataset().isEmpty()) {
+      return true;
+    }
+    ColumnLineageDatasetFacetFields fields = facet.getFields();
+    return fields != null
+        && fields.getAdditionalProperties() != null
+        && !fields.getAdditionalProperties().isEmpty();
   }
 
-  private static void copyIfPresent(
-      JsonNode source, ObjectNode target, String sourceField, String targetField) {
-    JsonNode value = source.get(sourceField);
-    if (value != null && !value.isNull()) {
-      target.set(targetField, value.deepCopy());
+  private static boolean mergeColumnLineage(
+      List<OutputDataset> outputs,
+      List<Integer> targetIndices,
+      GeneratedColumnLineage generated,
+      OpenLineage eventOl,
+      OpenLineage facetOl) {
+    List<Integer> existingFacetOutputIndices = new ArrayList<>();
+    int firstNonDeletedIndex = -1;
+    for (int idx : targetIndices) {
+      OutputDataset output = outputs.get(idx);
+      if (isDeletedColumnLineage(output)) {
+        continue;
+      }
+      if (firstNonDeletedIndex == -1) {
+        firstNonDeletedIndex = idx;
+      }
+      if (getActiveColumnLineage(output, false) != null) {
+        existingFacetOutputIndices.add(idx);
+      }
+    }
+
+    if (existingFacetOutputIndices.isEmpty()) {
+      if (firstNonDeletedIndex == -1) {
+        return false;
+      }
+      ColumnLineageDatasetFacet created = buildColumnLineageFacet(facetOl, generated);
+      OutputDataset original = outputs.get(firstNonDeletedIndex);
+      outputs.set(firstNonDeletedIndex, withColumnLineage(eventOl, original, created));
+      return true;
+    }
+
+    Set<InputField> seenDatasetInputs = new HashSet<>();
+    Map<String, Set<InputField>> seenFieldInputs = new HashMap<>();
+    Map<String, Integer> fieldOwnerOutputIndex = new HashMap<>();
+    for (int idx : existingFacetOutputIndices) {
+      ColumnLineageDatasetFacet existing = getActiveColumnLineage(outputs.get(idx), false);
+      if (existing.getDataset() != null) {
+        seenDatasetInputs.addAll(existing.getDataset());
+      }
+      ColumnLineageDatasetFacetFields existingFields = existing.getFields();
+      if (existingFields != null && existingFields.getAdditionalProperties() != null) {
+        for (Map.Entry<String, ColumnLineageDatasetFacetFieldsAdditional> fieldEntry :
+            existingFields.getAdditionalProperties().entrySet()) {
+          fieldOwnerOutputIndex.putIfAbsent(fieldEntry.getKey(), idx);
+          Set<InputField> seen =
+              seenFieldInputs.computeIfAbsent(fieldEntry.getKey(), unused -> new HashSet<>());
+          if (fieldEntry.getValue() != null && fieldEntry.getValue().getInputFields() != null) {
+            seen.addAll(fieldEntry.getValue().getInputFields());
+          }
+        }
+      }
+    }
+
+    int primaryOutputIdx = existingFacetOutputIndices.get(0);
+    List<InputField> addedDatasetInputs = new ArrayList<>();
+    for (InputField candidate : generated.dataset) {
+      if (seenDatasetInputs.add(candidate)) {
+        addedDatasetInputs.add(candidate);
+      }
+    }
+
+    Map<Integer, Map<String, List<InputField>>> additionsByOutput = new LinkedHashMap<>();
+    for (Map.Entry<String, Set<InputField>> fieldEntry : generated.fields.entrySet()) {
+      String fieldName = fieldEntry.getKey();
+      Integer ownerIdx = fieldOwnerOutputIndex.get(fieldName);
+      if (ownerIdx == null) {
+        additionsByOutput
+            .computeIfAbsent(primaryOutputIdx, unused -> new LinkedHashMap<>())
+            .put(fieldName, new ArrayList<>(fieldEntry.getValue()));
+        fieldOwnerOutputIndex.put(fieldName, primaryOutputIdx);
+        seenFieldInputs
+            .computeIfAbsent(fieldName, unused -> new HashSet<>())
+            .addAll(fieldEntry.getValue());
+      } else {
+        Set<InputField> seen =
+            seenFieldInputs.computeIfAbsent(fieldName, unused -> new HashSet<>());
+        for (InputField candidate : fieldEntry.getValue()) {
+          if (seen.add(candidate)) {
+            additionsByOutput
+                .computeIfAbsent(ownerIdx, unused -> new LinkedHashMap<>())
+                .computeIfAbsent(fieldName, unused -> new ArrayList<>())
+                .add(candidate);
+          }
+        }
+      }
+    }
+
+    if (addedDatasetInputs.isEmpty() && additionsByOutput.isEmpty()) {
+      return false;
+    }
+
+    Set<Integer> outputsToUpdate = new LinkedHashSet<>(additionsByOutput.keySet());
+    if (!addedDatasetInputs.isEmpty()) {
+      outputsToUpdate.add(primaryOutputIdx);
+    }
+
+    for (int idx : outputsToUpdate) {
+      OutputDataset original = outputs.get(idx);
+      ColumnLineageDatasetFacet existing = getActiveColumnLineage(original, false);
+      List<InputField> extraDataset =
+          idx == primaryOutputIdx ? addedDatasetInputs : Collections.emptyList();
+      Map<String, List<InputField>> extraFields =
+          additionsByOutput.getOrDefault(idx, Collections.emptyMap());
+      ColumnLineageDatasetFacet merged =
+          mergeIntoExistingColumnLineage(existing, extraDataset, extraFields);
+      outputs.set(idx, withColumnLineage(eventOl, original, merged));
+    }
+    return true;
+  }
+
+  private static ColumnLineageDatasetFacet buildColumnLineageFacet(
+      OpenLineage facetOl, GeneratedColumnLineage generated) {
+    ColumnLineageDatasetFacetFieldsBuilder fieldsBuilder =
+        facetOl.newColumnLineageDatasetFacetFieldsBuilder();
+    for (Map.Entry<String, Set<InputField>> entry : generated.fields.entrySet()) {
+      fieldsBuilder.put(
+          entry.getKey(),
+          facetOl
+              .newColumnLineageDatasetFacetFieldsAdditionalBuilder()
+              .inputFields(new ArrayList<>(entry.getValue()))
+              .build());
+    }
+    ColumnLineageDatasetFacetBuilder builder =
+        facetOl.newColumnLineageDatasetFacetBuilder().fields(fieldsBuilder.build());
+    if (!generated.dataset.isEmpty()) {
+      builder.dataset(new ArrayList<>(generated.dataset));
+    }
+    return builder.build();
+  }
+
+  private static ColumnLineageDatasetFacet mergeIntoExistingColumnLineage(
+      ColumnLineageDatasetFacet existing,
+      List<InputField> addedDatasetInputs,
+      Map<String, List<InputField>> addedFieldInputs) {
+    OpenLineage ol = new OpenLineage(existing.get_producer());
+
+    List<InputField> mergedDataset;
+    if (addedDatasetInputs.isEmpty()) {
+      mergedDataset = existing.getDataset();
+    } else {
+      mergedDataset =
+          existing.getDataset() == null
+              ? new ArrayList<>()
+              : new ArrayList<>(existing.getDataset());
+      mergedDataset.addAll(addedDatasetInputs);
+    }
+
+    ColumnLineageDatasetFacetFieldsBuilder fieldsBuilder =
+        ol.newColumnLineageDatasetFacetFieldsBuilder();
+    Set<String> handledFields = new HashSet<>();
+    if (existing.getFields() != null && existing.getFields().getAdditionalProperties() != null) {
+      for (Map.Entry<String, ColumnLineageDatasetFacetFieldsAdditional> entry :
+          existing.getFields().getAdditionalProperties().entrySet()) {
+        String fieldName = entry.getKey();
+        ColumnLineageDatasetFacetFieldsAdditional existingField = entry.getValue();
+        List<InputField> extra = addedFieldInputs.get(fieldName);
+        handledFields.add(fieldName);
+        if (extra == null || extra.isEmpty()) {
+          fieldsBuilder.put(fieldName, existingField);
+        } else {
+          List<InputField> mergedInputs =
+              existingField == null || existingField.getInputFields() == null
+                  ? new ArrayList<>()
+                  : new ArrayList<>(existingField.getInputFields());
+          mergedInputs.addAll(extra);
+          ColumnLineageDatasetFacetFieldsAdditionalBuilder fieldBuilder =
+              ol.newColumnLineageDatasetFacetFieldsAdditionalBuilder().inputFields(mergedInputs);
+          if (existingField != null) {
+            fieldBuilder
+                .transformationDescription(existingField.getTransformationDescription())
+                .transformationType(existingField.getTransformationType());
+            if (existingField.getAdditionalProperties() != null) {
+              existingField.getAdditionalProperties().forEach(fieldBuilder::put);
+            }
+          }
+          fieldsBuilder.put(fieldName, fieldBuilder.build());
+        }
+      }
+    }
+    for (Map.Entry<String, List<InputField>> entry : addedFieldInputs.entrySet()) {
+      if (!handledFields.contains(entry.getKey())) {
+        fieldsBuilder.put(
+            entry.getKey(),
+            ol.newColumnLineageDatasetFacetFieldsAdditionalBuilder()
+                .inputFields(new ArrayList<>(entry.getValue()))
+                .build());
+      }
+    }
+
+    ColumnLineageDatasetFacetBuilder facetBuilder =
+        ol.newColumnLineageDatasetFacetBuilder()
+            .fields(fieldsBuilder.build())
+            .dataset(mergedDataset);
+    if (existing.getAdditionalProperties() != null) {
+      existing.getAdditionalProperties().forEach(facetBuilder::put);
+    }
+    return facetBuilder.build();
+  }
+
+  private static OutputDataset withColumnLineage(
+      OpenLineage eventOl, OutputDataset original, ColumnLineageDatasetFacet columnLineage) {
+    DatasetFacets updatedFacets =
+        copyDatasetFacetsWithColumnLineage(eventOl, original.getFacets(), columnLineage);
+    return eventOl
+        .newOutputDatasetBuilder()
+        .namespace(original.getNamespace())
+        .name(original.getName())
+        .facets(updatedFacets)
+        .outputFacets(original.getOutputFacets())
+        .build();
+  }
+
+  private static JobFacets copyJobFacetsWithLineage(
+      OpenLineage openLineage, JobFacets existing, LineageJobFacet lineage) {
+    JobFacetsBuilder builder = openLineage.newJobFacetsBuilder();
+    if (existing != null) {
+      copyFacetProperties(existing, builder, JOB_FACET_COPIERS);
+      if (existing.getAdditionalProperties() != null) {
+        for (Map.Entry<String, JobFacet> entry : existing.getAdditionalProperties().entrySet()) {
+          if (!LINEAGE_FACET.equals(entry.getKey())) {
+            builder.put(entry.getKey(), entry.getValue());
+          }
+        }
+      }
+    }
+    builder.lineage(lineage);
+    return builder.build();
+  }
+
+  private static DatasetFacets copyDatasetFacetsWithColumnLineage(
+      OpenLineage openLineage, DatasetFacets existing, ColumnLineageDatasetFacet columnLineage) {
+    DatasetFacetsBuilder builder = openLineage.newDatasetFacetsBuilder();
+    if (existing != null) {
+      copyFacetProperties(existing, builder, DATASET_FACET_COPIERS);
+      if (existing.getAdditionalProperties() != null) {
+        for (Map.Entry<String, DatasetFacet> entry :
+            existing.getAdditionalProperties().entrySet()) {
+          if (!COLUMN_LINEAGE_FACET.equals(entry.getKey())) {
+            builder.put(entry.getKey(), entry.getValue());
+          }
+        }
+      }
+    }
+    builder.columnLineage(columnLineage);
+    return builder.build();
+  }
+
+  private static List<FacetPropertyCopier> buildFacetCopiers(
+      Class<?> facetsClass, Class<?> builderClass, String excludedProperty) {
+    List<FacetPropertyCopier> copiers = new ArrayList<>();
+    for (Method setter : builderClass.getMethods()) {
+      if (setter.getParameterCount() != 1 || setter.getReturnType() != builderClass) {
+        continue;
+      }
+      String property = setter.getName();
+      if (property.equals(excludedProperty)) {
+        continue;
+      }
+      String getterName = "get" + Character.toUpperCase(property.charAt(0)) + property.substring(1);
+      try {
+        Method getter = facetsClass.getMethod(getterName);
+        if (getter.getReturnType().equals(setter.getParameterTypes()[0])) {
+          copiers.add(new FacetPropertyCopier(getter, setter));
+        }
+      } catch (NoSuchMethodException ignored) {
+        // Non-facet builder helper method.
+      }
+    }
+    return Collections.unmodifiableList(copiers);
+  }
+
+  private static void copyFacetProperties(
+      Object source, Object builder, List<FacetPropertyCopier> copiers) {
+    for (FacetPropertyCopier copier : copiers) {
+      try {
+        Object value = copier.getter.invoke(source);
+        if (value != null) {
+          copier.setter.invoke(builder, value);
+        }
+      } catch (IllegalAccessException | InvocationTargetException e) {
+        throw new OpenLineageClientException("Unable to copy facets during lineage translation", e);
+      }
+    }
+  }
+
+  private static final class FacetPropertyCopier {
+    private final Method getter;
+    private final Method setter;
+
+    private FacetPropertyCopier(Method getter, Method setter) {
+      this.getter = getter;
+      this.setter = setter;
+    }
+  }
+
+  private static final class LineageFacetState {
+    private static final LineageFacetState ABSENT = new LineageFacetState(false, null);
+    private static final LineageFacetState PRESENT_INACTIVE = new LineageFacetState(true, null);
+
+    private final boolean present;
+    private final LineageJobFacet activeFacet;
+
+    private LineageFacetState(boolean present, LineageJobFacet activeFacet) {
+      this.present = present;
+      this.activeFacet = activeFacet;
+    }
+  }
+
+  private static final class TranslatedParts {
+    private final Job job;
+    private final List<InputDataset> inputs;
+    private final List<OutputDataset> outputs;
+
+    private TranslatedParts(Job job, List<InputDataset> inputs, List<OutputDataset> outputs) {
+      this.job = job;
+      this.inputs = inputs;
+      this.outputs = outputs;
+    }
+  }
+
+  private static final class GeneratedColumnLineage {
+    private final Set<InputField> dataset = new LinkedHashSet<>();
+    private final Map<String, Set<InputField>> fields = new LinkedHashMap<>();
+  }
+
+  private static final class ModernEntryAccumulator {
+    private final DatasetIdentifier target;
+    private boolean hasExplicitInputs;
+    private final Set<LineageInput> inputs = new LinkedHashSet<>();
+    private final Map<String, Set<LineageInput>> fields = new LinkedHashMap<>();
+
+    private ModernEntryAccumulator(DatasetIdentifier target) {
+      this.target = target;
+    }
+
+    private LineageDatasetEntry build(OpenLineage openLineage) {
+      OpenLineage.LineageDatasetEntryBuilder builder =
+          openLineage
+              .newLineageDatasetEntryBuilder()
+              .namespace(target.namespace)
+              .name(target.name)
+              .type(LineageDatasetEntry.Type.DATASET);
+      if (hasExplicitInputs) {
+        builder.inputs(new ArrayList<>(inputs));
+      }
+      if (!fields.isEmpty()) {
+        LineageDatasetEntryFieldsBuilder fieldsBuilder =
+            openLineage.newLineageDatasetEntryFieldsBuilder();
+        for (Map.Entry<String, Set<LineageInput>> entry : fields.entrySet()) {
+          fieldsBuilder.put(
+              entry.getKey(),
+              openLineage
+                  .newLineageFieldEntryBuilder()
+                  .inputs(new ArrayList<>(entry.getValue()))
+                  .build());
+        }
+        builder.fields(fieldsBuilder.build());
+      }
+      return builder.build();
     }
   }
 
@@ -566,13 +1031,27 @@ final class LineageCompatibilityConverter {
       this.name = name;
     }
 
-    private static DatasetIdentifier from(JsonNode dataset) {
-      JsonNode namespace = dataset.get("namespace");
-      JsonNode name = dataset.get("name");
-      if (namespace == null || namespace.isNull() || name == null || name.isNull()) {
+    private static DatasetIdentifier from(OpenLineage.Dataset dataset) {
+      return dataset == null ? null : of(dataset.getNamespace(), dataset.getName());
+    }
+
+    private static DatasetIdentifier from(LineageDatasetEntry entry) {
+      return entry == null ? null : of(entry.getNamespace(), entry.getName());
+    }
+
+    private static DatasetIdentifier from(LineageDatasetInput input) {
+      return input == null ? null : of(input.getNamespace(), input.getName());
+    }
+
+    private static DatasetIdentifier from(InputField input) {
+      return input == null ? null : of(input.getNamespace(), input.getName());
+    }
+
+    private static DatasetIdentifier of(String namespace, String name) {
+      if (namespace == null || name == null) {
         return null;
       }
-      return new DatasetIdentifier(namespace.asText(), name.asText());
+      return new DatasetIdentifier(namespace, name);
     }
 
     @Override

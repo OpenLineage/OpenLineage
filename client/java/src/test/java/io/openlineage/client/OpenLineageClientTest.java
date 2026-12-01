@@ -12,6 +12,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import io.micrometer.core.instrument.MeterRegistry;
@@ -23,6 +24,7 @@ import io.openlineage.client.circuitBreaker.CircuitBreaker;
 import io.openlineage.client.circuitBreaker.CircuitBreakerState;
 import io.openlineage.client.transports.Transport;
 import java.net.URI;
+import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.util.Collections;
 import java.util.UUID;
@@ -79,6 +81,86 @@ class OpenLineageClientTest {
     verify(transport).emit(emitted.capture());
     assertThat(event.getJob().getFacets().getLineage()).isNull();
     assertThat(emitted.getValue().getJob().getFacets().getLineage()).isNotNull();
+  }
+
+  @Test
+  void testCircuitBreakerSkipsLineageTranslationWhenClosed() {
+    when(circuitBreaker.currentState()).thenReturn(new CircuitBreakerState(true));
+    OpenLineageClient translatingClient =
+        OpenLineageClient.builder()
+            .transport(transport)
+            .circuitBreaker(circuitBreaker)
+            .meterRegistry(meterRegistry)
+            .lineageCompatibility(LineageCompatibility.MODERN)
+            .build();
+
+    RunEvent runEvent = mock(RunEvent.class);
+    JobEvent jobEvent = mock(JobEvent.class);
+
+    translatingClient.emit(runEvent);
+    translatingClient.emit(runEvent, Duration.ofSeconds(1));
+    translatingClient.emit(jobEvent);
+
+    verifyNoInteractions(runEvent, jobEvent, transport);
+  }
+
+  @Test
+  void testDisabledColumnLineageIsNotCopiedIntoGeneratedLineageFacet() {
+    OpenLineage openLineage = new OpenLineage(URI.create("https://producer.example"));
+    OpenLineage.ColumnLineageDatasetFacet columnLineage =
+        openLineage
+            .newColumnLineageDatasetFacetBuilder()
+            .fields(
+                openLineage
+                    .newColumnLineageDatasetFacetFieldsBuilder()
+                    .put(
+                        "id",
+                        openLineage
+                            .newColumnLineageDatasetFacetFieldsAdditionalBuilder()
+                            .inputFields(
+                                Collections.singletonList(
+                                    openLineage
+                                        .newInputFieldBuilder()
+                                        .namespace("in")
+                                        .name("raw")
+                                        .field("source_id")
+                                        .build()))
+                            .build())
+                    .build())
+            .build();
+    RunEvent event =
+        openLineage.newRunEvent(
+            ZonedDateTime.parse("2026-08-18T10:00:00Z"),
+            RunEvent.EventType.COMPLETE,
+            openLineage.newRun(UUID.randomUUID(), null),
+            openLineage.newJob("jobs", "example", openLineage.newJobFacetsBuilder().build()),
+            Collections.singletonList(openLineage.newInputDataset("in", "raw", null, null)),
+            Collections.singletonList(
+                openLineage.newOutputDataset(
+                    "out",
+                    "orders",
+                    openLineage.newDatasetFacetsBuilder().columnLineage(columnLineage).build(),
+                    null)));
+    OpenLineageClient translatingClient =
+        OpenLineageClient.builder()
+            .transport(transport)
+            .disableFacets("columnLineage")
+            .lineageCompatibility(LineageCompatibility.MODERN)
+            .build();
+    ArgumentCaptor<RunEvent> emitted = ArgumentCaptor.forClass(RunEvent.class);
+
+    try {
+      translatingClient.emit(event);
+    } finally {
+      OpenLineageClientUtils.configureObjectMapper();
+    }
+
+    verify(transport).emit(emitted.capture());
+    OpenLineage.LineageDatasetEntry entry =
+        (OpenLineage.LineageDatasetEntry)
+            emitted.getValue().getJob().getFacets().getLineage().getEntries().get(0);
+    assertThat(entry.getFields()).isNull();
+    assertThat(entry.getInputs()).hasSize(1);
   }
 
   @SneakyThrows

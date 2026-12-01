@@ -5,6 +5,8 @@
 
 package io.openlineage.spark.agent;
 
+import io.openlineage.client.LineageCompatibility;
+import io.openlineage.client.LineageConfig;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineageClient;
 import io.openlineage.client.OpenLineageClientException;
@@ -81,7 +83,10 @@ public class EventEmitter {
         OpenLineageClient.builder()
             .transport(new TransportFactory(config.getTransportConfig()).build())
             .disableFacets(disabledFacets.toArray(new String[0]))
-            .lineageCompatibility(config.getLineageConfig().getCompatibility())
+            .lineageCompatibility(
+                Optional.ofNullable(config.getLineageConfig())
+                    .map(LineageConfig::getCompatibility)
+                    .orElse(LineageCompatibility.NONE))
             .build();
     this.applicationJobName = this.overriddenAppName.orElse(applicationJobName);
     this.applicationRunId =

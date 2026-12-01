@@ -6,8 +6,12 @@
 package io.openlineage.spark.agent;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import io.openlineage.client.LineageCompatibility;
+import io.openlineage.client.transports.ConsoleConfig;
+import io.openlineage.client.transports.FacetsConfig;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
 import lombok.SneakyThrows;
 import org.apache.spark.SparkConf;
@@ -58,5 +62,20 @@ class EventEmitterTest {
     assertThat(eventEmitter.getClient())
         .extracting("lineageCompatibility")
         .isEqualTo(LineageCompatibility.LEGACY);
+  }
+
+  @SneakyThrows
+  @Test
+  void testNullLineageConfigDefaultsToNone() {
+    SparkOpenLineageConfig config = mock(SparkOpenLineageConfig.class);
+    when(config.getNamespace()).thenReturn("default");
+    when(config.getFacetsConfig()).thenReturn(new FacetsConfig());
+    when(config.getTransportConfig()).thenReturn(new ConsoleConfig());
+
+    EventEmitter eventEmitter = new EventEmitter(config, "test-app");
+
+    assertThat(eventEmitter.getClient())
+        .extracting("lineageCompatibility")
+        .isEqualTo(LineageCompatibility.NONE);
   }
 }
