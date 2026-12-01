@@ -963,9 +963,11 @@ type DataQualityAssertionsDatasetFacetAssertion struct {
 	Name *string `json:"name,omitempty"`
 	// Arbitrary key-value pairs for assertion-specific inputs.
 	Params map[string]interface{} `json:"params,omitempty"`
-	// The configured severity level of the assertion. Common values are 'error' (test failure blocks pipeline) or 'warn' (test failure produces warning only).
+	// The configured consequence of a test failure: 'error' (blocks pipeline execution) or 'warn' (produces a warning only, does not block). A test with severity 'warn' and status 'fail' means issues were found but execution continued.
 	Severity *string `json:"severity,omitempty"`
-	// Whether the test found issues: 'true' (no issues found), 'false' (issues found). Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'.
+	// Whether the test found issues: 'pass' (no issues found), 'fail' (issues found), 'error' (unknown: the test could not be evaluated, e.g. its query failed), 'skip' (unknown: the test was not executed). Takes precedence over 'success' when set. Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'.
+	Status *string `json:"status,omitempty"`
+	// Whether the test found issues: 'true' (no issues found), 'false' (issues found, or unknown because the test could not be evaluated or was not executed; 'status' tells these apart when set). Producers that set 'status' set 'success' to 'true' only for 'pass'. Independent of severity - a test can fail without blocking the pipeline when severity is 'warn'.
 	Success bool `json:"success"`
 }
 
@@ -1520,7 +1522,7 @@ type TestExecution struct {
 	Params map[string]interface{} `json:"params,omitempty"`
 	// The configured consequence of a test failure: 'error' (blocks pipeline execution) or 'warn' (produces a warning only, does not block). A test with severity 'warn' and status 'fail' means issues were found but execution continued.
 	Severity *string `json:"severity,omitempty"`
-	// Whether the test found issues: 'pass' (no issues found), 'fail' (issues found), 'skip' (not executed). Independent of severity — a test can fail without blocking the pipeline when severity is 'warn'.
+	// Whether the test found issues: 'pass' (no issues found), 'fail' (issues found), 'error' (unknown: the test could not be evaluated, e.g. its query failed), 'skip' (unknown: the test was not executed). Independent of severity — a test can fail without blocking the pipeline when severity is 'warn'.
 	Status string `json:"status"`
 	// Classification of the test, e.g. 'not_null', 'unique', 'row_count', 'freshness', 'custom_sql'.
 	Type *string `json:"type,omitempty"`
