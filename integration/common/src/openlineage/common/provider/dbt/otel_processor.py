@@ -813,8 +813,13 @@ class DbtOtelProcessor(DbtLiveProcessor):
                 TEST_OUTCOME_WARNED,
             )
             if self._has_manifest_entry(unique_id):
-                inputs = self._test_datasets_with_assertion(unique_id, success, failing_rows) or inputs
-                if test_facet := self._singular_test_facet(unique_id, success, failing_rows):
+                # The manifest comes from `dbt parse`, so its test nodes hold Jinja, not the SQL that ran.
+                compiled_sql = self._compiled_sql(node)
+                inputs = (
+                    self._test_datasets_with_assertion(unique_id, success, failing_rows, compiled_sql)
+                    or inputs
+                )
+                if test_facet := self._singular_test_facet(unique_id, success, failing_rows, compiled_sql):
                     run_facets["test"] = test_facet
 
         if extraction_error := self._get_extraction_error_facet(unique_id):

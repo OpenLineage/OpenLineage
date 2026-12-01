@@ -2817,3 +2817,134 @@ class TestGetAssertionFields:
         assert assertion.content == "select status from orders where status not in ('placed')"
         assert assertion.contentType == "sql"
         assert assertion.params == {"column_name": "status", "values": ["placed"]}
+
+
+class TestCompiledTestSql:
+    """The manifest loaded at the run start holds Jinja for tests; live mode reads the compiled file."""
+
+    GENERIC_ID = "test.project.not_null_orders_id.abc123"
+    SINGULAR_ID = "test.project.assert_positive_amounts"
+
+    @pytest.fixture
+    def processor(self, tmp_path):
+        processor = DbtStructuredLogsProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="dbt-test-namespace",
+            project_dir=CURRENT_DIR,
+            target="postgres",
+            dbt_command_line=["dbt", "test"],
+        )
+        processor.manifest_path = str(tmp_path / "target" / "manifest.json")
+        processor._compiled_manifest = {
+            "nodes": {
+                # As in the manifest dbt writes at the start of the run: no compiled_code yet.
+                self.GENERIC_ID: {
+                    "name": "not_null_orders_id",
+                    "package_name": "project",
+                    "original_file_path": "models/schema.yml",
+                    # dbt hashes long test names, so the file name comes from `path`, not the node name.
+                    "path": "not_null_orders_id_abc123.sql",
+                    "compiled_code": None,
+                    "raw_code": "{{ test_not_null(**_dbt_generic_test_kwargs) }}",
+                    "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}},
+                    "config": {"severity": "ERROR"},
+                },
+                self.SINGULAR_ID: {
+                    "name": "assert_positive_amounts",
+                    "package_name": "project",
+                    "original_file_path": "tests/assert_positive_amounts.sql",
+                    "path": "assert_positive_amounts.sql",
+                    "compiled_code": None,
+                    "raw_code": "select * from {{ ref('orders') }} where amount <= 0",
+                    "test_metadata": None,
+                    "config": {},
+                    "depends_on": {"nodes": []},
+                    "database": "mydb",
+                    "schema": "myschema",
+                    "alias": "assert_positive_amounts",
+                    "columns": {},
+                    "unique_id": "test.project.assert_positive_amounts",
+                    "fqn": ["project", "assert_positive_amounts"],
+                },
+            },
+            "sources": {},
+            "parent_map": {self.SINGULAR_ID: []},
+        }
+        return processor
+
+    @staticmethod
+    def _write_compiled(tmp_path, relative_path, sql):
+        compiled = tmp_path / "target" / "compiled" / "project" / relative_path
+        compiled.parent.mkdir(parents=True, exist_ok=True)
+        compiled.write_text(sql, encoding="utf-8")
+        return compiled
+
+    def test_generic_test_is_read_from_directory_named_after_its_file(self, processor, tmp_path):
+        self._write_compiled(
+            tmp_path,
+            "models/schema.yml/not_null_orders_id_abc123.sql",
+            "select id from orders where id is null",
+        )
+
+        assert processor._compiled_test_sql(self.GENERIC_ID) == "select id from orders where id is null"
+        assertion = processor._get_assertion(
+            self.GENERIC_ID, True, compiled_sql=processor._compiled_test_sql(self.GENERIC_ID)
+        )
+        assert assertion.content == "select id from orders where id is null"
+
+    def test_singular_test_is_read_from_its_own_path(self, processor, tmp_path):
+        self._write_compiled(
+            tmp_path, "tests/assert_positive_amounts.sql", "select * from orders where amount <= 0"
+        )
+
+        assert processor._compiled_test_sql(self.SINGULAR_ID) == "select * from orders where amount <= 0"
+
+    def test_node_finished_uses_compiled_sql(self, processor, tmp_path):
+        self._write_compiled(
+            tmp_path, "tests/assert_positive_amounts.sql", "select * from orders where amount <= 0"
+        )
+        processor.node_id_to_ol_run_id = {self.SINGULAR_ID: DUMMY_UUID_4}
+        processor.dbt_run_metadata = mock.MagicMock()
+        event = {
+            "info": {"name": "NodeFinished", "ts": "2024-01-01T00:00:01.000000Z"},
+            "data": {
+                "node_info": {
+                    "unique_id": self.SINGULAR_ID,
+                    "node_name": "assert_positive_amounts",
+                    "resource_type": "test",
+                    "node_status": "pass",
+                    "node_started_at": "2024-01-01T00:00:00.000000Z",
+                    "node_finished_at": "2024-01-01T00:00:01.000000Z",
+                },
+                "run_result": {"message": "", "adapter_response": {}, "num_failures": 0},
+            },
+        }
+
+        result = ol_event_to_dict(processor.parse_node_finished_event(event))
+
+        assert (
+            result["run"]["facets"]["test"]["tests"][0]["content"] == "select * from orders where amount <= 0"
+        )
+
+    def test_file_from_an_earlier_run_is_ignored(self, processor, tmp_path):
+        # dbt writes no file for a test it skips, so one left by an earlier run must not be reported.
+        compiled = self._write_compiled(
+            tmp_path, "tests/assert_positive_amounts.sql", "select * from old_orders where amount <= 0"
+        )
+        os.utime(compiled, (1000.0, 1000.0))
+        processor._dbt_started_at = 1100.0
+
+        assert processor._compiled_test_sql(self.SINGULAR_ID) is None
+
+    def test_file_written_during_this_run_is_read(self, processor, tmp_path):
+        compiled = self._write_compiled(
+            tmp_path, "tests/assert_positive_amounts.sql", "select * from orders where amount <= 0"
+        )
+        os.utime(compiled, (1100.0, 1100.0))
+        processor._dbt_started_at = 1050.0
+
+        assert processor._compiled_test_sql(self.SINGULAR_ID) == "select * from orders where amount <= 0"
+
+    def test_missing_file_or_node_gives_none(self, processor):
+        assert processor._compiled_test_sql(self.SINGULAR_ID) is None
+        assert processor._compiled_test_sql("test.project.not_in_manifest") is None

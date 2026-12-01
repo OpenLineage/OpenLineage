@@ -125,24 +125,55 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         if self._compiled_manifest != {}:
             return self._compiled_manifest
         elif os.path.isfile(self.manifest_path):
-            if self._dbt_started_at is not None:
-                mtime = os.path.getmtime(self.manifest_path)
-                # Allow 2s tolerance for coarse filesystem mtime granularity.
-                if mtime < self._dbt_started_at - 2.0:
-                    self.logger.warning(
-                        "manifest.json at %s predates this dbt invocation (mtime=%.1f, started=%.1f); "
-                        "skipping load to avoid stale dataset identities",
-                        self.manifest_path,
-                        mtime,
-                        self._dbt_started_at,
-                    )
-                    return {}
+            if self._predates_invocation(self.manifest_path):
+                self.logger.warning(
+                    "manifest.json at %s predates this dbt invocation (started=%.1f); "
+                    "skipping load to avoid stale dataset identities",
+                    self.manifest_path,
+                    self._dbt_started_at,
+                )
+                return {}
             self._compiled_manifest = self.load_metadata(self.manifest_path, list(range(2, 13)), self.logger)
             manifest_data = self._validate_manifest_integrity()
             self.logger.debug(manifest_data)
             return self._compiled_manifest
         else:
             return {}
+
+    def _predates_invocation(self, path: str) -> bool:
+        """Whether the file at ``path`` predates this dbt invocation, so was written by an earlier one."""
+        if self._dbt_started_at is None:
+            return False
+        # Allow 2s tolerance for coarse filesystem mtime granularity.
+        return os.path.getmtime(path) < self._dbt_started_at - 2.0
+
+    def _compiled_test_sql(self, test_node_id: str) -> str | None:
+        """The SQL a data test ran, from the file dbt writes under ``<target>/compiled`` before running it.
+
+        The manifest is loaded when dbt writes it at the start of the run, before it compiles the tests, so
+        its test nodes hold Jinja instead of the SQL that ran. dbt writes no file for a test it does not run,
+        so a file from before this invocation is from an earlier run and is ignored.
+        """
+        test_node = self._node_metadata(test_node_id)
+        package_name = test_node.get("package_name")
+        original_file_path = test_node.get("original_file_path")
+        path = test_node.get("path")
+        if not (package_name and original_file_path and path):
+            return None
+        # Mirrors dbt's ParsedNode.get_target_write_path: many nodes from one file (e.g. generic tests from a
+        # schema.yml) are written under a directory named after that file.
+        if os.path.basename(path) != os.path.basename(original_file_path):
+            original_file_path = os.path.join(original_file_path, path)
+        compiled_path = os.path.join(
+            os.path.dirname(self.manifest_path), "compiled", package_name, original_file_path
+        )
+        try:
+            if self._predates_invocation(compiled_path):
+                return None
+            with open(compiled_path, encoding="utf-8") as compiled_file:
+                return compiled_file.read() or None
+        except OSError:
+            return None
 
     def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore[override]
         """
@@ -509,11 +540,14 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             # Structured-log NodeFinished events name the count `num_failures`
             # (run_results.json calls the same value `failures`).
             num_failures = (event["data"].get("run_result") or {}).get("num_failures")
+            compiled_sql = self._compiled_test_sql(node_unique_id)
             if (
-                test_inputs := self._test_datasets_with_assertion(node_unique_id, success, num_failures)
+                test_inputs := self._test_datasets_with_assertion(
+                    node_unique_id, success, num_failures, compiled_sql
+                )
             ) is not None:
                 inputs = test_inputs
-            if test_facet := self._singular_test_facet(node_unique_id, success, num_failures):
+            if test_facet := self._singular_test_facet(node_unique_id, success, num_failures, compiled_sql):
                 run_facets["test"] = test_facet
 
         if extraction_error := self._get_extraction_error_facet(node_unique_id):

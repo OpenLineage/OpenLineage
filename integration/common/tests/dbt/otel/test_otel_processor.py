@@ -278,6 +278,19 @@ def test_singular_test(build_jobs):
     assert (tests[0]["type"], tests[0]["status"], tests[0]["actual"]) == ("singular", "pass", "0")
 
 
+def test_tests_report_the_sql_that_ran(build_jobs):
+    # The manifest comes from `dbt parse`, so its test nodes hold Jinja; the SQL comes from CompiledCode.
+    singular = build_jobs["test.otel_jaffle.assert_positive_amounts"][-1]
+    expected = 'select * from "otel_jaffle"."main"."stg_orders" where amount <= 0'
+    assert singular["run"]["facets"]["test"]["tests"][0]["content"] == expected
+    assert _assertion([singular])["content"] == expected
+
+    generic = _assertion(build_jobs["test.otel_jaffle.not_null_stg_customers_customer_id.e2cfb1f9aa"])
+    assert "{{" not in generic["content"]
+    assert 'from "otel_jaffle"."main"."stg_customers"' in generic["content"]
+    assert generic["contentType"] == "sql"
+
+
 def test_unit_tests(build_jobs):
     passing = build_jobs["unit_test.otel_jaffle.stg_customers.ut_stg_customers_renames"]
     failing = build_jobs["unit_test.otel_jaffle.active_customers.ut_active_customers_wrong_expectation"]
