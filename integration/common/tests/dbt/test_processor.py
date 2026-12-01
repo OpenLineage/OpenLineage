@@ -1364,6 +1364,45 @@ class TestDataTestFacetFields:
         assert assertion.contentType == "sql"
         assert assertion.params == {"column_name": "status", "values": ["placed", "shipped"]}
 
+    def test_new_assertion_fields_are_only_in_facets(self, processor):
+        # inputFacets is kept for compatibility and will be dropped, so it gets only the fields it had.
+        tests = {
+            "test.project.accepted_values_orders_status": {
+                "name": "accepted_values_orders_status",
+                "description": "Only known order statuses.",
+                "compiled_code": "select status from orders where status not in ('placed')",
+                "test_metadata": {
+                    "name": "accepted_values",
+                    "kwargs": {"column_name": "status", "values": ["placed"], "model": "ref('orders')"},
+                },
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [
+            {"unique_id": "test.project.accepted_values_orders_status", "status": "fail", "failures": 2}
+        ]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.accepted_values_orders_status": ["model.project.orders"]}
+        )
+
+        (dataset,) = processor.parse_test(ctx, nodes).fails[0].inputs
+
+        (full,) = dataset.facets["dataQualityAssertions"].assertions
+        assert full.content == "select status from orders where status not in ('placed')"
+        assert full.params == {"column_name": "status", "values": ["placed"]}
+        assert full.description == "Only known order statuses."
+        (legacy,) = dataset.inputFacets["dataQualityAssertions"].assertions
+        assert (legacy.assertion, legacy.name, legacy.success, legacy.column) == (
+            "accepted_values",
+            "accepted_values_orders_status",
+            False,
+            "status",
+        )
+        assert (legacy.severity, legacy.expected, legacy.actual) == ("error", "0", "2")
+        assert (legacy.content, legacy.contentType, legacy.description) == (None, None, None)
+        assert not legacy.params
+
     def test_compiled_code_from_run_results_wins(self, processor):
         tests = {
             "test.project.t": {"name": "t", "raw_code": "select 1 from {{ ref('orders') }}", "config": {}},

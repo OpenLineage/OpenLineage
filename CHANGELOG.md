@@ -23,7 +23,7 @@
 ### Fixed
 
 * **dbt: Fix data tests reported on the wrong dataset or with missing details** [`#5211`](https://github.com/OpenLineage/OpenLineage/pull/5211) [@kacpermuda](https://github.com/kacpermuda)
-  *Tests on seeds and snapshots now get their `dataQualityAssertions`, a `relationships` test is reported on the model it tests rather than on the model it references, and a singular test that uses `ref()` gets the type, SQL, description and parameters in its `test` facet. Assertions also carry the test's `description`, compiled SQL (`content`, `contentType: sql`) and arguments (`params`), in live mode too.*
+  *Tests on seeds and snapshots now get their `dataQualityAssertions`, a `relationships` test is reported on the model it tests rather than on the model it references, and a singular test that uses `ref()` gets the type, SQL, description and parameters in its `test` facet. Assertions also carry the test's `description`, compiled SQL (`content`, `contentType: sql`) and arguments (`params`), in live mode too. These new fields are only in the dataset's `facets`: the `inputFacets` copy the artifact processor still writes is kept for compatibility, will be dropped, and keeps only the fields it already had.*
 * **Spark: parse dotted property keys of nested transports** [`#5117`](https://github.com/OpenLineage/OpenLineage/pull/5117) [@anshu1991](https://github.com/anshu1991)
   *Keys like `spark.openlineage.transport.transport.properties.bootstrap.servers` (Kafka under `transform`) or `transport.transports.<name>.properties.*` (under `composite`) are no longer split into nested objects, which failed with `Cannot deserialize value of type java.lang.String from Object value`. Fixes [`#4985`](https://github.com/OpenLineage/OpenLineage/issues/4985).*
 

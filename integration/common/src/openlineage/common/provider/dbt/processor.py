@@ -486,11 +486,26 @@ class DbtArtifactProcessor:
                 assertions=node_assertions
             )
 
+            # The assertions belong in the dataset's facets. The inputFacets copy is only kept for
+            # compatibility and will be dropped soon (#4845), so fields added since are not repeated there.
+            input_assertion_facet = data_quality_assertions_dataset.DataQualityAssertionsDatasetFacet(
+                assertions=[
+                    data_quality_assertions_dataset.Assertion(
+                        assertion=a.assertion,
+                        success=a.success,
+                        column=a.column,
+                        severity=a.severity,
+                        name=a.name,
+                        expected=a.expected,
+                        actual=a.actual,
+                    )
+                    for a in node_assertions
+                ]
+            )
             namespace, name, dataset_facets, _ = self.extract_dataset_data(
                 ModelNode(type=node_type, metadata_node=node), assertion_facet, has_facets=False
             )
-            # Keep the assertion facet in both locations for compatibility, while
-            # retaining dataset facets such as the Athena Glue symlink.
+            # Retains dataset facets such as the Athena Glue symlink.
             dataset_facets["dataQualityAssertions"] = assertion_facet  # type: ignore[assignment]
 
             # Sources keep their "source." prefix in the job name, as they always have. Only the node's own
@@ -542,8 +557,8 @@ class DbtArtifactProcessor:
                         InputDataset(
                             namespace=namespace,
                             name=name,
-                            inputFacets={"dataQualityAssertions": assertion_facet},
-                            # TODO: remove this next release
+                            # TODO: drop inputFacets, keep the assertions in facets only (#4845)
+                            inputFacets={"dataQualityAssertions": input_assertion_facet},
                             facets=dataset_facets,  # type: ignore
                         )
                     ],
