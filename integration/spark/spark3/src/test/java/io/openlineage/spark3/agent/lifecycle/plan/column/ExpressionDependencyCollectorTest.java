@@ -5,9 +5,12 @@
 
 package io.openlineage.spark3.agent.lifecycle.plan.column;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -25,6 +28,7 @@ import java.util.stream.Collectors;
 import org.apache.spark.sql.catalyst.expressions.Add;
 import org.apache.spark.sql.catalyst.expressions.Alias;
 import org.apache.spark.sql.catalyst.expressions.And;
+import org.apache.spark.sql.catalyst.expressions.Attribute;
 import org.apache.spark.sql.catalyst.expressions.AttributeReference;
 import org.apache.spark.sql.catalyst.expressions.BinaryExpression;
 import org.apache.spark.sql.catalyst.expressions.CaseWhen;
@@ -43,6 +47,8 @@ import org.apache.spark.sql.catalyst.expressions.SortOrder;
 import org.apache.spark.sql.catalyst.expressions.aggregate.AggregateExpression;
 import org.apache.spark.sql.catalyst.expressions.aggregate.AggregateFunction;
 import org.apache.spark.sql.catalyst.plans.JoinType;
+import org.apache.spark.sql.catalyst.plans.logical.CTERelationDef;
+import org.apache.spark.sql.catalyst.plans.logical.CTERelationRef;
 import org.apache.spark.sql.catalyst.plans.logical.CreateTableAsSelect;
 import org.apache.spark.sql.catalyst.plans.logical.Filter;
 import org.apache.spark.sql.catalyst.plans.logical.Join;
@@ -50,6 +56,7 @@ import org.apache.spark.sql.catalyst.plans.logical.JoinHint;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.catalyst.plans.logical.Project;
 import org.apache.spark.sql.catalyst.plans.logical.Sort;
+import org.apache.spark.sql.catalyst.plans.logical.WithCTE;
 import org.apache.spark.sql.types.IntegerType$;
 import org.apache.spark.sql.types.Metadata$;
 import org.jetbrains.annotations.NotNull;
@@ -166,6 +173,55 @@ class ExpressionDependencyCollectorTest {
 
       utilities.verify(NamedExpression::newExprId, times(3));
     }
+  }
+
+  @Test
+  void testCollectFromCteReferencedMoreThanOnce() {
+    // WITH o AS (...) SELECT ... FROM o JOIN o: one CTERelationDef, two CTERelationRefs.
+    // The first reference keeps the definition's expression ids, the second gets fresh ones.
+    AttributeReference defOrderId = field(NAME1, exprId1);
+    AttributeReference defUserId = field(NAME2, exprId2);
+    AttributeReference secondRefOrderId = field(NAME1, exprId3);
+    AttributeReference secondRefUserId = field(NAME2, exprId4);
+
+    long cteId = 7L;
+    CTERelationDef cteDef = mock(CTERelationDef.class, Mockito.CALLS_REAL_METHODS);
+    doReturn(mock(LogicalPlan.class)).when(cteDef).child();
+    doReturn(cteId).when(cteDef).id();
+    doReturn(attributeSeq(defOrderId, defUserId)).when(cteDef).output();
+
+    LogicalPlan firstRef = cteRef(cteId, defOrderId, defUserId);
+    LogicalPlan secondRef = cteRef(cteId, secondRefOrderId, secondRefUserId);
+    LogicalPlan plan =
+        new WithCTE(
+            new Join(firstRef, secondRef, JoinType.apply("inner"), Option.empty(), JoinHint.NONE()),
+            ScalaConversionUtils.fromList(Collections.singletonList(cteDef)));
+
+    ExpressionDependencyCollector.collect(context, plan);
+
+    verify(builder, times(1)).addDependency(exprId3, exprId1, NAME1, TransformationInfo.identity());
+    verify(builder, times(1)).addDependency(exprId4, exprId2, NAME2, TransformationInfo.identity());
+  }
+
+  @Test
+  void testCollectFromCteReferenceWithoutDefinition() {
+    LogicalPlan plan = cteRef(7L, field(NAME1, exprId3));
+
+    ExpressionDependencyCollector.collect(context, plan);
+
+    verify(builder, never())
+        .addDependency(any(ExprId.class), any(ExprId.class), anyString(), any());
+  }
+
+  private static LogicalPlan cteRef(long cteId, AttributeReference... output) {
+    CTERelationRef ref = mock(CTERelationRef.class, Mockito.CALLS_REAL_METHODS);
+    doReturn(cteId).when(ref).cteId();
+    doReturn(attributeSeq(output)).when(ref).output();
+    return ref;
+  }
+
+  private static Seq<Attribute> attributeSeq(Attribute... attributes) {
+    return ScalaConversionUtils.fromList(Arrays.asList(attributes));
   }
 
   @Test

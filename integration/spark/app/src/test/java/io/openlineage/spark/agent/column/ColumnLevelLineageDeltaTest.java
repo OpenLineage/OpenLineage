@@ -11,6 +11,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
+import io.delta.tables.DeltaTable;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.spark.agent.Spark4CompatUtils;
@@ -23,7 +24,6 @@ import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
 import io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelLineageUtils;
 import java.util.Arrays;
-import java.util.List;
 import lombok.SneakyThrows;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
@@ -146,15 +146,7 @@ class ColumnLevelLineageDeltaTest {
             + " WHEN MATCHED THEN UPDATE SET t1.b=t2.b"
             + " WHEN NOT MATCHED THEN INSERT *");
 
-    List<LogicalPlan> plans = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans();
-
-    LogicalPlan plan =
-        plans.stream()
-            .filter(p -> p.getClass().getCanonicalName().endsWith("MergeIntoCommand"))
-            .findAny()
-            .get();
-
-    when(queryExecution.optimizedPlan()).thenReturn(plan);
+    when(queryExecution.optimizedPlan()).thenReturn(lastMergeIntoCommand());
     OpenLineage.ColumnLineageDatasetFacet facet =
         ColumnLevelLineageUtils.buildColumnLineageDatasetFacet(event, context, schemaDatasetFacet)
             .get();
@@ -165,5 +157,67 @@ class ColumnLevelLineageDeltaTest {
 
     assertEquals(2, facet.getFields().getAdditionalProperties().get("a").getInputFields().size());
     assertEquals(1, facet.getFields().getAdditionalProperties().get("b").getInputFields().size());
+  }
+
+  @Test
+  void testMergeIntoWithCteReferencedMoreThanOnce() {
+    spark.sql(
+        "CREATE TABLE orders USING delta LOCATION '/tmp/delta/orders' AS SELECT * FROM VALUES"
+            + " (1, 10, 5.0D), (2, 20, 7.5D) AS v(order_id, user_id, amount)");
+    spark.sql(
+        "CREATE TABLE out_multi (order_id INT, user_id INT, total DOUBLE)"
+            + " USING delta LOCATION '/tmp/delta/out_multi'");
+
+    // CTE `o` is referenced twice. Merging a DataFrame keeps the source plan as analyzed, so `o`
+    // stays a WithCTE / CTERelationRef instead of being inlined (SQL MERGE ... USING (WITH ...)
+    // inlines it).
+    Dataset<Row> source =
+        spark.sql(
+            "WITH o AS (SELECT order_id, user_id, amount FROM orders),"
+                + " agg AS (SELECT user_id, sum(amount) AS user_total FROM o GROUP BY user_id)"
+                + " SELECT o.order_id, o.user_id, agg.user_total AS total"
+                + " FROM o JOIN agg ON o.user_id = agg.user_id");
+    DeltaTable.forName(spark, "out_multi")
+        .as("t")
+        .merge(source.as("s"), "t.order_id = s.order_id")
+        .whenMatched()
+        .updateAll()
+        .whenNotMatched()
+        .insertAll()
+        .execute();
+
+    when(queryExecution.optimizedPlan()).thenReturn(lastMergeIntoCommand());
+    OpenLineage.SchemaDatasetFacet outputSchema =
+        openLineage.newSchemaDatasetFacet(
+            Arrays.asList(
+                openLineage
+                    .newSchemaDatasetFacetFieldsBuilder()
+                    .name("order_id")
+                    .type("int")
+                    .build(),
+                openLineage
+                    .newSchemaDatasetFacetFieldsBuilder()
+                    .name("user_id")
+                    .type("int")
+                    .build(),
+                openLineage
+                    .newSchemaDatasetFacetFieldsBuilder()
+                    .name("total")
+                    .type("double")
+                    .build()));
+    OpenLineage.ColumnLineageDatasetFacet facet =
+        ColumnLevelLineageUtils.buildColumnLineageDatasetFacet(event, context, outputSchema).get();
+
+    assertColumnDependsOn(facet, "order_id", "file", "/tmp/delta/orders", "order_id");
+    assertColumnDependsOn(facet, "user_id", "file", "/tmp/delta/orders", "user_id");
+    assertColumnDependsOn(facet, "total", "file", "/tmp/delta/orders", "amount");
+  }
+
+  // the listener keeps the plans of every test in this JVM, so take the latest MERGE
+  private static LogicalPlan lastMergeIntoCommand() {
+    return LastQueryExecutionSparkEventListener.getExecutedLogicalPlans().stream()
+        .filter(p -> p.getClass().getCanonicalName().endsWith("MergeIntoCommand"))
+        .reduce((first, second) -> second)
+        .get();
   }
 }
