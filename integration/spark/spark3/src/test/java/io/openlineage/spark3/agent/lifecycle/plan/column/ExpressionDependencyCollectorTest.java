@@ -201,6 +201,68 @@ class ExpressionDependencyCollectorTest {
     verify(builder, times(1)).addDependency(exprId4, exprId2, NAME2, TransformationInfo.identity());
   }
 
+  @Test
+  void testCollectFromNestedWithCte() {
+    // Spark puts all CTE definitions under one top-level WithCTE, but the lineage must not rely
+    // on that. This plan keeps a WithCTE inside a CTE body, three levels deep, and references X
+    // from the two inner levels:
+    //
+    // WithCTE W1 [X, A]
+    //   A = WithCTE W2 [B]
+    //         B = WithCTE W3 [C]
+    //               Join(ref C, ref X)
+    //         Join(ref B, ref X)
+    //   Join(ref A, ref A)
+    AttributeReference x = field("x", ExprId.apply(20));
+    AttributeReference a = field("a", ExprId.apply(21));
+    AttributeReference b = field("b", ExprId.apply(22));
+    AttributeReference c = field("c", ExprId.apply(23));
+    AttributeReference aRef = field("a", ExprId.apply(31));
+    AttributeReference bRef = field("b", ExprId.apply(32));
+    AttributeReference cRef = field("c", ExprId.apply(33));
+    AttributeReference xRefLevel2 = field("x", ExprId.apply(41));
+    AttributeReference xRefLevel3 = field("x", ExprId.apply(51));
+
+    LogicalPlan w3 =
+        withCte(
+            join(cteRef(3, cRef), cteRef(0, xRefLevel3)), cteDef(3, mock(LogicalPlan.class), c));
+    LogicalPlan w2 = withCte(join(cteRef(2, bRef), cteRef(0, xRefLevel2)), cteDef(2, w3, b));
+    LogicalPlan w1 =
+        withCte(
+            join(cteRef(1, aRef), cteRef(1, a)),
+            cteDef(0, mock(LogicalPlan.class), x),
+            cteDef(1, w2, a));
+
+    ExpressionDependencyCollector.collect(context, w1);
+
+    verify(builder, times(1))
+        .addDependency(aRef.exprId(), a.exprId(), "a", TransformationInfo.identity());
+    verify(builder, times(1))
+        .addDependency(bRef.exprId(), b.exprId(), "b", TransformationInfo.identity());
+    verify(builder, times(1))
+        .addDependency(cRef.exprId(), c.exprId(), "c", TransformationInfo.identity());
+    verify(builder, times(1))
+        .addDependency(xRefLevel2.exprId(), x.exprId(), "x", TransformationInfo.identity());
+    verify(builder, times(1))
+        .addDependency(xRefLevel3.exprId(), x.exprId(), "x", TransformationInfo.identity());
+  }
+
+  private static LogicalPlan withCte(LogicalPlan plan, CTERelationDef... definitions) {
+    return new WithCTE(plan, ScalaConversionUtils.fromList(Arrays.asList(definitions)));
+  }
+
+  private static LogicalPlan join(LogicalPlan left, LogicalPlan right) {
+    return new Join(left, right, JoinType.apply("inner"), Option.empty(), JoinHint.NONE());
+  }
+
+  private static CTERelationDef cteDef(long id, LogicalPlan body, AttributeReference... output) {
+    CTERelationDef definition = mock(CTERelationDef.class, Mockito.CALLS_REAL_METHODS);
+    doReturn(body).when(definition).child();
+    doReturn(id).when(definition).id();
+    doReturn(attributeSeq(output)).when(definition).output();
+    return definition;
+  }
+
   private static LogicalPlan cteRef(long cteId, AttributeReference... output) {
     CTERelationRef ref = mock(CTERelationRef.class, Mockito.CALLS_REAL_METHODS);
     doReturn(cteId).when(ref).cteId();
