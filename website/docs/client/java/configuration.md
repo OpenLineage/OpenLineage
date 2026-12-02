@@ -79,6 +79,15 @@ The available modes are:
 | `modern` | Generate an explicit lineage facet from legacy lineage when outputs exist. |
 | `both` | Generate the missing representation without replacing producer-provided data. |
 
+In `legacy` mode, `LineageDatasetEntry` targets are added to event `outputs` (along with
+representable `ColumnLineageDatasetFacet` mappings) and `LineageJobEntry` inputs are added to event
+`inputs` only when the entry targets the event's own job (omitting `namespace`/`name` or matching
+`job`). Cross-job `LineageJobEntry` entries are left untouched.
+
+In `modern` mode, single-output events retain all event-level `inputs` on the generated dataset
+entry even when column lineage is partial; multi-output events with column lineage omit event-level
+Cartesian `inputs` on outputs that have column lineage.
+
 Set the same option with `OPENLINEAGE__LINEAGE__COMPATIBILITY`, or override it when building a
 client:
 

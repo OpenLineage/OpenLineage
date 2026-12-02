@@ -278,15 +278,17 @@ final class LineageCompatibilityConverter {
         }
       } else if (entry instanceof LineageJobEntry) {
         LineageJobEntry jobEntry = (LineageJobEntry) entry;
-        collectLegacyInputsAndDatasetLineage(
-            jobEntry.getInputs(),
-            null,
-            eventOl,
-            facetOl,
-            knownInputs,
-            addedInputs,
-            generatedColumnLineage,
-            true);
+        if (isOwnJobEntry(jobEntry, job)) {
+          collectLegacyInputsAndDatasetLineage(
+              jobEntry.getInputs(),
+              null,
+              eventOl,
+              facetOl,
+              knownInputs,
+              addedInputs,
+              generatedColumnLineage,
+              true);
+        }
       }
     }
 
@@ -315,6 +317,14 @@ final class LineageCompatibilityConverter {
     }
     List<OutputDataset> finalOutputs = outputsChanged ? workingOutputs : existingOutputs;
     return new TranslatedParts(job, finalInputs, finalOutputs);
+  }
+
+  private static boolean isOwnJobEntry(LineageJobEntry entry, Job eventJob) {
+    if (entry.getNamespace() == null && entry.getName() == null) {
+      return true;
+    }
+    return Objects.equals(entry.getNamespace(), eventJob.getNamespace())
+        && Objects.equals(entry.getName(), eventJob.getName());
   }
 
   private static void collectLegacyInputsAndDatasetLineage(
@@ -471,14 +481,19 @@ final class LineageCompatibilityConverter {
       }
     }
 
+    Set<DatasetIdentifier> uniqueTargets = new LinkedHashSet<>();
     Set<DatasetIdentifier> targetsWithColumnLineage = new HashSet<>();
     for (OutputDataset output : existingOutputs) {
       DatasetIdentifier target = DatasetIdentifier.from(output);
-      if (target != null
-          && hasColumnLineageData(getActiveColumnLineage(output, columnLineageDisabled))) {
+      if (target == null) {
+        continue;
+      }
+      uniqueTargets.add(target);
+      if (hasUsableColumnLineageData(getActiveColumnLineage(output, columnLineageDisabled))) {
         targetsWithColumnLineage.add(target);
       }
     }
+    boolean singleOutput = uniqueTargets.size() == 1;
 
     Map<DatasetIdentifier, ModernEntryAccumulator> entriesByTarget = new LinkedHashMap<>();
     Set<DatasetIdentifier> referencedColumnInputs = new LinkedHashSet<>();
@@ -489,7 +504,8 @@ final class LineageCompatibilityConverter {
       }
       ModernEntryAccumulator accumulator =
           entriesByTarget.computeIfAbsent(target, ModernEntryAccumulator::new);
-      if (!targetsWithColumnLineage.contains(target)) {
+      boolean hasCll = targetsWithColumnLineage.contains(target);
+      if (!hasCll || (singleOutput && !commonInputs.isEmpty())) {
         accumulator.hasExplicitInputs = true;
         accumulator.inputs.addAll(commonInputs);
       }
@@ -563,14 +579,20 @@ final class LineageCompatibilityConverter {
       if (fieldValue == null || fieldValue.getInputFields() == null) {
         continue;
       }
-      Set<LineageInput> modernInputs =
-          accumulator.fields.computeIfAbsent(field.getKey(), unused -> new LinkedHashSet<>());
-      for (InputField input : fieldValue.getInputFields()) {
+      List<InputField> rawInputFields = fieldValue.getInputFields();
+      if (rawInputFields.isEmpty()) {
+        accumulator.fields.computeIfAbsent(field.getKey(), unused -> new LinkedHashSet<>());
+        continue;
+      }
+      for (InputField input : rawInputFields) {
         DatasetIdentifier inputId = DatasetIdentifier.from(input);
         if (inputId == null) {
           continue;
         }
-        modernInputs.add(toModernInputField(openLineage, input));
+        accumulator
+            .fields
+            .computeIfAbsent(field.getKey(), unused -> new LinkedHashSet<>())
+            .add(toModernInputField(openLineage, input));
         referencedColumnInputs.add(inputId);
       }
     }
@@ -647,17 +669,50 @@ final class LineageCompatibilityConverter {
     return false;
   }
 
-  private static boolean hasColumnLineageData(ColumnLineageDatasetFacet facet) {
+  private static boolean hasOccupiedColumnLineageSlot(OutputDataset output) {
+    if (isDeletedColumnLineage(output)) {
+      return true;
+    }
+    if (output == null || output.getFacets() == null) {
+      return false;
+    }
+    Map<String, DatasetFacet> additional = output.getFacets().getAdditionalProperties();
+    if (additional == null) {
+      return false;
+    }
+    DatasetFacet raw = additional.get(COLUMN_LINEAGE_FACET);
+    return raw != null && !(raw instanceof ColumnLineageDatasetFacet);
+  }
+
+  private static boolean hasUsableColumnLineageData(ColumnLineageDatasetFacet facet) {
     if (facet == null) {
       return false;
     }
-    if (facet.getDataset() != null && !facet.getDataset().isEmpty()) {
-      return true;
+    if (facet.getDataset() != null) {
+      for (InputField input : facet.getDataset()) {
+        if (DatasetIdentifier.from(input) != null) {
+          return true;
+        }
+      }
     }
     ColumnLineageDatasetFacetFields fields = facet.getFields();
-    return fields != null
-        && fields.getAdditionalProperties() != null
-        && !fields.getAdditionalProperties().isEmpty();
+    if (fields != null && fields.getAdditionalProperties() != null) {
+      for (ColumnLineageDatasetFacetFieldsAdditional fieldValue :
+          fields.getAdditionalProperties().values()) {
+        if (fieldValue == null || fieldValue.getInputFields() == null) {
+          continue;
+        }
+        if (fieldValue.getInputFields().isEmpty()) {
+          return true;
+        }
+        for (InputField input : fieldValue.getInputFields()) {
+          if (DatasetIdentifier.from(input) != null) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   private static boolean mergeColumnLineage(
@@ -667,14 +722,14 @@ final class LineageCompatibilityConverter {
       OpenLineage eventOl,
       OpenLineage facetOl) {
     List<Integer> existingFacetOutputIndices = new ArrayList<>();
-    int firstNonDeletedIndex = -1;
+    int firstWritableIndex = -1;
     for (int idx : targetIndices) {
       OutputDataset output = outputs.get(idx);
-      if (isDeletedColumnLineage(output)) {
+      if (hasOccupiedColumnLineageSlot(output)) {
         continue;
       }
-      if (firstNonDeletedIndex == -1) {
-        firstNonDeletedIndex = idx;
+      if (firstWritableIndex == -1) {
+        firstWritableIndex = idx;
       }
       if (getActiveColumnLineage(output, false) != null) {
         existingFacetOutputIndices.add(idx);
@@ -682,32 +737,36 @@ final class LineageCompatibilityConverter {
     }
 
     if (existingFacetOutputIndices.isEmpty()) {
-      if (firstNonDeletedIndex == -1) {
+      if (firstWritableIndex == -1) {
         return false;
       }
       ColumnLineageDatasetFacet created = buildColumnLineageFacet(facetOl, generated);
-      OutputDataset original = outputs.get(firstNonDeletedIndex);
-      outputs.set(firstNonDeletedIndex, withColumnLineage(eventOl, original, created));
+      OutputDataset original = outputs.get(firstWritableIndex);
+      outputs.set(firstWritableIndex, withColumnLineage(eventOl, original, created));
       return true;
     }
 
-    Set<InputField> seenDatasetInputs = new HashSet<>();
-    Map<String, Set<InputField>> seenFieldInputs = new HashMap<>();
+    Set<InputFieldKey> seenDatasetInputs = new HashSet<>();
+    Map<String, Set<InputFieldKey>> seenFieldInputs = new HashMap<>();
     Map<String, Integer> fieldOwnerOutputIndex = new HashMap<>();
     for (int idx : existingFacetOutputIndices) {
       ColumnLineageDatasetFacet existing = getActiveColumnLineage(outputs.get(idx), false);
       if (existing.getDataset() != null) {
-        seenDatasetInputs.addAll(existing.getDataset());
+        for (InputField input : existing.getDataset()) {
+          seenDatasetInputs.add(InputFieldKey.from(input));
+        }
       }
       ColumnLineageDatasetFacetFields existingFields = existing.getFields();
       if (existingFields != null && existingFields.getAdditionalProperties() != null) {
         for (Map.Entry<String, ColumnLineageDatasetFacetFieldsAdditional> fieldEntry :
             existingFields.getAdditionalProperties().entrySet()) {
           fieldOwnerOutputIndex.putIfAbsent(fieldEntry.getKey(), idx);
-          Set<InputField> seen =
+          Set<InputFieldKey> seen =
               seenFieldInputs.computeIfAbsent(fieldEntry.getKey(), unused -> new HashSet<>());
           if (fieldEntry.getValue() != null && fieldEntry.getValue().getInputFields() != null) {
-            seen.addAll(fieldEntry.getValue().getInputFields());
+            for (InputField input : fieldEntry.getValue().getInputFields()) {
+              seen.add(InputFieldKey.from(input));
+            }
           }
         }
       }
@@ -716,7 +775,7 @@ final class LineageCompatibilityConverter {
     int primaryOutputIdx = existingFacetOutputIndices.get(0);
     List<InputField> addedDatasetInputs = new ArrayList<>();
     for (InputField candidate : generated.dataset) {
-      if (seenDatasetInputs.add(candidate)) {
+      if (seenDatasetInputs.add(InputFieldKey.from(candidate))) {
         addedDatasetInputs.add(candidate);
       }
     }
@@ -730,14 +789,16 @@ final class LineageCompatibilityConverter {
             .computeIfAbsent(primaryOutputIdx, unused -> new LinkedHashMap<>())
             .put(fieldName, new ArrayList<>(fieldEntry.getValue()));
         fieldOwnerOutputIndex.put(fieldName, primaryOutputIdx);
-        seenFieldInputs
-            .computeIfAbsent(fieldName, unused -> new HashSet<>())
-            .addAll(fieldEntry.getValue());
+        Set<InputFieldKey> seen =
+            seenFieldInputs.computeIfAbsent(fieldName, unused -> new HashSet<>());
+        for (InputField input : fieldEntry.getValue()) {
+          seen.add(InputFieldKey.from(input));
+        }
       } else {
-        Set<InputField> seen =
+        Set<InputFieldKey> seen =
             seenFieldInputs.computeIfAbsent(fieldName, unused -> new HashSet<>());
         for (InputField candidate : fieldEntry.getValue()) {
-          if (seen.add(candidate)) {
+          if (seen.add(InputFieldKey.from(candidate))) {
             additionsByOutput
                 .computeIfAbsent(ownerIdx, unused -> new LinkedHashMap<>())
                 .computeIfAbsent(fieldName, unused -> new ArrayList<>())
@@ -1069,6 +1130,99 @@ final class LineageCompatibilityConverter {
     @Override
     public int hashCode() {
       return Objects.hash(namespace, name);
+    }
+  }
+
+  private static final class InputFieldKey {
+    private final String namespace;
+    private final String name;
+    private final String field;
+    private final List<TransformationKey> transformations;
+
+    private InputFieldKey(
+        String namespace, String name, String field, List<TransformationKey> transformations) {
+      this.namespace = namespace;
+      this.name = name;
+      this.field = field;
+      this.transformations = transformations;
+    }
+
+    private static InputFieldKey from(InputField input) {
+      if (input == null) {
+        return new InputFieldKey(null, null, null, Collections.emptyList());
+      }
+      List<TransformationKey> keys = Collections.emptyList();
+      if (input.getTransformations() != null && !input.getTransformations().isEmpty()) {
+        keys = new ArrayList<>(input.getTransformations().size());
+        for (InputFieldTransformations transformation : input.getTransformations()) {
+          if (transformation != null) {
+            keys.add(TransformationKey.from(transformation));
+          }
+        }
+      }
+      return new InputFieldKey(input.getNamespace(), input.getName(), input.getField(), keys);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      if (this == other) {
+        return true;
+      }
+      if (!(other instanceof InputFieldKey)) {
+        return false;
+      }
+      InputFieldKey that = (InputFieldKey) other;
+      return Objects.equals(namespace, that.namespace)
+          && Objects.equals(name, that.name)
+          && Objects.equals(field, that.field)
+          && Objects.equals(transformations, that.transformations);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(namespace, name, field, transformations);
+    }
+  }
+
+  private static final class TransformationKey {
+    private final String type;
+    private final String subtype;
+    private final String description;
+    private final Boolean masking;
+
+    private TransformationKey(String type, String subtype, String description, Boolean masking) {
+      this.type = type;
+      this.subtype = subtype;
+      this.description = description;
+      this.masking = masking;
+    }
+
+    private static TransformationKey from(InputFieldTransformations transformation) {
+      return new TransformationKey(
+          transformation.getType(),
+          transformation.getSubtype(),
+          transformation.getDescription(),
+          transformation.getMasking());
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      if (this == other) {
+        return true;
+      }
+      if (!(other instanceof TransformationKey)) {
+        return false;
+      }
+      TransformationKey that = (TransformationKey) other;
+      return Objects.equals(type, that.type)
+          && Objects.equals(subtype, that.subtype)
+          && Objects.equals(description, that.description)
+          && Objects.equals(masking, that.masking);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(type, subtype, description, masking);
     }
   }
 }

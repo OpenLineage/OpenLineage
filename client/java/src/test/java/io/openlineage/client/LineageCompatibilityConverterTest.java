@@ -65,9 +65,13 @@ class LineageCompatibilityConverterTest {
                 + "\"inputs\":["
                 + datasetInput("in", "secondary", null)
                 + "]},"
-                + "{\"namespace\":\"jobs\",\"name\":\"target\",\"type\":\"JOB\","
+                + "{\"type\":\"JOB\","
                 + "\"inputs\":["
-                + datasetInput("in", "job-source", null)
+                + datasetInput("in", "own-job-source", null)
+                + "]},"
+                + "{\"namespace\":\"jobs\",\"name\":\"other\",\"type\":\"JOB\","
+                + "\"inputs\":["
+                + datasetInput("in", "other-job-source", null)
                 + "]}]}}",
             "[]",
             "[{\"namespace\":\"out\",\"name\":\"orders\"}]");
@@ -82,7 +86,7 @@ class LineageCompatibilityConverterTest {
             MAPPER.readTree(
                 "[{\"namespace\":\"in\",\"name\":\"raw\"},"
                     + "{\"namespace\":\"in\",\"name\":\"secondary\"},"
-                    + "{\"namespace\":\"in\",\"name\":\"job-source\"}]"));
+                    + "{\"namespace\":\"in\",\"name\":\"own-job-source\"}]"));
     assertThat(convertedJson.get("outputs")).hasSize(1);
 
     JsonNode columnLineage = convertedJson.at("/outputs/0/facets/columnLineage");
@@ -669,6 +673,180 @@ class LineageCompatibilityConverterTest {
   }
 
   @Test
+  @SneakyThrows
+  void legacyModeTranslatesOnlyAnonymousAndMatchingJobEntries() {
+    RunEvent event =
+        runEvent(
+            "{\"lineage\":{\"_producer\":\"https://orchestrator.example\","
+                + "\"entries\":["
+                + "{\"type\":\"JOB\",\"inputs\":["
+                + datasetInput("in", "anonymous_src", null)
+                + "]},"
+                + "{\"namespace\":\"jobs\",\"name\":\"example\",\"type\":\"JOB\",\"inputs\":["
+                + datasetInput("in", "matching_job_src", null)
+                + "]},"
+                + "{\"namespace\":\"airflow://production\",\"name\":\"daily.load\",\"type\":\"JOB\","
+                + "\"inputs\":["
+                + datasetInput("in", "other_job_src", null)
+                + "]}]}}",
+            "[]",
+            "[]");
+
+    JsonNode converted =
+        MAPPER.valueToTree(
+            LineageCompatibilityConverter.convert(event, LineageCompatibility.LEGACY));
+
+    assertThat(converted.get("inputs"))
+        .isEqualTo(
+            MAPPER.readTree(
+                "[{\"namespace\":\"in\",\"name\":\"anonymous_src\"},"
+                    + "{\"namespace\":\"in\",\"name\":\"matching_job_src\"}]"));
+  }
+
+  @Test
+  @SneakyThrows
+  void modernModeKeepsAllEventInputsForSingleOutputWithPartialColumnLineage() {
+    RunEvent event =
+        runEvent(
+            "{}",
+            "[{\"namespace\":\"in\",\"name\":\"a\"},{\"namespace\":\"in\",\"name\":\"b\"}]",
+            "[{\"namespace\":\"out\",\"name\":\"c\",\"facets\":{"
+                + "\"columnLineage\":{\"fields\":{\"id\":{\"inputFields\":["
+                + legacyInputField("in", "a", "id")
+                + "]}}}}}]");
+
+    RunEvent modern = LineageCompatibilityConverter.convert(event, LineageCompatibility.MODERN);
+    JsonNode lineage = MAPPER.valueToTree(modern).at("/job/facets/lineage");
+
+    assertThat(lineage.at("/entries/0/inputs"))
+        .isEqualTo(
+            MAPPER.readTree(
+                "[" + datasetInput("in", "a", null) + "," + datasetInput("in", "b", null) + "]"));
+    assertThat(lineage.at("/entries/0/fields/id/inputs/0/name").asText()).isEqualTo("a");
+
+    RunEvent bothFirst = LineageCompatibilityConverter.convert(event, LineageCompatibility.BOTH);
+    RunEvent bothSecond =
+        LineageCompatibilityConverter.convert(bothFirst, LineageCompatibility.BOTH);
+    assertThat(bothSecond).isSameAs(bothFirst);
+  }
+
+  @Test
+  @SneakyThrows
+  void bothModeDeduplicatesInputFieldsIgnoringAdditionalProperties() {
+    RunEvent event =
+        runEvent(
+            "{}",
+            "[{\"namespace\":\"in\",\"name\":\"raw\"}]",
+            "[{\"namespace\":\"out\",\"name\":\"orders\",\"facets\":{"
+                + "\"columnLineage\":{\"_producer\":\"https://producer.example\","
+                + "\"dataset\":[{\"namespace\":\"in\",\"name\":\"raw\",\"field\":\"filter_id\","
+                + "\"sourceTag\":\"catalog\"}],"
+                + "\"fields\":{\"id\":{\"inputFields\":["
+                + "{\"namespace\":\"in\",\"name\":\"raw\",\"field\":\"source_id\","
+                + "\"sourceTag\":\"catalog\","
+                + "\"transformations\":[{\"type\":\"DIRECT\",\"subtype\":\"IDENTITY\","
+                + "\"extra\":\"meta\"}]}]}}}}}]");
+
+    RunEvent firstPass = LineageCompatibilityConverter.convert(event, LineageCompatibility.BOTH);
+    RunEvent secondPass =
+        LineageCompatibilityConverter.convert(firstPass, LineageCompatibility.BOTH);
+
+    assertThat(secondPass).isSameAs(firstPass);
+    JsonNode cll = MAPPER.valueToTree(secondPass).at("/outputs/0/facets/columnLineage");
+    assertThat(cll.get("dataset")).hasSize(1);
+    assertThat(cll.at("/dataset/0/sourceTag").asText()).isEqualTo("catalog");
+    assertThat(cll.at("/fields/id/inputFields")).hasSize(1);
+    assertThat(cll.at("/fields/id/inputFields/0/sourceTag").asText()).isEqualTo("catalog");
+  }
+
+  @Test
+  void legacyModeDoesNotOverwriteOpaqueCustomColumnLineageFacet() {
+    OpenLineage ol = new OpenLineage(PRODUCER);
+    CustomDatasetFacet opaqueColumnLineage =
+        new CustomDatasetFacet(PRODUCER, CUSTOM_DATASET_SCHEMA, "opaque");
+    RunEvent event =
+        ol.newRunEventBuilder()
+            .eventTime(ZonedDateTime.parse("2026-08-18T10:00:00Z"))
+            .eventType(RunEvent.EventType.COMPLETE)
+            .run(ol.newRun(UUID.randomUUID(), null))
+            .job(
+                ol.newJob(
+                    "jobs",
+                    "example",
+                    ol.newJobFacetsBuilder()
+                        .lineage(
+                            ol.newLineageJobFacet(
+                                Collections.singletonList(
+                                    ol.newLineageDatasetEntryBuilder()
+                                        .namespace("out")
+                                        .name("orders")
+                                        .type(LineageDatasetEntry.Type.DATASET)
+                                        .fields(
+                                            ol.newLineageDatasetEntryFieldsBuilder()
+                                                .put(
+                                                    "id",
+                                                    ol.newLineageFieldEntryBuilder()
+                                                        .inputs(
+                                                            Collections.singletonList(
+                                                                ol.newLineageDatasetInputBuilder()
+                                                                    .namespace("in")
+                                                                    .name("raw")
+                                                                    .type(
+                                                                        LineageDatasetInput.Type
+                                                                            .DATASET)
+                                                                    .field("id")
+                                                                    .build()))
+                                                        .build())
+                                                .build())
+                                        .build())))
+                        .build()))
+            .inputs(Collections.singletonList(ol.newInputDataset("in", "raw", null, null)))
+            .outputs(
+                Collections.singletonList(
+                    ol.newOutputDataset(
+                        "out",
+                        "orders",
+                        ol.newDatasetFacetsBuilder()
+                            .put("columnLineage", opaqueColumnLineage)
+                            .build(),
+                        null)))
+            .build();
+
+    RunEvent converted = LineageCompatibilityConverter.convert(event, LineageCompatibility.LEGACY);
+    assertThat(converted).isSameAs(event);
+    assertThat(
+            converted
+                .getOutputs()
+                .get(0)
+                .getFacets()
+                .getAdditionalProperties()
+                .get("columnLineage"))
+        .isSameAs(opaqueColumnLineage);
+  }
+
+  @Test
+  @SneakyThrows
+  void modernModeFallsBackToEventInputsWhenColumnLineageHasOnlyMalformedReferences() {
+    RunEvent event =
+        runEvent(
+            "{}",
+            "[{\"namespace\":\"in\",\"name\":\"raw\"}]",
+            "[{\"namespace\":\"out\",\"name\":\"orders\",\"facets\":{"
+                + "\"columnLineage\":{\"dataset\":[{\"name\":\"missing_ns\",\"field\":\"col\"}],"
+                + "\"fields\":{\"id\":{\"inputFields\":[{\"name\":\"missing_ns\",\"field\":\"x\"}]}}}}},"
+                + "{\"namespace\":\"out\",\"name\":\"other\"}]");
+
+    JsonNode lineage =
+        MAPPER
+            .valueToTree(LineageCompatibilityConverter.convert(event, LineageCompatibility.MODERN))
+            .at("/job/facets/lineage");
+
+    assertThat(lineage.at("/entries/0/inputs")).hasSize(1);
+    assertThat(lineage.at("/entries/0/inputs/0/name").asText()).isEqualTo("raw");
+    assertThat(lineage.at("/entries/0").has("fields")).isFalse();
+  }
+
+  @Test
   void translationModesDoNotReplaceProducerProvidedLineageOrCreateSinks() {
     RunEvent modernEvent =
         runEvent(
@@ -725,11 +903,6 @@ class LineageCompatibilityConverterTest {
         if ("DATASET".equals(entry.path("type").asText())) {
           assertThat(entry.path("namespace").asText()).isNotBlank();
           assertThat(entry.path("name").asText()).isNotBlank();
-          if (entry.has("fields") && entry.has("inputs")) {
-            assertThat(entry.get("inputs").size())
-                .as("entry with fields must omit empty inputs for %s in %s", scenario, mode)
-                .isPositive();
-          }
         }
       }
     }
@@ -807,6 +980,24 @@ class LineageCompatibilityConverterTest {
                         + "]}}}]}}",
                     "[]",
                     "[]"))
+            .add(
+                "single-output-partial-cll",
+                runEvent(
+                    "{}",
+                    "[{\"namespace\":\"in\",\"name\":\"a\"},{\"namespace\":\"in\",\"name\":\"b\"}]",
+                    "[{\"namespace\":\"out\",\"name\":\"c\",\"facets\":{\"columnLineage\":{\"fields\":{\"id\":{\"inputFields\":["
+                        + legacyInputField("in", "a", "id")
+                        + "]}}}}}]"))
+            .add(
+                "enriched-generator",
+                runEvent(
+                    "{\"lineage\":{\"_producer\":\"https://lineage.example\",\"entries\":["
+                        + "{\"namespace\":\"out\",\"name\":\"extracted\",\"type\":\"DATASET\","
+                        + "\"inputs\":[],\"fields\":{\"total\":{\"inputs\":["
+                        + "{\"type\":\"JOB\",\"transformations\":[{\"type\":\"DIRECT\",\"subtype\":\"AGGREGATION\"}]}"
+                        + "]}}}]}}",
+                    "[]",
+                    "[{\"namespace\":\"out\",\"name\":\"extracted\"}]"))
             .add(
                 "empty-cll-facet",
                 runEvent(
