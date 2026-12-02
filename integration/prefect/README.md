@@ -2,6 +2,8 @@
 
 The `openlineage-prefect` integration collects, adapts, and emits Prefect flow and task metadata in the OpenLineage specification for data lineage.
 
+**Note:** this integration is experimental and in active development.
+
 ## Features
 
 The integration collects and emits lineage metadata of Prefect tasks and flows, enabling the analysis of both over time in OpenLineage-compatible consumers. A custom facet collects deployment information, and other OpenLineage facets are leveraged to collect version information, input and output datasets, parent run information, error messages, and nominal start times of runs.
@@ -53,7 +55,7 @@ For more details of OpenLineage transport options and how to configure them, con
 
 ## Leveraging Datasets
 
-The integration looks for OpenLineage Datasets in Prefect Artifacts. To attach an input or output Dataset to a job run, use `create_table_artifact` from the Prefect Artifact library to create an Artifact in a task definition context. Create a new Artifact for each dataset. Provide a database URI and table name via an Artifact's `table` and `description`, respectively, as shown below. Distinguish the type of Dataset by appending `_output` or `_input` to `ol-dataset` in the description.
+The integration looks for OpenLineage Datasets in Prefect Artifacts. To attach an input or output Dataset to a job run, use `create_table_artifact` from the Prefect Artifact library to create an Artifact in a task definition context. Create a new Artifact for each dataset. Provide the database URI and table name as the database_uri and table keys of the artifact's table row, and mark the dataset type with `ol-dataset_input` or `ol-dataset_output` in its description.
 
 For example:
 
@@ -95,7 +97,7 @@ This guide explains how to spin up a **Marquez** instance for OpenLineage visual
     ```sh
     mkdir prefect-test
     cd prefect-test
-    git clone git@github.com:ilum-cloud/marquez.git
+    git clone https://github.com/MarquezProject/marquez.git
     cd marquez
     ./docker/up.sh --db-port 2345
     ..
@@ -117,6 +119,7 @@ This guide explains how to spin up a **Marquez** instance for OpenLineage visual
     export OPENLINEAGE__TRANSPORT__TYPE="http" &&
     export OPENLINEAGE__TRANSPORT__URL="http://localhost:5000" &&
     export OPENLINEAGE__TRANSPORT__ENDPOINT="/api/v1/lineage"
+    export PREFECT_API_URL="http://localhost:4200/api"
     ```
 
 4. **Copy and paste the below code into new file quickstart.py:**
@@ -192,7 +195,7 @@ This guide explains how to spin up a **Marquez** instance for OpenLineage visual
     Run the file in its own process:
 
     ```py
-    python listener.py
+    python -m listener
     ```
 
 6. **Deploy the Update Customers flow in your local Prefect instance:**

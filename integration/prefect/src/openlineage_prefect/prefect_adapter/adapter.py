@@ -26,8 +26,8 @@ from openlineage.client.facet_v2 import (
 from openlineage_prefect.prefect_adapter.facets.run_facets import PrefectDeploymentRunFacet
 
 PRODUCER = "https://github.com/OpenLineage/OpenLineage/tree/main/integration/prefect"
-set_producer(PRODUCER)
 
+set_producer(PRODUCER)
 logger: logging.Logger = logging.getLogger(__name__)
 
 

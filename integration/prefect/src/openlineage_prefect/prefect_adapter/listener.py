@@ -6,11 +6,11 @@ import dataclasses
 import json
 import logging
 import os
+import signal
 from collections import OrderedDict
 from datetime import datetime
 
 import httpx
-from blinker import signal
 from openlineage.client.event_v2 import RunState
 from openlineage.client.uuid import generate_static_uuid
 from prefect.client.orchestration import get_client

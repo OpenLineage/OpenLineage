@@ -22,7 +22,6 @@ classifiers = [
 ]
 
 dependencies = [
-    "blinker>=1.9.0",
     "prefect>=3.8.5",
     "openlineage-python>=1.53.0",
 ]

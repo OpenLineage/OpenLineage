@@ -36,7 +36,7 @@ For more details of OpenLineage transport options and how to configure them, con
 
 ### Including Datasets in Events
 
-The integration looks for OpenLineage Datasets in Prefect Artifacts. To attach an input or output Dataset to a job run, use `create_table_artifact` from the Prefect Artifact library to create an Artifact in a task definition context. Provide a database URI and table name via an Artifact's `table` and `description`, respectively, as shown below. Distinguish the type of Dataset by appending `_output` or `_input` to `ol-dataset` in the description.
+The integration looks for OpenLineage Datasets in Prefect Artifacts. To attach an input or output Dataset to a job run, use `create_table_artifact` from the Prefect Artifact library to create an Artifact in a task definition context. Provide the database URI and table name as the database_uri and table keys of the artifact's table row, and mark the dataset type with `ol-dataset_input` or `ol-dataset_output` in its description.
 
 For example:
 
