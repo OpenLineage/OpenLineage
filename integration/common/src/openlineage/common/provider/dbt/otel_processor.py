@@ -736,7 +736,8 @@ class DbtOtelProcessor(DbtLiveProcessor):
         candidates = [self.manifest_path]
         if relative_path:
             candidates += [os.path.join(self.project_dir, relative_path), os.path.abspath(relative_path)]
-        for path in candidates:
+        # The candidates often name the same file; read and warn about each file once.
+        for path in dict.fromkeys(os.path.abspath(candidate) for candidate in candidates):
             if not os.path.isfile(path):
                 continue
             try:
@@ -745,6 +746,13 @@ class DbtOtelProcessor(DbtLiveProcessor):
                 self.logger.warning("Could not load the end-of-run manifest %s", path, exc_info=True)
                 continue
             if not self._written_by_this_invocation(manifest):
+                self.logger.warning(
+                    "End-of-run manifest %s was written by another dbt invocation (%s, this one is %s); "
+                    "skipping it to avoid stale dataset identities",
+                    path,
+                    (manifest.get("metadata") or {}).get("invocation_id"),
+                    self.invocation_id,
+                )
                 continue
             self._compiled_manifest = manifest
             self.node_id_to_inputs.clear()

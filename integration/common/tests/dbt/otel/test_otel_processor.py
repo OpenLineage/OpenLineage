@@ -338,7 +338,7 @@ def test_skip_parse_holds_final_events_for_the_end_of_run_manifest():
     assert tested == "model.otel_jaffle.stg_customers"
 
 
-def test_end_of_run_manifest_from_another_invocation_is_not_used(tmp_path):
+def test_end_of_run_manifest_from_another_invocation_is_not_used(tmp_path, caplog):
     # dbt stamps each manifest with its invocation_id; one left by an earlier run must not be used.
     manifest = json.loads((FIXTURES / "end_of_run_manifest.json").read_text())
     manifest["metadata"]["invocation_id"] = "11111111-1111-1111-1111-111111111111"
@@ -356,6 +356,15 @@ def test_end_of_run_manifest_from_another_invocation_is_not_used(tmp_path):
     )
     assert final["inputs"] == []
     assert processor._compiled_manifest == {}
+    # said once, with both ids, so empty inputs are explained
+    rejections = [
+        r.getMessage() for r in caplog.records if "written by another dbt invocation" in r.getMessage()
+    ]
+    assert rejections == [
+        f"End-of-run manifest {stale} was written by another dbt invocation "
+        "(11111111-1111-1111-1111-111111111111, this one is 01a1362d-e32a-7a10-8d04-62f853999b91); "
+        "skipping it to avoid stale dataset identities"
+    ]
 
 
 def test_skip_parse_without_end_of_run_manifest_still_closes_runs():
