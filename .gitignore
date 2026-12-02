@@ -5,6 +5,8 @@
 .classpath
 .project
 .settings
+# Eclipse / VS Code Java (Buildship) compiler output
+bin/
 .local
 
 # Byte-compiled / optimized / DLL files
