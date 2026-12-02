@@ -7,6 +7,7 @@ package io.openlineage.spark.agent.column;
 
 import static io.openlineage.spark.agent.column.ColumnLevelLineageTestUtils.assertColumnDependsOn;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -24,6 +25,8 @@ import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
 import io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelLineageUtils;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
 import lombok.SneakyThrows;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
@@ -141,12 +144,13 @@ class ColumnLevelLineageDeltaTest {
     spark.sql("CREATE TABLE t1 USING delta LOCATION '/tmp/delta/t1' AS SELECT * FROM temp");
     spark.sql("CREATE TABLE t2 USING delta LOCATION '/tmp/delta/t2' AS SELECT * FROM temp");
 
+    int plansBefore = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans().size();
     spark.sql(
         "MERGE INTO t1 USING t2 ON t1.a = t2.a"
             + " WHEN MATCHED THEN UPDATE SET t1.b=t2.b"
             + " WHEN NOT MATCHED THEN INSERT *");
 
-    when(queryExecution.optimizedPlan()).thenReturn(lastMergeIntoCommand());
+    when(queryExecution.optimizedPlan()).thenReturn(mergeIntoCommandSince(plansBefore).get());
     OpenLineage.ColumnLineageDatasetFacet facet =
         ColumnLevelLineageUtils.buildColumnLineageDatasetFacet(event, context, schemaDatasetFacet)
             .get();
@@ -169,8 +173,9 @@ class ColumnLevelLineageDeltaTest {
             + " USING delta LOCATION '/tmp/delta/out_multi'");
 
     // CTE `o` is referenced twice. Merging a DataFrame keeps the source plan as analyzed, so `o`
-    // stays a WithCTE / CTERelationRef instead of being inlined (SQL MERGE ... USING (WITH ...)
-    // inlines it).
+    // stays a WithCTE with CTERelationRefs, and the second reference gets fresh expression ids.
+    // SQL MERGE ... USING (WITH ...) has the CTE inlined by then.
+    int plansBefore = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans().size();
     Dataset<Row> source =
         spark.sql(
             "WITH o AS (SELECT order_id, user_id, amount FROM orders),"
@@ -186,7 +191,12 @@ class ColumnLevelLineageDeltaTest {
         .insertAll()
         .execute();
 
-    when(queryExecution.optimizedPlan()).thenReturn(lastMergeIntoCommand());
+    Optional<LogicalPlan> merge = mergeIntoCommandSince(plansBefore);
+    // Delta before 3.0 runs DeltaTable.merge(...).execute() without a SQL execution, so no
+    // MergeIntoCommand reaches the listener, and OpenLineage never sees this MERGE
+    assumeTrue(
+        merge.isPresent(), "this Delta version does not run a DataFrame MERGE as a SQL execution");
+    when(queryExecution.optimizedPlan()).thenReturn(merge.get());
     OpenLineage.SchemaDatasetFacet outputSchema =
         openLineage.newSchemaDatasetFacet(
             Arrays.asList(
@@ -213,11 +223,14 @@ class ColumnLevelLineageDeltaTest {
     assertColumnDependsOn(facet, "total", "file", "/tmp/delta/orders", "amount");
   }
 
-  // the listener keeps the plans of every test in this JVM, so take the latest MERGE
-  private static LogicalPlan lastMergeIntoCommand() {
-    return LastQueryExecutionSparkEventListener.getExecutedLogicalPlans().stream()
+  // the listener keeps the plans of every test in this JVM, so only look at the plans captured
+  // after `from`, once the listener has caught up
+  @SneakyThrows
+  private Optional<LogicalPlan> mergeIntoCommandSince(int from) {
+    spark.sparkContext().listenerBus().waitUntilEmpty(10_000);
+    List<LogicalPlan> plans = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans();
+    return plans.subList(from, plans.size()).stream()
         .filter(p -> p.getClass().getCanonicalName().endsWith("MergeIntoCommand"))
-        .reduce((first, second) -> second)
-        .get();
+        .reduce((first, second) -> second);
   }
 }
