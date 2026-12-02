@@ -177,25 +177,10 @@ This guide explains how to spin up a **Marquez** instance for OpenLineage visual
         update_customers()
     ```
 
-5. **Copy and paste the below code into new file listener.py:**
+5. **Run the listener:**
 
     ```py
-    import asyncio
-    from openlineage_prefect.prefect_adapter.listener import PrefectOpenLineageListener
-
-
-    async def main():
-        await PrefectOpenLineageListener().collect_and_process_runs()
-
-
-    if __name__ == "__main__":
-        asyncio.run(main())
-    ```
-
-    Run the file in its own process:
-
-    ```py
-    python -m listener
+    python -m openlineage_prefect.prefect_adapter.listener
     ```
 
 6. **Deploy the Update Customers flow in your local Prefect instance:**
