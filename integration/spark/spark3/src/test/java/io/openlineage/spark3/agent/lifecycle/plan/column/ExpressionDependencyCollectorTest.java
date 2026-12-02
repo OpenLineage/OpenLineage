@@ -5,12 +5,9 @@
 
 package io.openlineage.spark3.agent.lifecycle.plan.column;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -179,6 +176,7 @@ class ExpressionDependencyCollectorTest {
   void testCollectFromCteReferencedMoreThanOnce() {
     // WITH o AS (...) SELECT ... FROM o JOIN o: one CTERelationDef, two CTERelationRefs.
     // The first reference keeps the definition's expression ids, the second gets fresh ones.
+    // Checks that CteVisitor is registered; its own cases are in CteVisitorTest.
     AttributeReference defOrderId = field(NAME1, exprId1);
     AttributeReference defUserId = field(NAME2, exprId2);
     AttributeReference secondRefOrderId = field(NAME1, exprId3);
@@ -201,16 +199,6 @@ class ExpressionDependencyCollectorTest {
 
     verify(builder, times(1)).addDependency(exprId3, exprId1, NAME1, TransformationInfo.identity());
     verify(builder, times(1)).addDependency(exprId4, exprId2, NAME2, TransformationInfo.identity());
-  }
-
-  @Test
-  void testCollectFromCteReferenceWithoutDefinition() {
-    LogicalPlan plan = cteRef(7L, field(NAME1, exprId3));
-
-    ExpressionDependencyCollector.collect(context, plan);
-
-    verify(builder, never())
-        .addDependency(any(ExprId.class), any(ExprId.class), anyString(), any());
   }
 
   private static LogicalPlan cteRef(long cteId, AttributeReference... output) {

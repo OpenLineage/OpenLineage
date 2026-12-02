@@ -25,7 +25,6 @@ public class ExpressionDependencyCollector {
           collectFromOperator(context.getBuilder(), operator);
           return scala.runtime.BoxedUnit.UNIT;
         });
-    CteRelations.linkReferencesToDefinitions(context.getBuilder(), plan);
   }
 
   public static void collectFromOperator(ColumnLevelLineageBuilder builder, LogicalPlan operator) {
