@@ -695,6 +695,11 @@ class DbtArtifactProcessor:
         picks the right one for tests with several parents such as ``relationships``; older manifests fall
         back to the last model/source/seed/snapshot parent. A singular test checks every model, source, seed
         and snapshot it reads, as in live mode.
+
+        dbt leaves ``attached_node`` empty for generic tests on a source, even in manifest v10+, so those use
+        the fallback too. ``parent_map`` lists parents sorted by id, so a ``relationships`` test from a source
+        to a model still lands on the source, but one between two sources may land on the referenced one.
+        Live mode attaches such a test to every parent.
         """
         parents = [p for p in parent_map.get(test_id, []) if cls._tested_node_type(p)]
         if test_node.get("test_metadata") is None:

@@ -136,7 +136,13 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
                 state = None
             if state is not None and state == self._rejected_manifest_state:
                 return {}
-            manifest = self.load_metadata(self.manifest_path, list(range(2, 13)), self.logger)
+            try:
+                manifest = self.load_metadata(self.manifest_path, list(range(2, 13)), self.logger)
+            except (OSError, ValueError):
+                # dbt Core v1 writes manifest.json in place, so it may be read mid-write. Try again on the
+                # next event; the rejection state is left alone so the finished file is read.
+                self.logger.warning("Could not load manifest.json at %s", self.manifest_path, exc_info=True)
+                return {}
             if not self._written_by_this_invocation(manifest):
                 self.logger.warning(
                     "manifest.json at %s was written by another dbt invocation (%s, this one is %s); "
@@ -276,6 +282,9 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             # dbt >= 1.9 emits this after writing each artifact. Load the manifest as soon as
             # dbt confirms it wrote a fresh one so we don't have to wait until the first NodeStart.
             if dbt_event.get("data", {}).get("artifact_type") == "WritableManifest":
+                # dbt just wrote it, so read it even if its mtime and size match a rejected one: on a
+                # filesystem with coarse mtimes, an unchanged project's manifest can match on both.
+                self._rejected_manifest_state = None
                 _ = self.compiled_manifest
             return None
 

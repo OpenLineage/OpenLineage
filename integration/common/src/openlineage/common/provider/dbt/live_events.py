@@ -298,7 +298,8 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         run.
         """
         test_node = self._node_metadata(test_node_id)
-        if test_node.get("test_metadata") is not None:
+        # Without its manifest entry a generic test can't be told from a singular one.
+        if not test_node or test_node.get("test_metadata") is not None:
             return None
         config = test_node.get("config") or {}
         severity = (config.get("severity") or "error").lower()
@@ -306,8 +307,9 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
             name=test_node_id, status="pass" if success else "fail", severity=severity
         )
         test_execution.type = "singular"
-        test_execution.content = compiled_sql or dbt_test_content(test_node)
-        test_execution.contentType = "sql"
+        if content := compiled_sql or dbt_test_content(test_node):
+            test_execution.content = content
+            test_execution.contentType = "sql"
         if description := test_node.get("description"):
             test_execution.description = description
         if num_failures is not None:

@@ -1185,8 +1185,8 @@ def test_run_dbt_command(dbt_process_return_code, expected_processor_return_code
     assert expected_processor_return_code == processor.dbt_command_return_code
 
 
-# stands in for dbt: model_a starts and runs a query, then another dbt invocation sharing target/
-# is halfway through rewriting manifest.json, so loading the manifest on model_b's NodeStart raises
+# stands in for dbt: model_a starts and runs a query, then dbt logs an event dbt-ol can't parse (it has
+# no name), so parsing raises
 FAKE_DBT_SCRIPT = """
 import json, os, sys, time
 
@@ -1209,8 +1209,8 @@ log("MainReportVersion", {"version": "v1.12.6"})
 log("NodeStart", {"node_info": node_info("model_a")})
 log("SQLQuery", {"node_info": node_info("model_a"), "sql": "select 1"})
 time.sleep(0.5)
-with open(os.environ["FAKE_DBT_MANIFEST"], "w") as f:
-    f.write('{"metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json"}, "nod')
+with open(os.path.join(log_path, "dbt.log"), "a") as f:
+    f.write(json.dumps({"info": {"ts": "2026-01-01T00:00:00.000000Z"}, "data": {}}) + "\\n")
 log("NodeStart", {"node_info": node_info("model_b")})
 time.sleep(1)
 exit_code = int(os.environ["FAKE_DBT_EXIT_CODE"])
@@ -1232,7 +1232,6 @@ def test_parse_waits_for_dbt_after_event_parsing_error(
     fake_dbt = tmp_path / "dbt"
     fake_dbt.write_text(f"#!{sys.executable}\n{FAKE_DBT_SCRIPT}")
     fake_dbt.chmod(0o755)
-    monkeypatch.setenv("FAKE_DBT_MANIFEST", str(tmp_path / "manifest.json"))
     monkeypatch.setenv("FAKE_DBT_DONE", str(tmp_path / "done"))
     monkeypatch.setenv("FAKE_DBT_EXIT_CODE", str(dbt_exit_code))
 
@@ -1263,7 +1262,7 @@ def test_parse_waits_for_dbt_after_event_parsing_error(
         assert end.run.facets.get("parent") == start.run.facets.get("parent")
         error = end.run.facets["extractionError"].errors[0]
         assert error.errorMessage.startswith("Failed to parse a dbt log event")
-        assert "JSONDecodeError" in error.errorMessage
+        assert "KeyError" in error.errorMessage
 
 
 @pytest.mark.parametrize(
@@ -1659,6 +1658,42 @@ def test_rewritten_manifest_is_read_again(tmp_path, real_invocation_check):
     os.utime(path, ns=(path.stat().st_mtime_ns + 1_000_000, path.stat().st_mtime_ns + 1_000_000))
 
     assert "nodes" in processor.compiled_manifest
+
+
+def test_manifest_read_mid_write_is_retried(caplog, tmp_path, real_invocation_check):
+    """A manifest dbt is still writing gives {} and a warning, and is read again on the next access."""
+    processor = _make_processor()
+    path = tmp_path / "manifest.json"
+    path.write_text('{"metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json"')
+    processor.manifest_path = str(path)
+    processor._dbt_invocation_id = "this-run"
+
+    assert processor.compiled_manifest == {}
+    assert "Could not load manifest.json" in caplog.text
+    assert processor._rejected_manifest_state is None
+
+    _manifest_from_invocation(tmp_path, "this-run")
+    assert "nodes" in processor.compiled_manifest
+
+
+def test_artifact_written_reads_manifest_that_matches_rejected_state(tmp_path, real_invocation_check):
+    """dbt's ArtifactWritten makes the manifest be read even if its mtime and size match a rejected one."""
+    processor = _make_processor()
+    path = _manifest_from_invocation(tmp_path, "this-run")
+    processor.manifest_path = str(path)
+    processor._dbt_invocation_id = "this-run"
+    # As on a filesystem with coarse mtimes: the rewritten file looks like the rejected one.
+    stat = path.stat()
+    processor._rejected_manifest_state = (stat.st_mtime_ns, stat.st_size)
+    assert processor.compiled_manifest == {}
+
+    event = {
+        "data": {"artifact_path": str(path), "artifact_type": "WritableManifest"},
+        "info": {"name": "ArtifactWritten", "invocation_id": "this-run", "ts": "2024-01-01T00:00:00Z"},
+    }
+    assert processor._parse_structured_log_event(json.dumps(event)) is None
+
+    assert "nodes" in processor._compiled_manifest
 
 
 @pytest.mark.parametrize(
@@ -2988,3 +3023,18 @@ class TestCompiledTestSql:
     def test_missing_file_or_node_gives_none(self, processor):
         assert processor._compiled_test_sql(self.SINGULAR_ID) is None
         assert processor._compiled_test_sql("test.project.not_in_manifest") is None
+
+    def test_no_singular_test_facet_without_manifest_entry(self, processor):
+        # e.g. the manifest was rejected: a generic test must not be reported as a singular one
+        processor._compiled_manifest = {}
+
+        assert processor._singular_test_facet(self.GENERIC_ID, success=True, num_failures=0) is None
+
+    def test_singular_test_facet_without_sql_has_no_content_type(self, processor):
+        processor._compiled_manifest["nodes"][self.SINGULAR_ID]["raw_code"] = None
+
+        facet = processor._singular_test_facet(self.SINGULAR_ID, success=True, num_failures=0)
+
+        assert facet is not None
+        assert facet.tests[0].content is None
+        assert facet.tests[0].contentType is None
