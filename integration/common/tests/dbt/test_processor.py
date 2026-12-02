@@ -20,6 +20,7 @@ from openlineage.common.provider.dbt.processor import (
     dbt_test_severity,
     dbt_test_type,
 )
+from openlineage.common.provider.dbt.structured_logs import DbtStructuredLogsProcessor
 from openlineage.common.provider.dbt.utils import __version__ as openlineage_version
 from openlineage.common.provider.dbt.utils import get_dbt_command, get_dbt_profiles_dir
 
@@ -1262,6 +1263,184 @@ def test_unknown_engine_project_directory_fallback(monkeypatch, tmp_path, legacy
     assert get_dbt_project_dir(["send-events"]) == str(tmp_path / expected)
 
 
+def _generic_test(model, attached_node: str | None = None) -> dict:
+    """A generic test node whose ``model`` argument names the tested resource, as dbt renders it."""
+    return {
+        "name": "t",
+        "test_metadata": {"name": "relationships", "kwargs": {"model": model}},
+        "attached_node": attached_node,
+    }
+
+
+def _on_source(source: str, table: str) -> str:
+    """The ``model`` argument dbt renders for a generic test on a source (``build_model_str`` in dbt-core)."""
+    return f"{{{{ get_where_subquery(source('{source}', '{table}')) }}}}"
+
+
+CUSTOMERS_SRC = "source.project.raw.customers"
+ORDERS_SRC = "source.project.raw.orders"
+ORDERS_MODEL = "model.project.orders"
+CUSTOMERS_MODEL = "model.project.customers"
+
+# (test node, its parents in parent_map or None when it has no entry, the nodes it checks).
+# dbt sorts parents by id, and the fallback picks the last one, so rows that test the source lookup put the
+# tested source first: otherwise they would pass without it.
+TESTED_NODE_CASES = [
+    pytest.param(
+        _generic_test(_on_source("raw", "customers"), attached_node=ORDERS_MODEL),
+        [ORDERS_MODEL, CUSTOMERS_SRC],
+        [ORDERS_MODEL],
+        id="attached_node wins over the source call",
+    ),
+    pytest.param(
+        _generic_test(_on_source("raw", "customers"), attached_node="function.project.f"),
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [CUSTOMERS_SRC],
+        id="attached_node that is not a testable resource is ignored",
+    ),
+    pytest.param(
+        _generic_test(_on_source("raw", "customers")),
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [CUSTOMERS_SRC],
+        id="test on a source lands on it, not on the source it references",
+    ),
+    pytest.param(
+        _generic_test('{{ get_where_subquery(source( "raw" ,"customers" )) }}'),
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [CUSTOMERS_SRC],
+        id="source call with double quotes and spaces",
+    ),
+    pytest.param(
+        _generic_test(_on_source("raw", "customers")),
+        [CUSTOMERS_SRC, "source.project.xraw.customers"],
+        [CUSTOMERS_SRC],
+        id="source whose id ends like another source's",
+    ),
+    pytest.param(
+        _generic_test(_on_source("a", "b.c")),
+        ["source.project.a.b.c", "source.project.b.c"],
+        ["source.project.a.b.c"],
+        id="dotted table name",
+    ),
+    pytest.param(
+        _generic_test(_on_source("b", "c")),
+        ["source.project.b.c", "source.project.x.b.c"],
+        ["source.project.b.c"],
+        id="source not mistaken for one with a dotted table name",
+    ),
+    pytest.param(
+        _generic_test(_on_source("other", "customers")),
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [ORDERS_SRC],
+        id="source not among parents falls back to last parent",
+    ),
+    pytest.param(
+        _generic_test(_on_source("raw", "customers")),
+        ["source.a.raw.customers", "source.b.raw.customers", "source.b.raw.orders"],
+        ["source.b.raw.orders"],
+        id="source in two packages falls back to last parent",
+    ),
+    pytest.param(
+        _generic_test("{{ get_where_subquery(ref('orders')) }}"),
+        [ORDERS_MODEL, CUSTOMERS_MODEL],
+        [CUSTOMERS_MODEL],
+        id="manifest before v10 without attached_node falls back to last parent",
+    ),
+    pytest.param(
+        {"name": "t", "test_metadata": {"name": "custom"}},
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [ORDERS_SRC],
+        id="no kwargs falls back to last parent",
+    ),
+    pytest.param(
+        _generic_test({"source": "raw"}),
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [ORDERS_SRC],
+        id="non-string model argument falls back to last parent",
+    ),
+    pytest.param(
+        _generic_test(_on_source("raw", "customers")),
+        [CUSTOMERS_SRC, "function.project.f"],
+        [CUSTOMERS_SRC],
+        id="non-testable parents are ignored",
+    ),
+    pytest.param(
+        {"name": "t"},
+        ["function.project.f", ORDERS_MODEL, CUSTOMERS_SRC],
+        [ORDERS_MODEL, CUSTOMERS_SRC],
+        id="singular test checks every model and source it reads",
+    ),
+    pytest.param({"name": "t"}, [], [], id="singular test that reads nothing"),
+    pytest.param(_generic_test(_on_source("raw", "customers")), None, [], id="test missing from parent_map"),
+]
+
+
+class TestTestedNodes:
+    """Artifact and live mode pick the nodes a data test checks the same way."""
+
+    TEST_ID = "test.project.t"
+
+    @pytest.fixture
+    def live_processor(self):
+        processor = DbtStructuredLogsProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="dbt-test-namespace",
+            project_dir=os.path.join(os.path.dirname(__file__), "structured_logs"),
+            target="postgres",
+            dbt_command_line=["dbt", "test"],
+        )
+        processor.adapter_type = Adapter.POSTGRES
+        processor.dataset_namespace = "postgres://host:5432"
+        return processor
+
+    def _live_manifest(self, test_node: dict, parents: list[str] | None) -> tuple[dict, dict[str, str]]:
+        """A manifest holding the test and its parents, and the dataset name of each parent."""
+        nodes, sources, names = {self.TEST_ID: test_node}, {}, {}
+        for uid in parents or []:
+            resource_type, package, name = uid.split(".", 2)
+            if resource_type == "source":
+                source_name, table = name.split(".", 1)
+                schema = f"{package}_{source_name}"
+                sources[uid] = {"database": "db", "schema": schema, "identifier": table, "columns": {}}
+                names[uid] = f"db.{schema}.{table}"
+            elif resource_type != "function":  # dbt keeps functions in their own manifest section
+                nodes[uid] = {"database": "db", "schema": "sch", "alias": name, "columns": {}}
+                names[uid] = f"db.sch.{name}"
+        parent_map = {} if parents is None else {self.TEST_ID: parents}
+        return {"nodes": nodes, "sources": sources, "parent_map": parent_map}, names
+
+    @pytest.mark.parametrize("test_node, parents, expected", TESTED_NODE_CASES)
+    def test_artifact_mode(self, test_node, parents, expected):
+        parent_map = {} if parents is None else {self.TEST_ID: parents}
+
+        assert DbtArtifactProcessor._tested_node_ids(self.TEST_ID, test_node, parent_map) == expected
+
+    @pytest.mark.parametrize("test_node, parents, expected", TESTED_NODE_CASES)
+    def test_live_mode(self, live_processor, test_node, parents, expected):
+        live_processor._compiled_manifest, names = self._live_manifest(test_node, parents)
+
+        datasets = live_processor._get_attached_datasets(self.TEST_ID)
+
+        assert [d.name for d in datasets] == [names[uid] for uid in expected]
+
+    @pytest.mark.parametrize(
+        "missing, expected",
+        [(TEST_ID, None), (CUSTOMERS_SRC, ["db.project_raw.orders"])],
+        ids=["test not in manifest", "a parent not in manifest is skipped"],
+    )
+    def test_live_mode_manifest_missing_a_node(self, live_processor, missing, expected):
+        # e.g. the manifest changed while dbt ran; the missing node gets an extraction error
+        manifest, _ = self._live_manifest({"name": "t"}, [CUSTOMERS_SRC, ORDERS_SRC])
+        manifest["nodes"].pop(missing, None)
+        manifest["sources"].pop(missing, None)
+        live_processor._compiled_manifest = manifest
+
+        datasets = live_processor._get_attached_datasets(self.TEST_ID)
+
+        assert (None if datasets is None else [d.name for d in datasets]) == expected
+        assert list(live_processor._extraction_errors) == [missing]
+
+
 class TestDataTestFacetFields:
     """The dataQualityAssertions and test facets carry every field dbt has for a data test."""
 
@@ -1281,7 +1460,9 @@ class TestDataTestFacetFields:
     def _resource(unique_id: str, alias: str) -> dict:
         return {"database": "db", "schema": "sch", "alias": alias, "unique_id": unique_id, "columns": {}}
 
-    def _context(self, tests: dict, results: list, parent_map: dict) -> tuple[DbtRunContext, dict]:
+    def _context(
+        self, tests: dict, results: list, parent_map: dict, sources: dict | None = None
+    ) -> tuple[DbtRunContext, dict]:
         manifest = {
             "nodes": {
                 "model.project.orders": self._resource("model.project.orders", "orders"),
@@ -1290,7 +1471,7 @@ class TestDataTestFacetFields:
                 "snapshot.project.orders_snap": self._resource("snapshot.project.orders_snap", "orders_snap"),
                 **tests,
             },
-            "sources": {},
+            "sources": sources or {},
             "parent_map": parent_map,
         }
         return DbtRunContext(manifest=manifest, run_results={"results": results}, catalog=None), tests
@@ -1421,18 +1602,35 @@ class TestDataTestFacetFields:
         assert [a.name for a in assertions["model.project.orders"]] == ["relationships_orders_customer_id"]
         assert assertions["model.project.customers"] == []
 
-    def test_generic_test_without_attached_node_falls_back_to_last_parent(self, processor):
-        # manifests before v10 (dbt < 1.5) have no attached_node
-        tests = {"test.project.t": {"name": "t", "test_metadata": {"name": "relationships"}, "config": {}}}
-        results = [{"unique_id": "test.project.t", "status": "pass"}]
-        ctx, nodes = self._context(
-            tests, results, {"test.project.t": ["model.project.orders", "model.project.customers"]}
-        )
+    def test_generic_test_on_source_is_emitted_for_tested_source_only(self, processor):
+        # end to end: dbt leaves attached_node empty for tests on a source
+        test_id = "test.project.source_relationships_raw_customers_id"
+        tests = {
+            test_id: {
+                "name": "source_relationships_raw_customers_id",
+                "test_metadata": {
+                    "name": "relationships",
+                    "kwargs": {
+                        "column_name": "id",
+                        "to": "source('raw', 'orders')",
+                        "field": "customer_id",
+                        "model": "{{ get_where_subquery(source('raw', 'customers')) }}",
+                    },
+                },
+                "attached_node": None,
+                "config": {},
+            }
+        }
+        sources = {
+            uid: {"database": "db", "schema": "raw", "identifier": uid.split(".")[-1], "unique_id": uid}
+            for uid in ("source.project.raw.customers", "source.project.raw.orders")
+        }
+        results = [{"unique_id": test_id, "status": "pass", "failures": 0}]
+        ctx, nodes = self._context(tests, results, {test_id: sorted(sources)}, sources=sources)
 
-        assertions = processor.parse_assertions(ctx, nodes)
+        events = processor.parse_test(ctx, nodes)
 
-        assert len(assertions["model.project.customers"]) == 1
-        assert "model.project.orders" not in assertions
+        assert [d.name for e in events.completes for d in e.inputs] == ["db.raw.customers"]
 
     def test_singular_test_is_reported_on_every_model_it_reads(self, processor):
         # as in live mode: a singular test checks all the models it reads, not only the last one

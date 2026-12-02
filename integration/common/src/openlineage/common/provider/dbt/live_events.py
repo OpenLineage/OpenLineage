@@ -207,24 +207,16 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
     @handle_keyerror
     def _get_attached_datasets(self, test_node_id: str) -> list[Dataset]:
         """
-        Gets the input datasets the data test is attached to.
-
-        For generic tests, returns the single dataset referenced by attached_node.
-        For singular tests (no attached_node), returns all parent datasets from
-        parent_map — these are models/sources referenced via ref() and source()
-        in the singular test's SQL.
+        Gets the input datasets the data test checks, picked as in artifact mode (see ``_tested_node_ids``):
+        the one dataset a generic test checks, or every model/source a singular test reads.
         """
-        test_node = self._manifest_entry(test_node_id)
-        attached_node_id = test_node.get("attached_node")
-        if attached_node_id:
-            attached_model_node = self._get_model_node(attached_node_id)
-            if attached_model_node:
-                return [self.node_to_dataset(node=attached_model_node, has_facets=True)]
-            return []
-        # Singular test: use parent_map to find all referenced models/sources
+        tested_node_ids = self._tested_node_ids(
+            test_node_id, self._manifest_entry(test_node_id), self.compiled_manifest["parent_map"]
+        )
         return [
             self.node_to_dataset(node=model_node, has_facets=True)
-            for model_node in self._get_model_inputs(test_node_id)
+            for node_id in tested_node_ids
+            if (model_node := self._get_model_node(node_id)) is not None
         ]
 
     @handle_keyerror
