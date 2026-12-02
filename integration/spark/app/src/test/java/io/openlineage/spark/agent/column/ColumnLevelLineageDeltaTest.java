@@ -7,12 +7,10 @@ package io.openlineage.spark.agent.column;
 
 import static io.openlineage.spark.agent.column.ColumnLevelLineageTestUtils.assertColumnDependsOn;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
-import io.delta.tables.DeltaTable;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.spark.agent.Spark4CompatUtils;
@@ -172,31 +170,23 @@ class ColumnLevelLineageDeltaTest {
         "CREATE TABLE out_multi (order_id INT, user_id INT, total DOUBLE)"
             + " USING delta LOCATION '/tmp/delta/out_multi'");
 
-    // CTE `o` is referenced twice. Merging a DataFrame keeps the source plan as analyzed, so `o`
-    // stays a WithCTE with CTERelationRefs, and the second reference gets fresh expression ids.
-    // SQL MERGE ... USING (WITH ...) has the CTE inlined by then.
-    int plansBefore = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans().size();
-    Dataset<Row> source =
-        spark.sql(
+    // CTE `o` is referenced twice. A view over a DataFrame keeps the DataFrame's analyzed plan, so
+    // the MERGE source keeps `o` as a WithCTE with CTERelationRefs, and the second reference gets
+    // fresh expression ids. (MERGE ... USING (WITH ...) has the CTE inlined by then.) The test
+    // uses SQL, not io.delta.tables, so it compiles without Delta.
+    spark
+        .sql(
             "WITH o AS (SELECT order_id, user_id, amount FROM orders),"
                 + " agg AS (SELECT user_id, sum(amount) AS user_total FROM o GROUP BY user_id)"
                 + " SELECT o.order_id, o.user_id, agg.user_total AS total"
-                + " FROM o JOIN agg ON o.user_id = agg.user_id");
-    DeltaTable.forName(spark, "out_multi")
-        .as("t")
-        .merge(source.as("s"), "t.order_id = s.order_id")
-        .whenMatched()
-        .updateAll()
-        .whenNotMatched()
-        .insertAll()
-        .execute();
+                + " FROM o JOIN agg ON o.user_id = agg.user_id")
+        .createOrReplaceTempView("cte_source");
+    int plansBefore = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans().size();
+    spark.sql(
+        "MERGE INTO out_multi t USING cte_source s ON t.order_id = s.order_id"
+            + " WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *");
 
-    Optional<LogicalPlan> merge = mergeIntoCommandSince(plansBefore);
-    // Delta before 3.0 runs DeltaTable.merge(...).execute() without a SQL execution, so no
-    // MergeIntoCommand reaches the listener, and OpenLineage never sees this MERGE
-    assumeTrue(
-        merge.isPresent(), "this Delta version does not run a DataFrame MERGE as a SQL execution");
-    when(queryExecution.optimizedPlan()).thenReturn(merge.get());
+    when(queryExecution.optimizedPlan()).thenReturn(mergeIntoCommandSince(plansBefore).get());
     OpenLineage.SchemaDatasetFacet outputSchema =
         openLineage.newSchemaDatasetFacet(
             Arrays.asList(
