@@ -31,6 +31,11 @@ from openlineage.client.git import (
     get_git_tag,
     get_git_version,
 )
+from openlineage.client.lineage import (
+    LineageCompatibility,
+    LineageCompatibilityConverter,
+    LineageConfig,
+)
 from openlineage.client.serde import Serde
 from openlineage.client.tags import TagsConfig
 from openlineage.client.transport import (
@@ -71,6 +76,7 @@ class OpenLineageConfig:
     filters: list[FilterConfig] = attr.field(factory=list)
     tags: TagsConfig = attr.field(factory=TagsConfig)
     dataset: DatasetConfig = attr.field(factory=DatasetConfig)
+    lineage: LineageConfig = attr.field(factory=LineageConfig)
 
     @classmethod
     def from_dict(cls, params: dict[str, Any]) -> OpenLineageConfig:
@@ -98,6 +104,15 @@ class OpenLineageConfig:
             ds["disabled_trimmers"] = split_into_list(ds.get("disabled_trimmers", []))
             ds["extra_trimmers"] = split_into_list(ds.get("extra_trimmers", []))
             config.dataset = DatasetConfig(**ds)
+        if "lineage" in params and params["lineage"] is not None:
+            lineage_params = params["lineage"]
+            if isinstance(lineage_params, LineageConfig):
+                config.lineage = lineage_params
+            elif isinstance(lineage_params, dict):
+                config.lineage = LineageConfig(**lineage_params)
+            else:
+                msg = "Lineage config must be a mapping or LineageConfig."
+                raise TypeError(msg)
 
         return config
 
@@ -204,10 +219,6 @@ class OpenLineageClient:
             # will work on these modified values.
             event = self.reduce_datasets(event)
 
-        if log.isEnabledFor(logging.DEBUG):
-            val = Serde.to_json(event).encode("utf-8")
-            log.debug("OpenLineageClient will *try* to emit event %s", val)
-
         if not self.transport:
             log.error("Tried to emit OpenLineage event, but transport is not configured.")
             return
@@ -217,6 +228,13 @@ class OpenLineageClient:
         if self._filters and self.filter_event(event) is None:
             log.debug("OpenLineage event has been filtered out and will not be emitted.")
             return
+
+        if self.config.lineage.compatibility != LineageCompatibility.NONE:
+            event = self.convert_lineage_compatibility(event)
+
+        if log.isEnabledFor(logging.DEBUG):
+            val = Serde.to_json(event).encode("utf-8")
+            log.debug("OpenLineageClient will *try* to emit event %s", val)
 
         self.transport.emit(event)
         log.debug("OpenLineage event successfully emitted.")
@@ -694,3 +712,6 @@ class OpenLineageClient:
         new_inputs = self._dataset_reducer.reduce_inputs(event.inputs) if event.inputs else event.inputs
         new_outputs = self._dataset_reducer.reduce_outputs(event.outputs) if event.outputs else event.outputs
         return attr.evolve(event, inputs=new_inputs, outputs=new_outputs)
+
+    def convert_lineage_compatibility(self, event: Event) -> Event:
+        return LineageCompatibilityConverter.convert(event, self.config.lineage.compatibility)
