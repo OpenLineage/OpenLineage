@@ -168,6 +168,7 @@ def parse_and_generate(
             enum_field_as_literal=LiteralType.One,
             keyword_only=True,
             use_one_literal_as_default=True,
+            allow_remote_refs=True,
             use_union_operator=True,
             use_standard_collections=True,
             base_class="openlineage.client.utils.RedactMixin",
