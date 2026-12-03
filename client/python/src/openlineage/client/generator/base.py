@@ -166,6 +166,7 @@ def parse_and_generate(
             use_schema_description=True,
             field_constraints=True,
             enum_field_as_literal=LiteralType.One,
+            keyword_only=True,
             use_one_literal_as_default=True,
             use_union_operator=True,
             use_standard_collections=True,
@@ -254,8 +255,6 @@ def format_and_save_output(
         if header:
             tmpfile.write(header + "\n")
         output = output.replace("from .OpenLineage", "from openlineage.client.generated.base")
-        # the placeholder root model used to parse the spec is rendered as a type alias; drop it
-        output = re.sub(r"^ClassToBeSkipped(?::\s*TypeAlias)?\s*=.*\n", "", output, flags=re.MULTILINE)
         # types used only as generic args (e.g. dict[str, OpenLineage.JobFacet]) get a qualified
         # "from . import OpenLineage" import instead of a direct one; rewrite to match. PascalCase-only
         # so we don't touch the "OpenLineage.json" substring in schema URL string literals.

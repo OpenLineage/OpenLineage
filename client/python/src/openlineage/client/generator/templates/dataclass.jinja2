@@ -69,14 +69,11 @@ class {{ class_name }}:
         {%- set type_hint = field.type_hint -%}
     {%- endif -%}
     {%- set type_hint = type_hint.replace('_aliased', '') -%}
-    {#- newer datamodel-code-generator renders required keyword-only dataclass fields as
-        field(kw_only=True); attrs needs no such marker as BaseFacet fields are keyword-only -#}
-    {%- set field_default = field.field if field.field and not field.field.startswith('field(') else none -%}
-    {%- if field_default %}
+    {%- if field.field %}
     {{ field.name }}: {{ type_hint }} =
         {#- attrs requires field() for validators -#}
-        {%- if 'True' == validators.validator_needed(field.type_hint) -%} attr.field(default={{ field_default }}
-        {%- else -%} {{ field_default }} {%- endif -%}
+        {%- if 'True' == validators.validator_needed(field.type_hint) -%} attr.field(default={{ field.field }}
+        {%- else -%} {{ field.field }} {%- endif -%}
     {%- else %}
     {{ field.name }}: {{ type_hint }}
     {#- attrs requires field() for validators -#}

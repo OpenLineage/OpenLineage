@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, TypeAlias, cast
 
 import attr
 from openlineage.client.constants import DEFAULT_PRODUCER
@@ -315,6 +315,9 @@ class RunEvent(BaseEvent):
     @staticmethod
     def _get_schema() -> str:
         return "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent"
+
+
+ClassToBeSkipped: TypeAlias = RunEvent | DatasetEvent | JobEvent
 
 
 @attr.define
