@@ -295,7 +295,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         config = test_node.get("config") or {}
         severity = dbt_test_severity(test_node)
         test_execution = test_run.TestExecution(
-            # The test's unique_id is the job name of its run and is in the dbt_node job facet.
+            # A singular test's unique_id is the job name of its run and is in the dbt_node job facet.
             name=test_node.get("name") or test_node_id,
             status="pass" if success else "fail",
             severity=severity,
