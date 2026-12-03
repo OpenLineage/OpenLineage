@@ -96,7 +96,27 @@ Additional table and column level metadata will be available if `catalog.json`, 
 
 If you need to send events without running the job you can use the command `dbt-ol send-events`, it will send the metadata of your last run without running the job.
 
-Commands other than `run`, `build`, `test`, `seed`, `snapshot` and `retry` produce no lineage: `dbt-ol` runs them as plain `dbt`, without sending OpenLineage events. Earlier versions sent a wrapper START and COMPLETE/FAIL event for commands like `compile`, `run-operation` and `docs generate` in the default mode; they no longer do.
+Commands other than `run`, `build`, `test`, `seed`, `snapshot`, `retry` and `source freshness` (and `freshness` on dbt Core v2) produce no lineage: `dbt-ol` runs them as plain `dbt`, without sending OpenLineage events. Earlier versions sent a wrapper START and COMPLETE/FAIL event for commands like `compile`, `run-operation` and `docs generate` in the default mode; they no longer do.
+
+### Source freshness
+
+`dbt-ol source freshness` sends a START and a COMPLETE or FAIL event for each source it checks. The job is
+named after the source's `unique_id` (for example `source.jaffle_shop.raw.orders`), its `jobType` is
+`SOURCE_FRESHNESS`, and the source table is its input. The `test` run facet of the end event holds the
+result. Its `status` is `pass`, or `fail` with the `severity` `warn` or `error`. Its `actual` is how many
+seconds old the newest record is, and its `params` are the source's `warn_after`, `error_after`, `filter` and
+`loaded_at_field`.
+
+A check that only warns completes the run. A stale source, or a check whose query fails, fails the run with
+the `errorMessage` that dbt Core v1 logs, such as `ERROR STALE freshness of raw.orders` or
+`ERROR freshness of raw.orders`.
+
+On dbt Core v2, the events are sent while dbt checks the sources, and `dbt-ol freshness` reports the sources
+it checks the same way. With `--consume-structured-logs` on dbt Core v1, the events are sent while dbt checks
+the sources too, but the logs don't say how old the newest record is, so `actual` is left out. The default
+dbt Core v1 mode reads `target/sources.json` after dbt exits. dbt doesn't write a source whose query fails
+there, so that source gets no events. When `--output` (`-o`) writes the file somewhere else, no events are
+sent, and `dbt-ol send-events` doesn't send source freshness results.
 
 ### dbt-polars
 
