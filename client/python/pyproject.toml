@@ -69,7 +69,7 @@ optional-dependencies.docs = [
 optional-dependencies.generator = [
   "ruff",
   "click",
-  "datamodel-code-generator[http]==0.64.0"
+  "datamodel-code-generator[http]==0.86.0"
 ]
 optional-dependencies.dev = [
   "mypy",

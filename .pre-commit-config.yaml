@@ -181,7 +181,7 @@ repos:
         files: ^spec/.*\.json$|^client/python/src/openlineage/client/facet.*\.py$|^client/python/src/openlineage/client/event_v2\.py$|^client/python/src/openlineage/client/generat.*|^client/python/redact_fields\.yml$
         exclude: ^spec/tests/.*$
         pass_filenames: false
-        additional_dependencies: ["ruff==0.12.10", "click", "datamodel-code-generator[http]==0.64.0"]
+        additional_dependencies: ["ruff==0.12.10", "click", "datamodel-code-generator[http]==0.86.0"]
       - id: mypy-client-python
         name: mypy type check - Python client
         language: system
