@@ -273,6 +273,16 @@ def format_and_save_output(
         tmpfile.write(rest_of_code)
         tmpfile.flush()
 
+    # run ruff format first, so line length is handled before linting
+    with subprocess.Popen(
+        args=["ruff", "format", tmpfile.name],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+    ) as format_process:
+        if format_process.returncode:
+            log.warning("Ruff lint failed: %s", format_process.returncode)
+
     # run ruff lint
     with subprocess.Popen(
         args=["ruff", "check", tmpfile.name, "--fix"],
@@ -282,16 +292,6 @@ def format_and_save_output(
     ) as lint_process:
         if lint_process.returncode:
             log.warning("Ruff lint failed: %s", lint_process.returncode)
-
-    # run ruff format
-    with subprocess.Popen(
-        args=["ruff", "format", tmpfile.name],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        close_fds=True,
-    ) as format_process:
-        if format_process.returncode:
-            log.warning("Ruff lint failed: %s", format_process.returncode)
 
     # move file to output location
     if location.name == "open_lineage.py":
