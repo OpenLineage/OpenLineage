@@ -480,6 +480,121 @@ def test_dbt_core_v2_always_consumes_otel(
     assert kwargs["skip_parse"] is expected_skip_parse
 
 
+@pytest.mark.parametrize("args", [["source", "freshness"], ["freshness"]])
+def test_freshness_consumes_otel_on_dbt_core_v2(args, monkeypatch):
+    monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", lambda: (2, "2.0.13"))
+    consume_otel = mock.MagicMock(return_value=0)
+    monkeypatch.setattr("openlineage.dbt.consume_otel", consume_otel)
+    monkeypatch.setattr("openlineage.dbt.run_dbt_untouched", mock.MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr("sys.argv", ["dbt-ol", *args])
+
+    assert main() == 0
+
+    assert consume_otel.call_args.kwargs["args"] == args
+
+
+@pytest.mark.parametrize(
+    "argv, consume",
+    [
+        (["dbt-ol", "source", "freshness"], "consume_local_artifacts"),
+        (
+            ["dbt-ol", CONSUME_STRUCTURED_LOGS_COMMAND_OPTION, "source", "freshness"],
+            "consume_structured_logs",
+        ),
+    ],
+)
+def test_source_freshness_is_consumed_on_dbt_core_v1(argv, consume, monkeypatch):
+    for other in {"consume_otel", "consume_structured_logs", "consume_local_artifacts"} - {consume}:
+        monkeypatch.setattr(f"openlineage.dbt.{other}", mock.MagicMock(side_effect=AssertionError))
+    consumer = mock.MagicMock(return_value=1)
+    monkeypatch.setattr(f"openlineage.dbt.{consume}", consumer)
+    monkeypatch.setattr("openlineage.dbt.run_dbt_untouched", mock.MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr("sys.argv", argv)
+
+    assert main() == 1
+    assert consumer.call_args.kwargs["args"][-2:] == ["source", "freshness"]
+
+
+@pytest.mark.parametrize(
+    "args, dbt_command_line",
+    [
+        (["run", "--profiles-dir", "profiles"], None),
+        (
+            ["source", "freshness", "--profiles-dir", "profiles"],
+            ["dbt", "source", "freshness", "--profiles-dir", "profiles"],
+        ),
+    ],
+)
+def test_consume_local_artifacts_gives_the_command_line_only_to_source_freshness(
+    args, dbt_command_line, monkeypatch
+):
+    from openlineage.dbt import consume_local_artifacts
+
+    processor_class = mock.MagicMock(side_effect=RuntimeError)
+    monkeypatch.setattr("openlineage.dbt.DbtLocalArtifactProcessor", processor_class)
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock())
+
+    with pytest.raises(RuntimeError):
+        consume_local_artifacts(
+            args=args,
+            target=None,
+            target_path=None,
+            project_dir="./",
+            profile_name=None,
+            model_selector=None,
+            models=[],
+        )
+
+    assert processor_class.call_args.kwargs["dbt_command_line"] == dbt_command_line
+
+
+@pytest.mark.parametrize(
+    "sources_json, emitted_events",
+    [("missing", 0), ("left by an earlier run", 0), ("written by this run", 2)],
+)
+def test_source_freshness_on_dbt_core_v1_emits_only_for_a_sources_json_from_this_run(
+    sources_json, emitted_events, monkeypatch, tmp_path
+):
+    from openlineage.dbt import consume_local_artifacts
+
+    (tmp_path / "dbt_project.yml").write_text("name: project\nprofile: project\n")
+    target = tmp_path / "target"
+    target.mkdir()
+    if sources_json == "left by an earlier run":
+        (target / "sources.json").write_text("{}")
+        os.utime(target / "sources.json", (0, 0))
+
+    def run_dbt(*args, **kwargs):
+        (target / "run_results.json").write_text("{}")
+        if sources_json == "written by this run":
+            (target / "sources.json").write_text("{}")
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.wait.return_value = 0
+        return process
+
+    monkeypatch.setattr("openlineage.dbt.time", mock.Mock(time=lambda: 1000.0))
+    monkeypatch.setattr("openlineage.dbt.subprocess.Popen", run_dbt)
+    client = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock(return_value=client))
+    parse = mock.MagicMock()
+    parse.return_value.events.return_value = []
+    monkeypatch.setattr("openlineage.dbt.DbtLocalArtifactProcessor.parse", parse)
+
+    return_code = consume_local_artifacts(
+        args=["source", "freshness"],
+        target=None,
+        target_path=None,
+        project_dir=str(tmp_path),
+        profile_name=None,
+        model_selector=None,
+        models=[],
+    )
+
+    assert return_code == 0
+    assert client.emit.call_count == emitted_events
+
+
 def test_skip_parse_flag_is_removed_on_dbt_core_v1(monkeypatch):
     consume_local_artifacts = mock.MagicMock(return_value=0)
     monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume_local_artifacts)

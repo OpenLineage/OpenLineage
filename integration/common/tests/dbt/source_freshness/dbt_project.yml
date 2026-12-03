@@ -1,0 +1,11 @@
+# Copyright 2018-2026 contributors to the OpenLineage project
+# SPDX-License-Identifier: Apache-2.0
+# dbt Core v1 `dbt source freshness` output of ../otel/project.
+name: otel_jaffle
+version: "1.0"
+config-version: 2
+profile: otel_jaffle
+
+models:
+  otel_jaffle:
+    +materialized: view
