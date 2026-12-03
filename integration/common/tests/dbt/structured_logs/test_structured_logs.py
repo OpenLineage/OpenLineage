@@ -2801,9 +2801,7 @@ def test_source_freshness_events_from_structured_logs(mock_dbt_run_command):
 
     events = [ol_event_to_dict(event) for event in processor.parse()]
 
-    source_events = [
-        event for event in events if event["job"]["facets"]["jobType"]["jobType"] == "SOURCE_FRESHNESS"
-    ]
+    source_events = [event for event in events if event["job"]["facets"]["jobType"]["jobType"] == "FRESHNESS"]
     by_source = {}
     for event in source_events:
         by_source.setdefault(event["job"]["name"].rsplit(".", 1)[-1], []).append(event)
@@ -2812,7 +2810,7 @@ def test_source_freshness_events_from_structured_logs(mock_dbt_run_command):
         assert start["eventType"] == "START"
         assert start["run"]["runId"] == end["run"]["runId"]
         for event in (start, end):
-            assert event["job"]["facets"]["jobType"]["jobType"] == "SOURCE_FRESHNESS"
+            assert event["job"]["facets"]["jobType"]["jobType"] == "FRESHNESS"
             assert [dataset["name"] for dataset in event["inputs"]] == ["db.main.raw_orders"]
             assert event["outputs"] == []
     ends = {name: end for name, (_, end) in by_source.items()}

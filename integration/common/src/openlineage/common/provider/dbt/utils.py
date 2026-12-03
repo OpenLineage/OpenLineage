@@ -339,7 +339,7 @@ def get_job_type(event) -> str | None:
     elif node_unique_id is None:
         return None
     elif node_unique_id.startswith("source."):
-        return SOURCE_FRESHNESS_JOB_TYPE
+        return FRESHNESS_JOB_TYPE
     return job_type_for_unique_id(node_unique_id)
 
 
@@ -352,7 +352,7 @@ _JOB_TYPES_BY_UNIQUE_ID_PREFIX = (
 )
 
 
-SOURCE_FRESHNESS_JOB_TYPE = "SOURCE_FRESHNESS"
+FRESHNESS_JOB_TYPE = "FRESHNESS"
 
 
 def job_type_for_unique_id(unique_id: str) -> str | None:

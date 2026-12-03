@@ -51,7 +51,7 @@ from openlineage.common.provider.dbt.facets import (
 )
 from openlineage.common.provider.dbt.polars import PolarsCatalogs, parse_polars_profile
 from openlineage.common.provider.dbt.utils import (
-    SOURCE_FRESHNESS_JOB_TYPE,
+    FRESHNESS_JOB_TYPE,
     source_freshness_message,
     source_freshness_test,
 )
@@ -472,7 +472,7 @@ class DbtArtifactProcessor:
                 name=unique_id,
                 facets={
                     "jobType": job_type_job.JobTypeJobFacet(
-                        jobType=SOURCE_FRESHNESS_JOB_TYPE,
+                        jobType=FRESHNESS_JOB_TYPE,
                         integration="DBT",
                         processingType="BATCH",
                         producer=self.producer,

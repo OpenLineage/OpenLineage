@@ -63,8 +63,8 @@ from openlineage.common.provider.dbt.otel_records import (
 )
 from openlineage.common.provider.dbt.processor import Adapter, ModelNode
 from openlineage.common.provider.dbt.utils import (
+    FRESHNESS_JOB_TYPE,
     PARSE_TIMEOUT_ENV,
-    SOURCE_FRESHNESS_JOB_TYPE,
     TEMP_DIR_ENV,
     generate_run_event,
     get_dbt_profiles_dir,
@@ -650,7 +650,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
         if node.unique_id.startswith("test."):
             test_type = "generic" if metadata.get("test_metadata") else "singular"
         job_type = (
-            SOURCE_FRESHNESS_JOB_TYPE
+            FRESHNESS_JOB_TYPE
             if node.unique_id.startswith("source.")
             else job_type_for_unique_id(node.unique_id)
         )

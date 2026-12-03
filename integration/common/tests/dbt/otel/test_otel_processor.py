@@ -1055,7 +1055,7 @@ def test_source_freshness_reports_each_check_as_a_test(
 
     assert [event["eventType"] for event in events] == ["START", event_type]
     end = events[-1]
-    assert end["job"]["facets"]["jobType"]["jobType"] == "SOURCE_FRESHNESS"
+    assert end["job"]["facets"]["jobType"]["jobType"] == "FRESHNESS"
     assert dataset_names(end["inputs"]) == ["raw_orders"]
     assert end["outputs"] == []
     [test] = end["run"]["facets"]["test"]["tests"]
