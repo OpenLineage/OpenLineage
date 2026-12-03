@@ -27,9 +27,10 @@ https://openlineage.github.io/ It allows extensions to the spec using `Custom Fa
   _InputFacet_ or an _OutputFacet_ (for example, what subset of the data set was read or written, such as a time
   partition).
 
-- **Run**: An instance of a running job with a start and completion (or failure) time. A run is identified by a globally
-  unique ID relative to its job definition. A run ID **must** be a
-  [UUID](https://datatracker.ietf.org/doc/html/rfc4122).
+- **Run**: An instance of a running job with a start and completion (or failure) time. A run is identified by a unique
+  ID. A run ID **must** be a [UUID](https://datatracker.ietf.org/doc/html/rfc4122) and producers **must** ensure that,
+  at least within a single system (represented by an OpenLineage namespace), no two different runs share the same run
+  ID.
 
 - **Facet**: A piece of metadata attached to one of the entities defined above.
 
