@@ -73,6 +73,7 @@ else
     check_change integration/odata/ true openlineage-odata.yml
     check_change website false openlineage-website.yml
     check_change integration/hive true openlineage-java.yml openlineage-hive.yml
+    check_change integration/prefect/ true openlineage-prefect.yml
 fi
 touch workflow_files.txt
 FILES=$(sort workflow_files.txt | uniq | tr "\n" " ")
