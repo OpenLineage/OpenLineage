@@ -11,7 +11,13 @@ import pytest
 from openlineage.client.facet_v2 import external_query_run, processing_engine_run
 from openlineage.client.uuid import generate_new_uuid
 from openlineage.common.provider.dbt.facets import DbtRunRunFacet, DbtVersionRunFacet
-from openlineage.common.provider.dbt.processor import Adapter, DbtArtifactProcessor, DbtRunContext, ModelNode
+from openlineage.common.provider.dbt.processor import (
+    Adapter,
+    DbtArtifactProcessor,
+    DbtRunContext,
+    ModelNode,
+    dbt_test_type,
+)
 from openlineage.common.provider.dbt.utils import __version__ as openlineage_version
 from openlineage.common.provider.dbt.utils import get_dbt_command, get_dbt_profiles_dir
 
@@ -1673,3 +1679,49 @@ class TestDataTestFacetFields:
         assertions = processor.parse_assertions(ctx, nodes)["model.project.orders"]
 
         assert [a.assertion for a in assertions] == ["dbt_utils.accepted_range", "unique"]
+
+
+def _generic_test(name, namespace=None, macro=None, package_name="project"):
+    node = {"package_name": package_name, "test_metadata": {"name": name, "namespace": namespace}}
+    if macro:
+        node["depends_on"] = {"macros": [macro, "macro.dbt.get_where_subquery"]}
+    return node
+
+
+@pytest.mark.parametrize(
+    "test_node, expected",
+    [
+        pytest.param({"name": "assert_positive_amounts"}, "singular", id="singular"),
+        pytest.param(_generic_test("not_null", macro="macro.dbt.test_not_null"), "not_null", id="core"),
+        pytest.param(
+            _generic_test("accepted_range", "dbt_utils", "macro.dbt_utils.test_accepted_range"),
+            "dbt_utils.accepted_range",
+            id="package-test-written-with-prefix",
+        ),
+        pytest.param(
+            _generic_test("accepted_range", macro="macro.dbt_utils.test_accepted_range"),
+            "dbt_utils.accepted_range",
+            id="package-test-written-without-prefix",
+        ),
+        pytest.param(
+            _generic_test("is_even", macro="macro.project.test_is_even"), "is_even", id="project-own-test"
+        ),
+        pytest.param(
+            _generic_test("is_even", "project", "macro.project.test_is_even"),
+            "is_even",
+            id="project-own-test-written-with-prefix",
+        ),
+        pytest.param(
+            _generic_test("accepted_range", macro="macro.project.test_accepted_range"),
+            "accepted_range",
+            id="project-overrides-package-test",
+        ),
+        pytest.param(
+            _generic_test("accepted_range", "dbt_utils"),
+            "dbt_utils.accepted_range",
+            id="no-macro-dependency-falls-back-to-prefix",
+        ),
+    ],
+)
+def test_dbt_test_type(test_node, expected):
+    assert dbt_test_type(test_node) == expected

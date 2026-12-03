@@ -141,16 +141,32 @@ def dbt_test_params(test_node: dict) -> dict[str, Any]:
 def dbt_test_type(test_node: dict) -> str:
     """The classification of a dbt test, for ``Assertion.assertion`` and ``TestExecution.type``.
 
-    Generic tests use their test name, prefixed with the package that defines it when there is one
-    (``not_null``, ``dbt_utils.accepted_range``). Singular tests (plain SQL files) are ``singular``;
-    their name is in the ``name`` field.
+    Generic tests use their test name, prefixed with the installed package that defines it
+    (``not_null``, ``dbt_utils.accepted_range``). dbt Core's tests and the project's own are not prefixed.
+    Singular tests (plain SQL files) are ``singular``; their name is in the ``name`` field.
     """
     test_metadata = test_node.get("test_metadata")
     if not test_metadata:
         return "singular"
-    if namespace := test_metadata.get("namespace"):
-        return f"{namespace}.{test_metadata['name']}"
-    return test_metadata["name"]
+    name = test_metadata["name"]
+    package = _dbt_test_macro_package(test_node, name) or test_metadata.get("namespace")
+    if package and package not in ("dbt", test_node.get("package_name")):
+        return f"{package}.{name}"
+    return name
+
+
+def _dbt_test_macro_package(test_node: dict, test_name: str) -> str | None:
+    """The package whose ``test_<name>`` macro a generic test runs, from the node's macro dependencies.
+
+    dbt finds an installed package's generic test whether or not the YAML writes its package prefix, so the
+    prefix (``test_metadata.namespace``) alone does not tell where the test comes from. The macro does.
+    """
+    macro_suffix = f".test_{test_name}"
+    for macro_id in (test_node.get("depends_on") or {}).get("macros") or []:
+        parts = macro_id.split(".")
+        if len(parts) == 3 and macro_id.endswith(macro_suffix):
+            return parts[1]
+    return None
 
 
 def dbt_test_severity(test_node: dict) -> str:
@@ -675,7 +691,7 @@ class DbtArtifactProcessor:
         severity = dbt_test_severity(test_node)
 
         obj = test_run.TestExecution(
-            # The test's unique_id is the job name of its run and is in the dbt_node job facet.
+            # A singular test's unique_id is the job name of its run and is in the dbt_node job facet.
             name=test_node.get("name") or run["unique_id"],
             status="pass" if run["status"] == "pass" else "fail",
             severity=severity,
