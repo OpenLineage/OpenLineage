@@ -126,8 +126,8 @@ Both facets describe a test the same way:
 
 | Assertion field | `TestExecution` field | Value |
 |---|---|---|
-| `assertion` | `type` | The generic test's name, prefixed with the package that defines it (`not_null`, `dbt_utils.accepted_range`), or `singular` for singular tests. |
-| `name` | `name` | The test's name in dbt, e.g. `not_null_orders_id` or `assert_positive_amounts`. The test's `unique_id` is the job name of its run and is in the `dbt_node_metadata` job facet. |
+| `assertion` | `type` | The generic test's name, prefixed with its package when it comes from an installed package (`not_null`, `dbt_utils.accepted_range`), or `singular` for singular tests. |
+| `name` | `name` | The test's name in dbt, e.g. `not_null_orders_id` or `assert_positive_amounts`. The test's `unique_id` is the job name of its run and is in the `dbt_node` job facet. |
 | `success` | `status` | `true` / `pass` only when dbt reports the test as passed. |
 | `severity` | `severity` | The configured severity in lower case, `error` when not set. |
 | `expected` / `actual` | `expected` / `actual` | The `error_if` (or `warn_if`) threshold, `0` for dbt's default `!= 0`, and the number of failing rows. |
