@@ -1294,7 +1294,7 @@ jobs:
   build-client-go:
     working_directory: ~/openlineage/client/go
     docker:
-      - image: cimg/go:1.27
+      - image: cimg/go:1.26
     resource_class: medium
     steps:
       - *checkout_project_root
@@ -1338,7 +1338,7 @@ jobs:
   release-client-go:
     working_directory: ~/openlineage/client/go
     docker:
-      - image: cimg/go:1.27
+      - image: cimg/go:1.26
     resource_class: medium
     steps:
       - *checkout_project_root
