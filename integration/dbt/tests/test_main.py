@@ -6,8 +6,15 @@ import sys
 from unittest import mock
 
 import pytest
+from openlineage.client.event_v2 import RunState
 from openlineage.common.provider.dbt.utils import CONSUME_STRUCTURED_LOGS_COMMAND_OPTION, PRODUCER
-from openlineage.dbt import consume_otel, consume_structured_logs, emit_live_events, main
+from openlineage.dbt import (
+    consume_otel,
+    consume_structured_logs,
+    emit_live_events,
+    get_return_code_from_run_results,
+    main,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -187,6 +194,74 @@ def _setup_local_artifacts_mocks(monkeypatch, env):
     monkeypatch.setattr("openlineage.dbt.subprocess.Popen", mock.MagicMock(return_value=process_mock))
 
     return mock_processor
+
+
+def _write_run_results(tmp_path, statuses):
+    path = tmp_path / "run_results.json"
+    path.write_text(json.dumps({"results": [{"status": s} for s in statuses]}))
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "statuses, expected",
+    [
+        (["success", "pass"], 0),
+        # warn does not fail a dbt run
+        (["success", "warn"], 0),
+        (["success", "skipped"], 0),
+        (["success", "error"], 1),
+        (["pass", "fail"], 1),
+        (["runtime error"], 1),
+        ([], 0),
+    ],
+)
+def test_get_return_code_from_run_results(tmp_path, statuses, expected):
+    assert get_return_code_from_run_results(_write_run_results(tmp_path, statuses)) == expected
+
+
+@pytest.mark.parametrize("content", [None, "", "not json", "[]", '{"results": null}', '{"results": [1]}'])
+def test_get_return_code_from_run_results_unreadable_file_is_not_a_failure(tmp_path, content):
+    path = tmp_path / "run_results.json"
+    if content is not None:
+        path.write_text(content)
+    assert get_return_code_from_run_results(str(path)) == 0
+
+
+@pytest.mark.parametrize(
+    "statuses, expected_return_code, expected_event_type",
+    [
+        (["success", "error"], 1, RunState.FAIL),
+        (["success", "warn"], 0, RunState.COMPLETE),
+    ],
+)
+def test_send_events_return_code_follows_run_results(
+    tmp_path, monkeypatch, statuses, expected_return_code, expected_event_type
+):
+    """send-events does not run dbt, so the exit code and the wrapping event
+    have to come from the run_results.json it is re-sending."""
+    from openlineage.dbt import consume_local_artifacts
+
+    processor = _setup_local_artifacts_mocks(monkeypatch, {"OPENLINEAGE_NAMESPACE": "dbt"})
+    processor.run_result_path = _write_run_results(tmp_path, statuses)
+    client = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock(return_value=client))
+    popen = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.subprocess.Popen", popen)
+
+    return_code = consume_local_artifacts(
+        args=["send-events"],
+        target=None,
+        target_path=None,
+        project_dir="./",
+        profile_name=None,
+        model_selector=None,
+        models=[],
+    )
+
+    assert return_code == expected_return_code
+    assert not popen.called
+    emitted = [call.args[0].eventType for call in client.emit.call_args_list]
+    assert emitted == [RunState.START, expected_event_type]
 
 
 def test_consume_local_artifacts_propagates_root_parent_metadata(monkeypatch):

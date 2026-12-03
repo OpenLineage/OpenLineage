@@ -3,6 +3,7 @@
 # Copyright 2018-2026 contributors to the OpenLineage project
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import logging
 import logging.config
 import os
@@ -364,6 +365,21 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
     return return_code
 
 
+def get_return_code_from_run_results(run_result_path: str) -> int:
+    """Work out dbt's exit code from run_results.json, for when dbt was not run by dbt-ol.
+
+    Like dbt, a result of error, fail or runtime error means exit code 1. warn does not. If the file
+    can't be read there is nothing to go on, so the exit code stays 0.
+    """
+    try:
+        with open(run_result_path, encoding="utf-8") as f:
+            results = json.load(f)["results"]
+        failed = any(result["status"] in {"error", "fail", "runtime error"} for result in results)
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+    return 1 if failed else 0
+
+
 def consume_local_artifacts(
     args: list[str],
     target: str,
@@ -450,7 +466,7 @@ def consume_local_artifacts(
             return_code = process.wait()
     else:
         logger.warning("Sending events for the last run without running the job")
-        return_code = 0
+        return_code = get_return_code_from_run_results(processor.run_result_path)
 
     # If run_result has modification time before dbt command
     # or does not exist, do not emit dbt events.

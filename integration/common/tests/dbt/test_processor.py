@@ -1185,6 +1185,117 @@ class TestModelRunStatus:
         assert not events.completes
 
 
+class TestFailedNodeErrorMessage:
+    """FAIL events carry dbt's error text in an errorMessage run facet, as the structured-logs path does."""
+
+    @pytest.fixture
+    def processor(self):
+        p = DbtArtifactProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="ns",
+        )
+        p.manifest_version = 12
+        p.command = "run"
+        p.dataset_namespace = "snowflake://acct"
+        p.dbt_run_run_facet = MagicMock(return_value={})
+        return p
+
+    @staticmethod
+    def _manifest():
+        return {
+            "nodes": {
+                "model.project.my_model": {
+                    "database": "DB",
+                    "schema": "SCH",
+                    "alias": "my_model",
+                    "unique_id": "model.project.my_model",
+                    "resource_type": "model",
+                    "columns": {},
+                },
+                "test.project.my_singular_test": {
+                    "database": "DB",
+                    "schema": "SCH",
+                    "alias": "my_singular_test",
+                    "name": "my_singular_test",
+                    "unique_id": "test.project.my_singular_test",
+                    "resource_type": "test",
+                    "config": {"severity": "error"},
+                },
+            },
+            "sources": {},
+            "exposures": {},
+            "parent_map": {
+                "model.project.my_model": [],
+                "test.project.my_singular_test": ["model.project.my_model"],
+            },
+        }
+
+    @staticmethod
+    def _result(unique_id, status, message):
+        return {
+            "unique_id": unique_id,
+            "status": status,
+            "message": message,
+            "failures": 2 if status == "fail" else 0,
+            "timing": [],
+            "adapter_response": {"code": "skip", "rows_affected": -1},
+        }
+
+    def _context(self, *results):
+        return DbtRunContext(manifest=self._manifest(), run_results={"results": list(results)}, catalog={})
+
+    def test_failed_model_fail_event_has_error_message(self, processor):
+        context = self._context(self._result("model.project.my_model", "error", "Database Error: boom"))
+        processor.manifest = context.manifest
+
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        facet = events.fails[0].run.facets["errorMessage"]
+        assert facet.message == "Database Error: boom"
+        assert facet.programmingLanguage == "sql"
+
+    def test_error_message_is_not_added_to_the_start_event(self, processor):
+        context = self._context(self._result("model.project.my_model", "error", "Database Error: boom"))
+        processor.manifest = context.manifest
+
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        assert "errorMessage" not in events.starts[0].run.facets
+        assert events.starts[0].run is not events.fails[0].run
+        assert events.starts[0].run.runId == events.fails[0].run.runId
+
+    def test_failed_model_without_message_has_no_error_message_facet(self, processor):
+        context = self._context(self._result("model.project.my_model", "error", None))
+        processor.manifest = context.manifest
+
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        assert "errorMessage" not in events.fails[0].run.facets
+
+    def test_succeeded_model_has_no_error_message_facet(self, processor):
+        context = self._context(self._result("model.project.my_model", "success", "CREATE VIEW"))
+        processor.manifest = context.manifest
+
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        assert "errorMessage" not in events.completes[0].run.facets
+
+    def test_failed_singular_test_fail_event_has_error_message(self, processor):
+        processor.command = "test"
+        context = self._context(
+            self._result("test.project.my_singular_test", "fail", "Got 2 results, configured to fail if != 0")
+        )
+        processor.manifest = context.manifest
+
+        events = processor.parse_test(context, context.manifest["nodes"])
+
+        # the model-level aggregate FAIL is a separate event, only the per-test one has the message
+        fail = next(e for e in events.fails if e.job.name == "test.project.my_singular_test")
+        assert fail.run.facets["errorMessage"].message == "Got 2 results, configured to fail if != 0"
+        start = next(e for e in events.starts if e.run.runId == fail.run.runId)
+        assert "errorMessage" not in start.run.facets
+
+
 @pytest.mark.parametrize(
     "command_line, expected",
     [

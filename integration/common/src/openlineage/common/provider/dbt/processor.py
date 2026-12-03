@@ -24,6 +24,7 @@ from openlineage.client.facet_v2 import (
     data_quality_assertions_dataset,
     datasource_dataset,
     documentation_dataset,
+    error_message_run,
     external_query_run,
     job_type_job,
     output_statistics_output_dataset,
@@ -461,6 +462,7 @@ class DbtArtifactProcessor:
                     Job(namespace=self.job_namespace, name=job_name, facets=job_facets),
                     input_datasets,
                     output_dataset,
+                    error_message=run.get("message"),
                 )
             )
         return events
@@ -621,6 +623,7 @@ class DbtArtifactProcessor:
                     Job(namespace=self.job_namespace, name=run["unique_id"], facets=job_facets_per_test),
                     inputs,
                     None,
+                    error_message=run.get("message"),
                 )
             )
 
@@ -787,6 +790,7 @@ class DbtArtifactProcessor:
         job: Job,
         inputs: list[InputDataset],
         output: OutputDataset | None,
+        error_message: str | None = None,
     ) -> DbtRunResult | None:
         start = RunEvent(
             eventType=RunState.START,
@@ -816,7 +820,7 @@ class DbtArtifactProcessor:
                 fail=RunEvent(
                     eventType=RunState.FAIL,
                     eventTime=completed_at,
-                    run=run,
+                    run=self._with_error_message(run, error_message),
                     job=job,
                     producer=self.producer,
                     inputs=inputs,
@@ -826,6 +830,19 @@ class DbtArtifactProcessor:
         else:
             # Should not happen?
             raise ValueError(f"Run status was {status}, should be in ['success', 'skipped', 'error']")
+
+    @staticmethod
+    def _with_error_message(run: Run, error_message: str | None) -> Run:
+        """Copy of the run with an errorMessage facet. The START event keeps the original run."""
+        if not error_message:
+            return run
+        facets = {
+            **(run.facets or {}),
+            "errorMessage": error_message_run.ErrorMessageRunFacet(
+                message=error_message, programmingLanguage="sql"
+            ),
+        }
+        return Run(runId=run.runId, facets=facets)
 
     def node_to_dataset(
         self,
