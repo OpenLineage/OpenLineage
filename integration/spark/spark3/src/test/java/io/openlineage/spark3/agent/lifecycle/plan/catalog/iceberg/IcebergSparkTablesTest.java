@@ -9,9 +9,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.Optional;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.spark.source.RewriteTableStub;
 import org.apache.iceberg.spark.source.SparkTable;
+import org.apache.iceberg.spark.source.ThrowingTableStub;
 import org.junit.jupiter.api.Test;
 
 class IcebergSparkTablesTest {
@@ -72,5 +74,26 @@ class IcebergSparkTablesTest {
         .containsSame(icebergTable);
     assertThat(IcebergSparkTables.fromTableAccessor(new RewriteTableStub(icebergTable)))
         .containsSame(icebergTable);
+  }
+
+  @Test
+  void testCurrentSnapshotIdOfAForeignTableIsLeftToTheCaller() {
+    assertThat(IcebergSparkTables.currentSnapshotId(new ForeignTableStub(icebergTable))).isEmpty();
+  }
+
+  /**
+   * A failing {@code SparkTable.table()} sits inside the snapshot read, so it skips the version.
+   */
+  @Test
+  void testCurrentSnapshotIdIsSkippedWhenSparkTableUnwrappingFails() {
+    SparkTable sparkTable = mock(SparkTable.class);
+    when(sparkTable.table()).thenThrow(new IllegalStateException("broken"));
+
+    assertThat(IcebergSparkTables.currentSnapshotId(sparkTable)).contains(Optional.empty());
+  }
+
+  @Test
+  void testCurrentSnapshotIdIsLeftToTheCatalogWhenReflectiveUnwrappingFails() {
+    assertThat(IcebergSparkTables.currentSnapshotId(new ThrowingTableStub())).isEmpty();
   }
 }

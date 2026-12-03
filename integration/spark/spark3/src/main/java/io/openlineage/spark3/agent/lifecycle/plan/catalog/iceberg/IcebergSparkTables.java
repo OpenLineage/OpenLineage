@@ -30,6 +30,30 @@ final class IcebergSparkTables {
   private IcebergSparkTables() {}
 
   /**
+   * The version of the Iceberg table behind a Spark table from Iceberg's connector: its current
+   * snapshot id, or empty inside when it has no snapshot yet or the snapshot could not be read.
+   * Empty outside when the Spark table is not Iceberg's, or a wrapper's reflective {@code table()}
+   * fails, so the caller looks the version up another way.
+   */
+  static Optional<Optional<String>> currentSnapshotId(
+      org.apache.spark.sql.connector.catalog.Table sparkTable) {
+    try {
+      Optional<Table> icebergTable = fromIcebergSparkTable(sparkTable);
+      if (!icebergTable.isPresent()) {
+        return Optional.empty();
+      }
+      // currentSnapshot() can refresh the Table, which may be the instance the driver commits
+      // through; metastore table operations aren't synchronized, so that refresh may throw.
+      return Optional.of(
+          Optional.ofNullable(icebergTable.get().currentSnapshot())
+              .map(snapshot -> Long.toString(snapshot.snapshotId())));
+    } catch (RuntimeException e) {
+      log.warn("Couldn't read the table's current snapshot, skipping its version", e);
+      return Optional.of(Optional.empty());
+    }
+  }
+
+  /**
    * Returns the Iceberg table behind a Spark table that belongs to Iceberg's Spark connector, or
    * empty for any other table. Tables from other packages are rejected without reflection, so a
    * foreign table that happens to expose a {@code table()} method is never mistaken for Iceberg.

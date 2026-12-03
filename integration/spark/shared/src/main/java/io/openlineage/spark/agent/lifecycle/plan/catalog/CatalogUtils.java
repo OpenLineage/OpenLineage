@@ -119,6 +119,19 @@ public class CatalogUtils {
         .flatMap(handler -> handler.getOwningCatalog(relation));
   }
 
+  /**
+   * The dataset version read from the relation's table by the first {@link RelationHandler} that
+   * reads one. Empty when none does.
+   */
+  public static Optional<Optional<String>> getDatasetVersionFromRelation(
+      OpenLineageContext context, DataSourceV2Relation relation) {
+    return getRelationHandlers(context).stream()
+        .map(handler -> handler.getDatasetVersion(relation))
+        .filter(Optional::isPresent)
+        .map(Optional::get)
+        .findFirst();
+  }
+
   public static DatasetIdentifier getDatasetIdentifierFromRelation(
       DataSourceV2Relation relation, List<RelationHandler> relationHandlers) {
     return relationHandlers.stream()
