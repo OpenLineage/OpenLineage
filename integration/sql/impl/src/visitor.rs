@@ -8,8 +8,8 @@ use crate::lineage::*;
 use anyhow::{anyhow, Result};
 use sqlparser::ast::{
     AccessExpr, AlterTableOperation, CopyIntoSnowflakeKind, CreateTableLikeKind, Expr, FromTable,
-    Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident, Join,
-    JoinConstraint, JoinOperator, MergeAction, MergeInsertKind, MergeUpdateKind,
+    Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident,
+    InTarget, Join, JoinConstraint, JoinOperator, MergeAction, MergeInsertKind, MergeUpdateKind,
     MultiTableInsertIntoClause, ObjectName, ObjectNamePart, Query, RenameTableNameKind, Select,
     SelectItem, SetExpr, Statement, Subscript, Table, TableAlias, TableFactor, TableFunctionArgs,
     TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan, WindowSpec,
@@ -157,13 +157,23 @@ impl Visit for Expr {
             Expr::Subquery(query) => {
                 query.visit(context)?;
             }
-            Expr::InSubquery {
-                expr: _,
-                subquery,
-                negated: _,
-            } => {
-                subquery.visit(context)?;
-            }
+            Expr::In { expr, target, .. } => match target {
+                InTarget::Subquery(subquery) => {
+                    subquery.visit(context)?;
+                }
+                InTarget::List(list) => {
+                    expr.visit(context)?;
+                    for e in list {
+                        e.visit(context)?;
+                    }
+                }
+                InTarget::Unnest(array_expr) => {
+                    expr.visit(context)?;
+                    array_expr.visit(context)?;
+                }
+                // `x IN table_name` (SQLite) is not supported for lineage extraction.
+                InTarget::Table { .. } => {}
+            },
             Expr::BinaryOp { left, op: _, right } => {
                 left.visit(context)?;
                 right.visit(context)?;
@@ -238,12 +248,6 @@ impl Visit for Expr {
             } => {
                 left.visit(context)?;
                 right.visit(context)?;
-            }
-            Expr::InList { expr, list, .. } => {
-                expr.visit(context)?;
-                for e in list {
-                    e.visit(context)?;
-                }
             }
             Expr::Between {
                 expr,
@@ -395,12 +399,6 @@ impl Visit for Expr {
             Expr::IsDistinctFrom(left, right) | Expr::IsNotDistinctFrom(left, right) => {
                 left.visit(context)?;
                 right.visit(context)?;
-            }
-            Expr::InUnnest {
-                expr, array_expr, ..
-            } => {
-                expr.visit(context)?;
-                array_expr.visit(context)?;
             }
             _ => {}
         }
