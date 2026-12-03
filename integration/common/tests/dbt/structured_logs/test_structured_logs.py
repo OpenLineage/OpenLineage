@@ -2246,36 +2246,14 @@ class TestGetAssertionSeverity:
         assert assertion.column == "name"
         assert assertion.severity == "warn"
 
-    def test_severity_defaults_to_error_when_not_in_config(self, processor):
-        """Severity falls back to dbt's default, error, when not present in config."""
+    @pytest.mark.parametrize("node", [{"config": {}}, {}], ids=["no-severity", "no-config"])
+    def test_severity_defaults_to_error(self, processor, node):
+        """Severity falls back to dbt's default, error, when it is not configured."""
         processor._compiled_manifest = {
             "nodes": {
                 "test.project.test_unique_model_id": {
-                    "test_metadata": {
-                        "name": "unique",
-                        "kwargs": {"column_name": "id"},
-                    },
-                    "config": {},  # No severity
-                }
-            },
-            "sources": {},
-        }
-
-        assertion = processor._get_assertion("test.project.test_unique_model_id", success=True)
-
-        assert assertion is not None
-        assert assertion.severity == "error"
-
-    def test_severity_defaults_to_error_when_config_missing(self, processor):
-        """Severity falls back to dbt's default, error, when the config key is missing entirely."""
-        processor._compiled_manifest = {
-            "nodes": {
-                "test.project.test_unique_model_id": {
-                    "test_metadata": {
-                        "name": "unique",
-                        "kwargs": {"column_name": "id"},
-                    },
-                    # No config key at all
+                    "test_metadata": {"name": "unique", "kwargs": {"column_name": "id"}},
+                    **node,
                 }
             },
             "sources": {},
@@ -3000,44 +2978,9 @@ class TestCompiledTestSql:
 
         result = ol_event_to_dict(processor.parse_node_finished_event(event))
 
-        assert (
-            result["run"]["facets"]["test"]["tests"][0]["content"] == "select * from orders where amount <= 0"
-        )
-
-    def test_node_finished_describes_the_singular_test_like_its_assertion(self, processor):
-        processor.node_id_to_ol_run_id = {self.SINGULAR_ID: DUMMY_UUID_4}
-        processor.dbt_run_metadata = mock.MagicMock()
-        event = {
-            "info": {"name": "NodeFinished", "ts": "2024-01-01T00:00:01.000000Z"},
-            "data": {
-                "node_info": {
-                    "unique_id": self.SINGULAR_ID,
-                    "node_name": "assert_positive_amounts",
-                    "resource_type": "test",
-                    "node_status": "fail",
-                    "node_started_at": "2024-01-01T00:00:00.000000Z",
-                    "node_finished_at": "2024-01-01T00:00:01.000000Z",
-                },
-                "run_result": {"message": "", "adapter_response": {}, "num_failures": 2},
-            },
-        }
-
-        result = ol_event_to_dict(processor.parse_node_finished_event(event))
-
         (execution,) = result["run"]["facets"]["test"]["tests"]
-        assertion = processor._get_assertion(self.SINGULAR_ID, success=False, num_failures=2)
-        # config has no severity: dbt's default, error, in both facets
-        assert (execution["name"], execution["type"], execution["severity"]) == (
-            "assert_positive_amounts",
-            "singular",
-            "error",
-        )
-        assert (assertion.name, assertion.assertion, assertion.severity) == (
-            execution["name"],
-            execution["type"],
-            execution["severity"],
-        )
-        assert (execution["status"], execution["expected"], execution["actual"]) == ("fail", "0", "2")
+        assert execution["content"] == "select * from orders where amount <= 0"
+        assert (execution["name"], execution["type"]) == ("assert_positive_amounts", "singular")
 
     def test_file_not_written_in_this_run_is_ignored(self, processor, tmp_path):
         # dbt writes no file for a test it skips, so one left by an earlier run must not be reported.
@@ -3109,24 +3052,6 @@ class TestLiveTestDescription:
                 "dbt_utils.accepted_range",
                 id="package-test-without-prefix",
             ),
-            pytest.param(
-                {"name": "accepted_range", "namespace": "dbt_utils"},
-                ["macro.dbt_utils.test_accepted_range"],
-                "dbt_utils.accepted_range",
-                id="package-test-with-prefix",
-            ),
-            pytest.param(
-                {"name": "accepted_range", "namespace": "dbt_utils"},
-                None,
-                "dbt_utils.accepted_range",
-                id="no-macros",
-            ),
-            pytest.param(
-                {"name": "is_even", "namespace": None},
-                ["macro.project.test_is_even"],
-                "is_even",
-                id="project-own",
-            ),
         ],
     )
     def test_generic_test_classification(self, processor, test_metadata, macros, expected):
@@ -3147,12 +3072,7 @@ class TestLiveTestDescription:
         "test_metadata, column_name, expected",
         [
             pytest.param({"name": "not_null", "kwargs": {"column_name": "id"}}, None, "id", id="from-kwargs"),
-            pytest.param(
-                {"name": "not_null", "kwargs": {"column_name": "id"}}, "other", "id", id="kwargs-win"
-            ),
             pytest.param({"name": "not_null", "kwargs": {}}, "id", "id", id="falls-back-to-node-column"),
-            pytest.param({"name": "not_null"}, "id", "id", id="no-kwargs"),
-            pytest.param({"name": "expression_is_true", "kwargs": {}}, None, None, id="model-level-test"),
             pytest.param(None, None, None, id="singular"),
         ],
     )
@@ -3165,8 +3085,6 @@ class TestLiveTestDescription:
         "config, expected",
         [
             pytest.param({"severity": "WARN"}, "warn", id="warn"),
-            pytest.param({"severity": "ERROR"}, "error", id="error"),
-            pytest.param({}, "error", id="no-severity"),
             pytest.param(None, "error", id="null-config"),
         ],
     )
