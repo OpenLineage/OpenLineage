@@ -548,6 +548,52 @@ def test_consume_local_artifacts_gives_the_command_line_only_to_source_freshness
     assert processor_class.call_args.kwargs["dbt_command_line"] == dbt_command_line
 
 
+@pytest.mark.parametrize(
+    "sources_json, emitted_events",
+    [("missing", 0), ("left by an earlier run", 0), ("written by this run", 2)],
+)
+def test_source_freshness_on_dbt_core_v1_emits_only_for_a_sources_json_from_this_run(
+    sources_json, emitted_events, monkeypatch, tmp_path
+):
+    from openlineage.dbt import consume_local_artifacts
+
+    (tmp_path / "dbt_project.yml").write_text("name: project\nprofile: project\n")
+    target = tmp_path / "target"
+    target.mkdir()
+    if sources_json == "left by an earlier run":
+        (target / "sources.json").write_text("{}")
+        os.utime(target / "sources.json", (0, 0))
+
+    def run_dbt(*args, **kwargs):
+        (target / "run_results.json").write_text("{}")
+        if sources_json == "written by this run":
+            (target / "sources.json").write_text("{}")
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.wait.return_value = 0
+        return process
+
+    monkeypatch.setattr("openlineage.dbt.time", mock.Mock(time=lambda: 1000.0))
+    monkeypatch.setattr("openlineage.dbt.subprocess.Popen", run_dbt)
+    client = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock(return_value=client))
+    parse = mock.MagicMock()
+    parse.return_value.events.return_value = []
+    monkeypatch.setattr("openlineage.dbt.DbtLocalArtifactProcessor.parse", parse)
+
+    return_code = consume_local_artifacts(
+        args=["source", "freshness"],
+        target=None,
+        target_path=None,
+        project_dir=str(tmp_path),
+        profile_name=None,
+        model_selector=None,
+        models=[],
+    )
+
+    assert return_code == 0
+    assert client.emit.call_count == emitted_events
+
 
 def test_skip_parse_flag_is_removed_on_dbt_core_v1(monkeypatch):
     consume_local_artifacts = mock.MagicMock(return_value=0)
