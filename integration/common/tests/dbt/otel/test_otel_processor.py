@@ -1086,27 +1086,11 @@ def test_source_freshness_failure_carries_the_dbt_core_v1_message(source, messag
 
 
 def test_source_freshness_check_that_could_not_run_fails_with_the_dbt_core_v1_message():
-    attributes = {
-        "unique_id": "source.otel_jaffle.raw.orders_missing",
-        "source_name": "raw",
-        "name": "orders_missing",
-        "identifier": "missing_table",
-        "database": "db",
-        "schema": "main",
-        "last_phase": "EXECUTION_PHASE_FRESHNESS_ANALYSIS",
-    }
-    end_attributes = {**attributes, "node_outcome": "NODE_OUTCOME_ERROR"}
-    lines = [
-        *invocation(raw_command="dbt source freshness"),
-        record("SpanStart", "NodeProcessed", span_id="src", attributes=attributes),
-        record("SpanEnd", "NodeProcessed", span_id="src", attributes=end_attributes),
-        invocation_end(),
-    ]
-    processor = make_processor(command=FRESHNESS_COMMAND)
-    events = by_job(replay(processor, lines, manifest=None))["source.otel_jaffle.raw.orders_missing"]
+    events = replay_source_freshness()["source.otel_jaffle.raw.orders_broken"]
 
     assert [event["eventType"] for event in events] == ["START", "FAIL"]
-    assert events[-1]["run"]["facets"]["errorMessage"]["message"] == "ERROR freshness of raw.orders_missing"
+    assert dataset_names(events[-1]["inputs"]) == ["raw_orders"]
+    assert events[-1]["run"]["facets"]["errorMessage"]["message"] == "ERROR freshness of raw.orders_broken"
     assert "test" not in events[-1]["run"]["facets"]
 
 
@@ -1115,6 +1099,7 @@ def test_source_freshness_events_share_a_run_per_source():
 
     sources = [name for name in jobs if name.startswith("source.")]
     assert sorted(sources) == [
+        "source.otel_jaffle.raw.orders_broken",
         "source.otel_jaffle.raw.orders_error",
         "source.otel_jaffle.raw.orders_fresh",
         "source.otel_jaffle.raw.orders_warn",
@@ -1145,5 +1130,5 @@ def test_source_freshness_without_a_parse_waits_for_the_end_of_run_manifest():
         held, live = jobs[name][-1], parsed[name][-1]
         assert held["eventType"] == live["eventType"]
         assert held["eventTime"] == live["eventTime"]
-        assert held["run"]["facets"]["test"] == live["run"]["facets"]["test"]
+        assert held["run"]["facets"].get("test") == live["run"]["facets"].get("test")
         assert held["run"]["facets"].get("errorMessage") == live["run"]["facets"].get("errorMessage")
