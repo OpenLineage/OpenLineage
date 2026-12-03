@@ -456,8 +456,19 @@ def test_node_finished_source_identifier(resource_type):
     model_id = "model.jaffle_shop.orders"
     test_id = "test.jaffle_shop.not_null_orders_id"
     processor._compiled_manifest["parent_map"][model_id] = [source_id]
-    processor._compiled_manifest["parent_map"][test_id] = [source_id]
-    processor._compiled_manifest["nodes"][test_id]["attached_node"] = source_id
+    # dbt leaves attached_node empty for a test on a source. It references another source, which sorts last.
+    other_source_id = "source.jaffle_shop.raw.payments"
+    processor._compiled_manifest["sources"][other_source_id] = {
+        "database": "REPORTING",
+        "schema": "RAW",
+        "name": "payments",
+        "columns": {},
+    }
+    processor._compiled_manifest["parent_map"][test_id] = [source_id, other_source_id]
+    processor._compiled_manifest["nodes"][test_id]["attached_node"] = None
+    processor._compiled_manifest["nodes"][test_id]["test_metadata"]["kwargs"]["model"] = (
+        "{{ get_where_subquery(source('raw', 'orders')) }}"
+    )
     processor._compiled_manifest["nodes"][model_id]["compiled_code"] = (
         "select id as order_id from REPORTING.RAW.api_orders"
     )
