@@ -287,8 +287,9 @@ def _make_event(node_name: str, node_unique_id: str | None = None) -> dict:
         ("NodeFinished", "snapshot.project.my_snapshot", "SNAPSHOT"),
         ("NodeFinished", "seed.project.my_seed", "SEED"),
         ("NodeFinished", "test.project.my_test", "TEST"),
+        ("NodeFinished", "source.project.my_source", "FRESHNESS"),
         # Unknown prefix should return None
-        ("NodeFinished", "source.project.my_source", None),
+        ("NodeFinished", "exposure.project.my_exposure", None),
     ],
     ids=[
         "sql_query_no_uid",
@@ -301,6 +302,7 @@ def _make_event(node_name: str, node_unique_id: str | None = None) -> dict:
         "snapshot_prefix",
         "seed_prefix",
         "test_prefix",
+        "source_prefix",
         "unknown_prefix",
     ],
 )
