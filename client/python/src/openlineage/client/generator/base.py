@@ -15,7 +15,6 @@ from typing import Any
 from datamodel_code_generator import DataModelType, PythonVersion  # type: ignore[import-not-found]
 from datamodel_code_generator.imports import Import  # type: ignore[import-not-found]
 from datamodel_code_generator.model import get_data_model_types  # type: ignore[import-not-found]
-from datamodel_code_generator.model import pydantic as pydantic_model
 from datamodel_code_generator.parser import LiteralType  # type: ignore[import-not-found]
 from datamodel_code_generator.parser.jsonschema import JsonSchemaParser  # type: ignore[import-not-found]
 from datamodel_code_generator.types import Types  # type: ignore[import-not-found]
@@ -167,6 +166,9 @@ def parse_and_generate(
             use_schema_description=True,
             field_constraints=True,
             enum_field_as_literal=LiteralType.One,
+            keyword_only=True,
+            use_one_literal_as_default=True,
+            allow_remote_refs=True,
             use_union_operator=True,
             use_standard_collections=True,
             base_class="openlineage.client.utils.RedactMixin",
@@ -189,7 +191,7 @@ def parse_and_generate(
 
         # keep information about uuid and date-time formats
         # this is going to be changed back to str type hint in jinja template
-        data_type_manager: pydantic_model.DataTypeManager = parser.data_type_manager
+        data_type_manager = parser.data_type_manager
         uuid_type = copy.deepcopy(data_type_manager.type_map[Types.uuid])
         uuid_type.type = "uuid"
         data_type_manager.type_map[Types.uuid] = uuid_type
@@ -271,6 +273,16 @@ def format_and_save_output(
         tmpfile.write(rest_of_code)
         tmpfile.flush()
 
+    # run ruff format first, so line length is handled before linting
+    with subprocess.Popen(
+        args=["ruff", "format", tmpfile.name],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+    ) as format_process:
+        if format_process.returncode:
+            log.warning("Ruff lint failed: %s", format_process.returncode)
+
     # run ruff lint
     with subprocess.Popen(
         args=["ruff", "check", tmpfile.name, "--fix"],
@@ -280,16 +292,6 @@ def format_and_save_output(
     ) as lint_process:
         if lint_process.returncode:
             log.warning("Ruff lint failed: %s", lint_process.returncode)
-
-    # run ruff format
-    with subprocess.Popen(
-        args=["ruff", "format", tmpfile.name],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        close_fds=True,
-    ) as format_process:
-        if format_process.returncode:
-            log.warning("Ruff lint failed: %s", format_process.returncode)
 
     # move file to output location
     if location.name == "open_lineage.py":

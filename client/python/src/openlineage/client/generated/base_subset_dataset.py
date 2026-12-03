@@ -3,18 +3,11 @@
 
 from __future__ import annotations
 
-from typing import Any, Union
+from typing import Any, Literal, TypeAlias
 
 import attr
 from openlineage.client.generated.base import InputDatasetFacet, OutputDatasetFacet
 from openlineage.client.utils import RedactMixin
-
-BaseSubsetCondition = Union[
-    "LocationSubsetCondition", "PartitionSubsetCondition", "BinarySubsetCondition", "CompareSubsetCondition"
-]
-
-
-BaseSubsetDatasetFacet = Union["InputSubsetInputDatasetFacet", "OutputSubsetOutputDatasetFacet"]
 
 
 @attr.define
@@ -27,7 +20,7 @@ class BinarySubsetCondition(RedactMixin):
 
     Example: AND
     """
-    type: str = "binary"  # noqa: A003
+    type: Literal["binary"] = "binary"  # noqa: A003
 
     @staticmethod
     def _get_schema() -> str:
@@ -44,7 +37,7 @@ class CompareSubsetCondition(RedactMixin):
 
     Example: EQUAL
     """
-    type: str = "compare"  # noqa: A003
+    type: Literal["compare"] = "compare"  # noqa: A003
 
     @staticmethod
     def _get_schema() -> str:
@@ -54,7 +47,7 @@ class CompareSubsetCondition(RedactMixin):
 @attr.define
 class FieldBaseCompareExpression(RedactMixin):
     field: str
-    type: str = "field"  # noqa: A003
+    type: Literal["field"] = "field"  # noqa: A003
 
     @staticmethod
     def _get_schema() -> str:
@@ -73,7 +66,7 @@ class InputSubsetInputDatasetFacet(InputDatasetFacet):
 @attr.define
 class LiteralCompareExpression(RedactMixin):
     value: str
-    type: str = "literal"  # noqa: A003
+    type: Literal["literal"] = "literal"  # noqa: A003
 
     @staticmethod
     def _get_schema() -> str:
@@ -83,7 +76,7 @@ class LiteralCompareExpression(RedactMixin):
 @attr.define
 class LocationSubsetCondition(RedactMixin):
     locations: list[str]
-    type: str = "location"  # noqa: A003
+    type: Literal["location"] = "location"  # noqa: A003
 
     @staticmethod
     def _get_schema() -> str:
@@ -99,6 +92,9 @@ class OutputSubsetOutputDatasetFacet(OutputDatasetFacet):
         return "https://openlineage.io/spec/facets/1-0-0/BaseSubsetDatasetFacet.json#/$defs/OutputSubsetOutputDatasetFacet"
 
 
+BaseSubsetDatasetFacet: TypeAlias = InputSubsetInputDatasetFacet | OutputSubsetOutputDatasetFacet
+
+
 @attr.define
 class Partition(RedactMixin):
     dimensions: dict[str, Any]
@@ -109,8 +105,16 @@ class Partition(RedactMixin):
 @attr.define
 class PartitionSubsetCondition(RedactMixin):
     partitions: list[Partition]
-    type: str = "partition"  # noqa: A003
+    type: Literal["partition"] = "partition"  # noqa: A003
 
     @staticmethod
     def _get_schema() -> str:
         return "https://openlineage.io/spec/facets/1-0-0/BaseSubsetDatasetFacet.json#/$defs/PartitionSubsetCondition"
+
+
+BaseSubsetCondition: TypeAlias = (
+    LocationSubsetCondition | PartitionSubsetCondition | BinarySubsetCondition | CompareSubsetCondition
+)
+"""
+The condition to define a subset
+"""
