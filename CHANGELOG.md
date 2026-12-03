@@ -22,6 +22,8 @@
 
 ### Fixed
 
+* **dbt: Keep parsing live-mode logs after a node fails to compile** [`#5223`](https://github.com/OpenLineage/OpenLineage/pull/5223) [@kacpermuda](https://github.com/kacpermuda)
+  *When a node failed before running any SQL, e.g. a generic test whose macro is undefined, `dbt-ol --consume-structured-logs` stopped parsing dbt's logs and aborted every open run, losing the rest of the run's lineage. The node is now reported as failed with dbt's error message and parsing continues.*
 * **dbt: Fix data tests reported on the wrong dataset or with missing details** [`#5211`](https://github.com/OpenLineage/OpenLineage/pull/5211) [@kacpermuda](https://github.com/kacpermuda)
   *Tests on seeds and snapshots now get their `dataQualityAssertions`, a `relationships` test is reported on the model it tests rather than on the model it references, a singular test that reads several models is reported on each of them (as in live mode) rather than on the last one, and a singular test that uses `ref()` gets the type, SQL, description and parameters in its `test` facet. Assertions also carry the test's `description`, compiled SQL (`content`, `contentType: sql`) and arguments (`params`), in live mode too. These new fields are only in the dataset's `facets`: the `inputFacets` copy the artifact processor still writes is kept for compatibility, will be dropped, and keeps only the fields it already had. Live mode tells a manifest from an earlier run apart by the `invocation_id` dbt stamps on it rather than by its file time, which was wrong when the filesystem clock differs from the host's.*
 * **Spark: parse dotted property keys of nested transports** [`#5117`](https://github.com/OpenLineage/OpenLineage/pull/5117) [@anshu1991](https://github.com/anshu1991)

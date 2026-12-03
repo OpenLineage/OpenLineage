@@ -1185,6 +1185,68 @@ def test_run_dbt_command(dbt_process_return_code, expected_processor_return_code
     assert expected_processor_return_code == processor.dbt_command_return_code
 
 
+@mock.patch("openlineage.common.provider.dbt.structured_logs.DbtStructuredLogsProcessor._run_dbt_command")
+def test_catchable_exception_without_sql_query_is_ignored(mock_dbt_run_command):
+    # dbt 1.5 to 1.12 log NodeStart, CatchableExceptionOnRun, NodeFinished and no SQLQuery for a node that
+    # fails to compile, e.g. a generic test whose macro is undefined
+    events_dir = CURRENT_DIR + "/postgres/events/logs/"
+    main_report, node_start, failed_node_finished = yaml.safe_load(
+        open(events_dir + "failed_NodeFinished.yaml")
+    )
+    _, _, sql_query, sql_query_status = yaml.safe_load(open(events_dir + "successful_SQLQueryStatus.yaml"))
+    _, command_completed = yaml.safe_load(open(events_dir + "successful_CommandCompleted.yaml"))
+    compilation_error = "Compilation Error in model stg_customers\n  'test_is_positive' is undefined"
+    catchable_exception = {
+        "data": {
+            "exc": compilation_error,
+            "exc_info": "Traceback (most recent call last): ...",
+            "node_info": {**node_start["data"]["node_info"], "node_status": "compiling"},
+        },
+        "info": {**node_start["info"], "name": "CatchableExceptionOnRun", "level": "debug"},
+    }
+    failed_node_finished["data"]["run_result"]["message"] = compilation_error
+    dbt_events = [
+        main_report,
+        node_start,
+        catchable_exception,
+        failed_node_finished,
+        node_start,
+        sql_query,
+        sql_query_status,
+        # the SQL query run is already closed: this one must not close it a second time
+        catchable_exception,
+        command_completed,
+    ]
+
+    def parsed():
+        processor.received_dbt_command_completed = True
+        return [json.dumps(dbt_event) for dbt_event in dbt_events]
+
+    mock_dbt_run_command.side_effect = parsed
+
+    processor = DbtStructuredLogsProcessor(
+        producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+        job_namespace="dbt-test-namespace",
+        project_dir=CURRENT_DIR,
+        target="postgres",
+        dbt_command_line=["dbt", "run", "..."],
+    )
+    processor.manifest_path = CURRENT_DIR + "/postgres/run/target/manifest.json"
+    ol_events = list(processor.parse())
+
+    assert [(event.eventType.value, event.job.name) for event in ol_events] == [
+        ("START", "dbt-run-jaffle_shop"),
+        ("START", "model.jaffle_shop.stg_customers"),
+        ("FAIL", "model.jaffle_shop.stg_customers"),
+        ("START", "model.jaffle_shop.stg_customers"),
+        ("START", "model.jaffle_shop.stg_customers.sql.1"),
+        ("COMPLETE", "model.jaffle_shop.stg_customers.sql.1"),
+        ("COMPLETE", "dbt-run-jaffle_shop"),
+    ]
+    assert ol_events[2].run.facets["errorMessage"].message == compilation_error
+    assert all("extractionError" not in event.run.facets for event in ol_events)
+
+
 # stands in for dbt: model_a starts and runs a query, then dbt logs an event dbt-ol can't parse (it has
 # no name), so parsing raises
 FAKE_DBT_SCRIPT = """

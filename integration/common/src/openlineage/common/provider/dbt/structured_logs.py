@@ -642,7 +642,14 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         # We are heavily relying here on the fact that sql events for sql executions for
         # given node are run sequentially, as there is no information in a log
         # event that would allow us to distinguish different sql events for a single model
-        sql_ol_run_event = self.node_id_to_sql_start_event[node_unique_id]
+        sql_ol_run_event = self.node_id_to_sql_start_event.pop(node_unique_id, None)
+        if sql_ol_run_event is None:
+            # dbt logs CatchableExceptionOnRun without a SQLQuery when a node fails before running any
+            # SQL, e.g. at compilation. The node's NodeFinished carries the error.
+            self.logger.debug(
+                "Ignoring %s for node %s: it has no open SQL query run", event["info"]["name"], node_unique_id
+            )
+            return None
 
         dbt_node_type = event["info"]["name"]
         run_state = RunState.OTHER
