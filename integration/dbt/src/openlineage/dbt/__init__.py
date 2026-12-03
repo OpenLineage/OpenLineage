@@ -36,6 +36,7 @@ from openlineage.common.provider.dbt.utils import (
     get_dbt_command,
     get_dbt_project_dir,
     get_parent_run_metadata,
+    is_freshness_command,
     is_truthy,
 )
 from openlineage.common.utils import (
@@ -384,11 +385,12 @@ def consume_local_artifacts(
     parent_run_metadata = get_parent_run_metadata()
     client = OpenLineageClient(source_code_location_dir=project_dir)
 
+    dbt_command_line = ["dbt", *args]
     processor = DbtLocalArtifactProcessor(
         producer=PRODUCER,
         target=target,
         target_path=target_path,
-        dbt_command_line=["dbt", *args],
+        dbt_command_line=dbt_command_line if is_freshness_command(dbt_command_line) else None,
         job_namespace=job_namespace,
         project_dir=project_dir,
         profile_name=profile_name,

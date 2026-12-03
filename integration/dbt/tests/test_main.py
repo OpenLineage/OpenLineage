@@ -515,6 +515,40 @@ def test_source_freshness_is_consumed_on_dbt_core_v1(argv, consume, monkeypatch)
     assert consumer.call_args.kwargs["args"][-2:] == ["source", "freshness"]
 
 
+@pytest.mark.parametrize(
+    "args, dbt_command_line",
+    [
+        (["run", "--profiles-dir", "profiles"], None),
+        (
+            ["source", "freshness", "--profiles-dir", "profiles"],
+            ["dbt", "source", "freshness", "--profiles-dir", "profiles"],
+        ),
+    ],
+)
+def test_consume_local_artifacts_gives_the_command_line_only_to_source_freshness(
+    args, dbt_command_line, monkeypatch
+):
+    from openlineage.dbt import consume_local_artifacts
+
+    processor_class = mock.MagicMock(side_effect=RuntimeError)
+    monkeypatch.setattr("openlineage.dbt.DbtLocalArtifactProcessor", processor_class)
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock())
+
+    with pytest.raises(RuntimeError):
+        consume_local_artifacts(
+            args=args,
+            target=None,
+            target_path=None,
+            project_dir="./",
+            profile_name=None,
+            model_selector=None,
+            models=[],
+        )
+
+    assert processor_class.call_args.kwargs["dbt_command_line"] == dbt_command_line
+
+
+
 def test_skip_parse_flag_is_removed_on_dbt_core_v1(monkeypatch):
     consume_local_artifacts = mock.MagicMock(return_value=0)
     monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume_local_artifacts)
