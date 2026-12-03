@@ -26,7 +26,13 @@ from openlineage.common.provider.dbt.facets import (
     ParentRunMetadata,
 )
 from openlineage.common.provider.dbt.local import DbtLocalArtifactProcessor
-from openlineage.common.provider.dbt.processor import Adapter, ModelNode, expected_from_test_config
+from openlineage.common.provider.dbt.processor import (
+    Adapter,
+    ModelNode,
+    dbt_test_content,
+    dbt_test_params,
+    expected_from_test_config,
+)
 from openlineage.common.provider.dbt.utils import (
     __version__ as openlineage_version,
 )
@@ -170,6 +176,18 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
     def invocation_id(self) -> str | None:
         return self._dbt_invocation_id
 
+    def _written_by_this_invocation(self, artifact: dict) -> bool:
+        """Whether a dbt artifact comes from this dbt invocation, going by the invocation_id dbt stamps on it.
+
+        dbt rewrites its artifacts on every invocation, so one with another invocation_id was left by an
+        earlier run. When either id is unknown there is nothing to tell them apart, so it counts as this one.
+        """
+        written_by = (artifact.get("metadata") or {}).get("invocation_id")
+        if not written_by or not self.invocation_id:
+            return True
+        # dbt Core v2 trace ids, used when its invocation_id is missing, are the same UUID without dashes.
+        return written_by.replace("-", "").lower() == self.invocation_id.replace("-", "").lower()
+
     @cached_property
     def profile(self):
         profile_dict = self.load_yaml_with_jinja(
@@ -209,8 +227,13 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
 
     @handle_keyerror
     def _get_assertion(
-        self, node_id: str, success: bool, num_failures: int | None = None
+        self,
+        node_id: str,
+        success: bool,
+        num_failures: int | None = None,
+        compiled_sql: str | None = None,
     ) -> dq.Assertion | None:
+        """The assertion of a data test; ``compiled_sql`` is the SQL it ran, when captured during the run."""
         manifest_test_node = self.compiled_manifest["nodes"][node_id]
         test_metadata = manifest_test_node.get("test_metadata")
         if test_metadata:
@@ -231,7 +254,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         actual = str(num_failures) if num_failures is not None else None
         expected = expected_from_test_config(config, severity) if num_failures is not None else None
 
-        return dq.Assertion(
+        assertion = dq.Assertion(
             assertion=name,
             name=manifest_test_node.get("name"),
             success=success,
@@ -239,13 +262,20 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
             severity=severity,
             actual=actual,
             expected=expected,
+            description=manifest_test_node.get("description") or None,
+            content=compiled_sql or dbt_test_content(manifest_test_node),
         )
+        if assertion.content:
+            assertion.contentType = "sql"
+        if params := dbt_test_params(manifest_test_node):
+            assertion.params = params
+        return assertion
 
     def _test_datasets_with_assertion(
-        self, test_node_id: str, success: bool, num_failures: int | None
+        self, test_node_id: str, success: bool, num_failures: int | None, compiled_sql: str | None = None
     ) -> list[InputDataset] | None:
         """The datasets a data test checks, each with the test's assertion; None when it has no assertion."""
-        assertion = self._get_assertion(test_node_id, success, num_failures)
+        assertion = self._get_assertion(test_node_id, success, num_failures, compiled_sql)
         if assertion is None:
             return None
         assertion_facet = dq.DataQualityAssertionsDatasetFacet(assertions=[assertion])
@@ -259,15 +289,17 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         ]
 
     def _singular_test_facet(
-        self, test_node_id: str, success: bool, num_failures: int | None
+        self, test_node_id: str, success: bool, num_failures: int | None, compiled_sql: str | None = None
     ) -> test_run.TestRunFacet | None:
         """The test facet of a singular test (a plain SQL file).
 
         Generic tests (not_null, unique, etc.) have test_metadata and are covered by the dataQualityAssertions
-        facet on the dataset they check.
+        facet on the dataset they check. ``compiled_sql`` is the SQL the test ran, when captured during the
+        run.
         """
         test_node = self._node_metadata(test_node_id)
-        if test_node.get("test_metadata") is not None:
+        # Without its manifest entry a generic test can't be told from a singular one.
+        if not test_node or test_node.get("test_metadata") is not None:
             return None
         config = test_node.get("config") or {}
         severity = (config.get("severity") or "error").lower()
@@ -275,8 +307,9 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
             name=test_node_id, status="pass" if success else "fail", severity=severity
         )
         test_execution.type = "singular"
-        test_execution.content = test_node.get("compiled_code") or test_node.get("raw_code")
-        test_execution.contentType = "sql"
+        if content := compiled_sql or dbt_test_content(test_node):
+            test_execution.content = content
+            test_execution.contentType = "sql"
         if description := test_node.get("description"):
             test_execution.description = description
         if num_failures is not None:

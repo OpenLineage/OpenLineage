@@ -278,6 +278,19 @@ def test_singular_test(build_jobs):
     assert (tests[0]["type"], tests[0]["status"], tests[0]["actual"]) == ("singular", "pass", "0")
 
 
+def test_tests_report_the_sql_that_ran(build_jobs):
+    # The manifest comes from `dbt parse`, so its test nodes hold Jinja; the SQL comes from CompiledCode.
+    singular = build_jobs["test.otel_jaffle.assert_positive_amounts"][-1]
+    expected = 'select * from "otel_jaffle"."main"."stg_orders" where amount <= 0'
+    assert singular["run"]["facets"]["test"]["tests"][0]["content"] == expected
+    assert _assertion([singular])["content"] == expected
+
+    generic = _assertion(build_jobs["test.otel_jaffle.not_null_stg_customers_customer_id.e2cfb1f9aa"])
+    assert "{{" not in generic["content"]
+    assert 'from "otel_jaffle"."main"."stg_customers"' in generic["content"]
+    assert generic["contentType"] == "sql"
+
+
 def test_unit_tests(build_jobs):
     passing = build_jobs["unit_test.otel_jaffle.stg_customers.ut_stg_customers_renames"]
     failing = build_jobs["unit_test.otel_jaffle.active_customers.ut_active_customers_wrong_expectation"]
@@ -323,6 +336,35 @@ def test_skip_parse_holds_final_events_for_the_end_of_run_manifest():
     unit_test = "unit_test.otel_jaffle.stg_customers.ut_stg_customers_renames"
     tested = finals[unit_test][1]["job"]["facets"]["dbt_node"]["tested_node_unique_id"]
     assert tested == "model.otel_jaffle.stg_customers"
+
+
+def test_end_of_run_manifest_from_another_invocation_is_not_used(tmp_path, caplog):
+    # dbt stamps each manifest with its invocation_id; one left by an earlier run must not be used.
+    manifest = json.loads((FIXTURES / "end_of_run_manifest.json").read_text())
+    manifest["metadata"]["invocation_id"] = "11111111-1111-1111-1111-111111111111"
+    stale = tmp_path / "manifest.json"
+    stale.write_text(json.dumps(manifest))
+    processor = make_processor(skip_parse=True)
+    processor.manifest_path = str(stale)
+
+    events = replay(processor, fixture_lines())
+
+    final = next(
+        e
+        for e in events
+        if e["job"]["name"] == "model.otel_jaffle.customer_totals" and e["eventType"] != "START"
+    )
+    assert final["inputs"] == []
+    assert processor._compiled_manifest == {}
+    # said once, with both ids, so empty inputs are explained
+    rejections = [
+        r.getMessage() for r in caplog.records if "written by another dbt invocation" in r.getMessage()
+    ]
+    assert rejections == [
+        f"End-of-run manifest {stale} was written by another dbt invocation "
+        "(11111111-1111-1111-1111-111111111111, this one is 01a1362d-e32a-7a10-8d04-62f853999b91); "
+        "skipping it to avoid stale dataset identities"
+    ]
 
 
 def test_skip_parse_without_end_of_run_manifest_still_closes_runs():

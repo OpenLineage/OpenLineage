@@ -1185,8 +1185,8 @@ def test_run_dbt_command(dbt_process_return_code, expected_processor_return_code
     assert expected_processor_return_code == processor.dbt_command_return_code
 
 
-# stands in for dbt: model_a starts and runs a query, then another dbt invocation sharing target/
-# is halfway through rewriting manifest.json, so loading the manifest on model_b's NodeStart raises
+# stands in for dbt: model_a starts and runs a query, then dbt logs an event dbt-ol can't parse (it has
+# no name), so parsing raises
 FAKE_DBT_SCRIPT = """
 import json, os, sys, time
 
@@ -1209,8 +1209,8 @@ log("MainReportVersion", {"version": "v1.12.6"})
 log("NodeStart", {"node_info": node_info("model_a")})
 log("SQLQuery", {"node_info": node_info("model_a"), "sql": "select 1"})
 time.sleep(0.5)
-with open(os.environ["FAKE_DBT_MANIFEST"], "w") as f:
-    f.write('{"metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json"}, "nod')
+with open(os.path.join(log_path, "dbt.log"), "a") as f:
+    f.write(json.dumps({"info": {"ts": "2026-01-01T00:00:00.000000Z"}, "data": {}}) + "\\n")
 log("NodeStart", {"node_info": node_info("model_b")})
 time.sleep(1)
 exit_code = int(os.environ["FAKE_DBT_EXIT_CODE"])
@@ -1232,7 +1232,6 @@ def test_parse_waits_for_dbt_after_event_parsing_error(
     fake_dbt = tmp_path / "dbt"
     fake_dbt.write_text(f"#!{sys.executable}\n{FAKE_DBT_SCRIPT}")
     fake_dbt.chmod(0o755)
-    monkeypatch.setenv("FAKE_DBT_MANIFEST", str(tmp_path / "manifest.json"))
     monkeypatch.setenv("FAKE_DBT_DONE", str(tmp_path / "done"))
     monkeypatch.setenv("FAKE_DBT_EXIT_CODE", str(dbt_exit_code))
 
@@ -1263,7 +1262,7 @@ def test_parse_waits_for_dbt_after_event_parsing_error(
         assert end.run.facets.get("parent") == start.run.facets.get("parent")
         error = end.run.facets["extractionError"].errors[0]
         assert error.errorMessage.startswith("Failed to parse a dbt log event")
-        assert "JSONDecodeError" in error.errorMessage
+        assert "KeyError" in error.errorMessage
 
 
 @pytest.mark.parametrize(
@@ -1553,6 +1552,23 @@ def test_validate_manifest_integrity_empty_manifest(caplog):
 ##################
 
 
+@pytest.fixture(autouse=True)
+def _fixture_manifests_count_as_this_invocation(request, monkeypatch):
+    """The recorded logs and manifests come from different dbt runs, so their invocation_ids never match.
+
+    Tests of that check request the ``real_invocation_check`` fixture to keep it.
+    """
+    if "real_invocation_check" not in request.fixturenames:
+        monkeypatch.setattr(
+            DbtStructuredLogsProcessor, "_written_by_this_invocation", lambda self, artifact: True
+        )
+
+
+@pytest.fixture
+def real_invocation_check():
+    """Keeps the invocation_id check that other tests turn off."""
+
+
 def _make_processor():
     return DbtStructuredLogsProcessor(
         producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
@@ -1567,7 +1583,6 @@ def test_artifact_written_triggers_manifest_load(monkeypatch):
     """ArtifactWritten with WritableManifest causes compiled_manifest to be populated."""
     processor = _make_processor()
     processor.manifest_path = CURRENT_DIR + "/postgres/run/target/manifest.json"
-    # No _dbt_started_at set — mtime guard is skipped, simulating ArtifactWritten path.
 
     artifact_written_event = json.dumps(
         {
@@ -1599,45 +1614,104 @@ def test_artifact_written_triggers_manifest_load(monkeypatch):
     assert "nodes" in processor._compiled_manifest
 
 
-def test_stale_manifest_mtime_guard_warns_and_skips(caplog, monkeypatch, tmp_path):
-    """compiled_manifest returns {} and warns when manifest mtime predates dbt start."""
-    import os
-    import shutil
+def _manifest_from_invocation(tmp_path, invocation_id):
+    manifest = json.loads(Path(CURRENT_DIR + "/postgres/run/target/manifest.json").read_text())
+    manifest["metadata"]["invocation_id"] = invocation_id
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    return path
 
+
+def test_manifest_from_another_invocation_is_skipped(caplog, tmp_path, real_invocation_check):
+    """compiled_manifest returns {} and warns when dbt's invocation_id in the manifest is not this run's."""
     processor = _make_processor()
+    processor.manifest_path = str(_manifest_from_invocation(tmp_path, "earlier-run"))
+    processor._dbt_invocation_id = "this-run"
 
-    # Write a manifest file then backdate its mtime.
-    stale_manifest = tmp_path / "manifest.json"
-    shutil.copy(CURRENT_DIR + "/postgres/run/target/manifest.json", stale_manifest)
-    old_time = 1000.0  # Unix epoch + 1000s — definitely older than any real run
-    os.utime(stale_manifest, (old_time, old_time))
+    with mock.patch.object(processor, "load_metadata", wraps=processor.load_metadata) as load:
+        assert processor.compiled_manifest == {}
+        # not read again until dbt rewrites it
+        assert processor.compiled_manifest == {}
 
-    processor.manifest_path = str(stale_manifest)
-    processor._dbt_started_at = old_time + 100.0  # started well after manifest was written
-
-    result = processor.compiled_manifest
-
-    assert result == {}
-    assert "predates this dbt invocation" in caplog.text
+    assert load.call_count == 1
+    assert "was written by another dbt invocation (earlier-run, this one is this-run)" in caplog.text
 
 
-def test_fresh_manifest_mtime_guard_loads_normally(monkeypatch, tmp_path):
-    """compiled_manifest loads normally when manifest mtime is after dbt start."""
-    import shutil
-    import time as time_mod
-
+def test_manifest_from_this_invocation_loads(tmp_path, real_invocation_check):
+    """compiled_manifest loads a manifest dbt wrote in this invocation."""
     processor = _make_processor()
+    processor.manifest_path = str(_manifest_from_invocation(tmp_path, "this-run"))
+    processor._dbt_invocation_id = "this-run"
 
-    fresh_manifest = tmp_path / "manifest.json"
-    shutil.copy(CURRENT_DIR + "/postgres/run/target/manifest.json", fresh_manifest)
+    assert "nodes" in processor.compiled_manifest
 
-    processor.manifest_path = str(fresh_manifest)
-    processor._dbt_started_at = time_mod.time() - 60.0  # started 60s ago; manifest is newer
 
-    result = processor.compiled_manifest
+def test_rewritten_manifest_is_read_again(tmp_path, real_invocation_check):
+    """A rejected manifest is loaded once dbt rewrites it for this invocation."""
+    processor = _make_processor()
+    path = _manifest_from_invocation(tmp_path, "earlier-run")
+    processor.manifest_path = str(path)
+    processor._dbt_invocation_id = "this-run"
+    assert processor.compiled_manifest == {}
 
-    assert result != {}
-    assert "nodes" in result
+    _manifest_from_invocation(tmp_path, "this-run")
+    os.utime(path, ns=(path.stat().st_mtime_ns + 1_000_000, path.stat().st_mtime_ns + 1_000_000))
+
+    assert "nodes" in processor.compiled_manifest
+
+
+def test_manifest_read_mid_write_is_retried(caplog, tmp_path, real_invocation_check):
+    """A manifest dbt is still writing gives {} and a warning, and is read again on the next access."""
+    processor = _make_processor()
+    path = tmp_path / "manifest.json"
+    path.write_text('{"metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json"')
+    processor.manifest_path = str(path)
+    processor._dbt_invocation_id = "this-run"
+
+    assert processor.compiled_manifest == {}
+    assert "Could not load manifest.json" in caplog.text
+    assert processor._rejected_manifest_state is None
+
+    _manifest_from_invocation(tmp_path, "this-run")
+    assert "nodes" in processor.compiled_manifest
+
+
+def test_artifact_written_reads_manifest_that_matches_rejected_state(tmp_path, real_invocation_check):
+    """dbt's ArtifactWritten makes the manifest be read even if its mtime and size match a rejected one."""
+    processor = _make_processor()
+    path = _manifest_from_invocation(tmp_path, "this-run")
+    processor.manifest_path = str(path)
+    processor._dbt_invocation_id = "this-run"
+    # As on a filesystem with coarse mtimes: the rewritten file looks like the rejected one.
+    stat = path.stat()
+    processor._rejected_manifest_state = (stat.st_mtime_ns, stat.st_size)
+    assert processor.compiled_manifest == {}
+
+    event = {
+        "data": {"artifact_path": str(path), "artifact_type": "WritableManifest"},
+        "info": {"name": "ArtifactWritten", "invocation_id": "this-run", "ts": "2024-01-01T00:00:00Z"},
+    }
+    assert processor._parse_structured_log_event(json.dumps(event)) is None
+
+    assert "nodes" in processor._compiled_manifest
+
+
+@pytest.mark.parametrize(
+    "written_by, this_run, expected",
+    [
+        ("01a1362d-e32a-7a10-8d04-62f853999b91", "01a1362d-e32a-7a10-8d04-62f853999b91", True),
+        # dbt Core v2 falls back to the trace id: the same UUID without dashes
+        ("01a1362d-e32a-7a10-8d04-62f853999b91", "01a1362de32a7a108d0462f853999b91", True),
+        ("01a1362d-e32a-7a10-8d04-62f853999b91", "11111111-e32a-7a10-8d04-62f853999b91", False),
+        (None, "this-run", True),
+        ("earlier-run", None, True),
+    ],
+)
+def test_written_by_this_invocation(written_by, this_run, expected, real_invocation_check):
+    processor = _make_processor()
+    processor._dbt_invocation_id = this_run
+
+    assert processor._written_by_this_invocation({"metadata": {"invocation_id": written_by}}) is expected
 
 
 def test_validate_manifest_integrity_missing_sections(caplog):
@@ -2842,3 +2916,188 @@ def test_source_freshness_events_from_structured_logs(mock_dbt_run_command):
         if event["job"]["facets"]["jobType"]["jobType"] == "SQL"
     }
     assert sql_parents == {event["job"]["name"] for event in source_events}
+
+
+class TestGetAssertionFields:
+    """Live mode fills the same assertion fields as the artifact processor."""
+
+    @pytest.fixture
+    def processor(self):
+        return DbtStructuredLogsProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="dbt-test-namespace",
+            project_dir=CURRENT_DIR,
+            target="postgres",
+            dbt_command_line=["dbt", "test"],
+        )
+
+    def test_description_content_and_params(self, processor):
+        processor._compiled_manifest = {
+            "nodes": {
+                "test.project.accepted_values_orders_status": {
+                    "name": "accepted_values_orders_status",
+                    "description": "Only known order statuses.",
+                    "compiled_code": "select status from orders where status not in ('placed')",
+                    "test_metadata": {
+                        "name": "accepted_values",
+                        "kwargs": {"column_name": "status", "values": ["placed"], "model": "ref('orders')"},
+                    },
+                    "config": {"severity": "ERROR"},
+                }
+            },
+            "sources": {},
+        }
+
+        assertion = processor._get_assertion("test.project.accepted_values_orders_status", success=True)
+
+        assert assertion.description == "Only known order statuses."
+        assert assertion.content == "select status from orders where status not in ('placed')"
+        assert assertion.contentType == "sql"
+        assert assertion.params == {"column_name": "status", "values": ["placed"]}
+
+
+class TestCompiledTestSql:
+    """The manifest loaded at the run start holds Jinja for tests; live mode reads the compiled file."""
+
+    GENERIC_ID = "test.project.not_null_orders_id.abc123"
+    SINGULAR_ID = "test.project.assert_positive_amounts"
+
+    @pytest.fixture
+    def processor(self, tmp_path):
+        processor = DbtStructuredLogsProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="dbt-test-namespace",
+            project_dir=CURRENT_DIR,
+            target="postgres",
+            dbt_command_line=["dbt", "test"],
+        )
+        processor.manifest_path = str(tmp_path / "target" / "manifest.json")
+        processor._compiled_manifest = {
+            "nodes": {
+                # As in the manifest dbt writes at the start of the run: no compiled_code yet.
+                self.GENERIC_ID: {
+                    "name": "not_null_orders_id",
+                    "package_name": "project",
+                    "original_file_path": "models/schema.yml",
+                    # dbt hashes long test names, so the file name comes from `path`, not the node name.
+                    "path": "not_null_orders_id_abc123.sql",
+                    "compiled_code": None,
+                    "raw_code": "{{ test_not_null(**_dbt_generic_test_kwargs) }}",
+                    "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}},
+                    "config": {"severity": "ERROR"},
+                },
+                self.SINGULAR_ID: {
+                    "name": "assert_positive_amounts",
+                    "package_name": "project",
+                    "original_file_path": "tests/assert_positive_amounts.sql",
+                    "path": "assert_positive_amounts.sql",
+                    "compiled_code": None,
+                    "raw_code": "select * from {{ ref('orders') }} where amount <= 0",
+                    "test_metadata": None,
+                    "config": {},
+                    "depends_on": {"nodes": []},
+                    "database": "mydb",
+                    "schema": "myschema",
+                    "alias": "assert_positive_amounts",
+                    "columns": {},
+                    "unique_id": "test.project.assert_positive_amounts",
+                    "fqn": ["project", "assert_positive_amounts"],
+                },
+            },
+            "sources": {},
+            "parent_map": {self.SINGULAR_ID: []},
+        }
+        # as if dbt logged WritingInjectedSQLForNode for both tests in this run
+        processor._compiled_this_run.update({self.GENERIC_ID, self.SINGULAR_ID})
+        return processor
+
+    @staticmethod
+    def _write_compiled(tmp_path, relative_path, sql):
+        compiled = tmp_path / "target" / "compiled" / "project" / relative_path
+        compiled.parent.mkdir(parents=True, exist_ok=True)
+        compiled.write_text(sql, encoding="utf-8")
+        return compiled
+
+    def test_generic_test_is_read_from_directory_named_after_its_file(self, processor, tmp_path):
+        self._write_compiled(
+            tmp_path,
+            "models/schema.yml/not_null_orders_id_abc123.sql",
+            "select id from orders where id is null",
+        )
+
+        assert processor._compiled_test_sql(self.GENERIC_ID) == "select id from orders where id is null"
+        assertion = processor._get_assertion(
+            self.GENERIC_ID, True, compiled_sql=processor._compiled_test_sql(self.GENERIC_ID)
+        )
+        assert assertion.content == "select id from orders where id is null"
+
+    def test_singular_test_is_read_from_its_own_path(self, processor, tmp_path):
+        self._write_compiled(
+            tmp_path, "tests/assert_positive_amounts.sql", "select * from orders where amount <= 0"
+        )
+
+        assert processor._compiled_test_sql(self.SINGULAR_ID) == "select * from orders where amount <= 0"
+
+    def test_node_finished_uses_compiled_sql(self, processor, tmp_path):
+        self._write_compiled(
+            tmp_path, "tests/assert_positive_amounts.sql", "select * from orders where amount <= 0"
+        )
+        processor.node_id_to_ol_run_id = {self.SINGULAR_ID: DUMMY_UUID_4}
+        processor.dbt_run_metadata = mock.MagicMock()
+        event = {
+            "info": {"name": "NodeFinished", "ts": "2024-01-01T00:00:01.000000Z"},
+            "data": {
+                "node_info": {
+                    "unique_id": self.SINGULAR_ID,
+                    "node_name": "assert_positive_amounts",
+                    "resource_type": "test",
+                    "node_status": "pass",
+                    "node_started_at": "2024-01-01T00:00:00.000000Z",
+                    "node_finished_at": "2024-01-01T00:00:01.000000Z",
+                },
+                "run_result": {"message": "", "adapter_response": {}, "num_failures": 0},
+            },
+        }
+
+        result = ol_event_to_dict(processor.parse_node_finished_event(event))
+
+        assert (
+            result["run"]["facets"]["test"]["tests"][0]["content"] == "select * from orders where amount <= 0"
+        )
+
+    def test_file_not_written_in_this_run_is_ignored(self, processor, tmp_path):
+        # dbt writes no file for a test it skips, so one left by an earlier run must not be reported.
+        self._write_compiled(tmp_path, "tests/assert_positive_amounts.sql", "select * from old_orders")
+        processor._compiled_this_run.clear()
+
+        assert processor._compiled_test_sql(self.SINGULAR_ID) is None
+
+    def test_writing_event_marks_the_file_as_written_in_this_run(self, processor, tmp_path):
+        self._write_compiled(tmp_path, "tests/assert_positive_amounts.sql", "select * from orders")
+        processor._compiled_this_run.clear()
+        event = {
+            "info": {"name": "WritingInjectedSQLForNode", "ts": "2024-01-01T00:00:00.000000Z"},
+            "data": {"node_info": {"unique_id": self.SINGULAR_ID, "resource_type": "test"}},
+        }
+
+        assert processor._parse_structured_log_event(json.dumps(event)) is None
+        assert processor._compiled_test_sql(self.SINGULAR_ID) == "select * from orders"
+
+    def test_missing_file_or_node_gives_none(self, processor):
+        assert processor._compiled_test_sql(self.SINGULAR_ID) is None
+        assert processor._compiled_test_sql("test.project.not_in_manifest") is None
+
+    def test_no_singular_test_facet_without_manifest_entry(self, processor):
+        # e.g. the manifest was rejected: a generic test must not be reported as a singular one
+        processor._compiled_manifest = {}
+
+        assert processor._singular_test_facet(self.GENERIC_ID, success=True, num_failures=0) is None
+
+    def test_singular_test_facet_without_sql_has_no_content_type(self, processor):
+        processor._compiled_manifest["nodes"][self.SINGULAR_ID]["raw_code"] = None
+
+        facet = processor._singular_test_facet(self.SINGULAR_ID, success=True, num_failures=0)
+
+        assert facet is not None
+        assert facet.tests[0].content is None
+        assert facet.tests[0].contentType is None
