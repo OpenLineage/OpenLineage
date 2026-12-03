@@ -16,8 +16,8 @@ ext {
     junit5Version = '5.14.4'
     mockitoVersion = '4.11.0'
     lombokVersion = '1.18.30'
-    micrometerVersion = '1.14.1'
-    postgresqlVersion = "42.7.14"
+    micrometerVersion = '1.18.0'
+    postgresqlVersion = "42.7.15"
 
     sparkProp = project.findProperty('spark.version').toString()
     // compile against a Spark 3 version when the build targets one this module doesn't compile with
