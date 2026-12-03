@@ -15,7 +15,6 @@ from typing import Any
 from datamodel_code_generator import DataModelType, PythonVersion  # type: ignore[import-not-found]
 from datamodel_code_generator.imports import Import  # type: ignore[import-not-found]
 from datamodel_code_generator.model import get_data_model_types  # type: ignore[import-not-found]
-from datamodel_code_generator.model import pydantic as pydantic_model
 from datamodel_code_generator.parser import LiteralType  # type: ignore[import-not-found]
 from datamodel_code_generator.parser.jsonschema import JsonSchemaParser  # type: ignore[import-not-found]
 from datamodel_code_generator.types import Types  # type: ignore[import-not-found]
@@ -167,6 +166,7 @@ def parse_and_generate(
             use_schema_description=True,
             field_constraints=True,
             enum_field_as_literal=LiteralType.One,
+            use_one_literal_as_default=True,
             use_union_operator=True,
             use_standard_collections=True,
             base_class="openlineage.client.utils.RedactMixin",
@@ -189,7 +189,7 @@ def parse_and_generate(
 
         # keep information about uuid and date-time formats
         # this is going to be changed back to str type hint in jinja template
-        data_type_manager: pydantic_model.DataTypeManager = parser.data_type_manager
+        data_type_manager = parser.data_type_manager
         uuid_type = copy.deepcopy(data_type_manager.type_map[Types.uuid])
         uuid_type.type = "uuid"
         data_type_manager.type_map[Types.uuid] = uuid_type
@@ -254,6 +254,8 @@ def format_and_save_output(
         if header:
             tmpfile.write(header + "\n")
         output = output.replace("from .OpenLineage", "from openlineage.client.generated.base")
+        # the placeholder root model used to parse the spec is rendered as a type alias; drop it
+        output = re.sub(r"^ClassToBeSkipped(?::\s*TypeAlias)?\s*=.*\n", "", output, flags=re.MULTILINE)
         # types used only as generic args (e.g. dict[str, OpenLineage.JobFacet]) get a qualified
         # "from . import OpenLineage" import instead of a direct one; rewrite to match. PascalCase-only
         # so we don't touch the "OpenLineage.json" substring in schema URL string literals.
