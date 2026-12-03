@@ -276,6 +276,7 @@ def test_singular_test(build_jobs):
     events = build_jobs["test.otel_jaffle.assert_positive_amounts"]
     tests = events[-1]["run"]["facets"]["test"]["tests"]
     assert (tests[0]["type"], tests[0]["status"], tests[0]["actual"]) == ("singular", "pass", "0")
+    assert tests[0]["name"] == "assert_positive_amounts"
 
 
 def test_tests_report_the_sql_that_ran(build_jobs):

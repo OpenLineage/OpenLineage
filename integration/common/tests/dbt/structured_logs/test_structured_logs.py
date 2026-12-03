@@ -2246,16 +2246,14 @@ class TestGetAssertionSeverity:
         assert assertion.column == "name"
         assert assertion.severity == "warn"
 
-    def test_severity_none_when_not_in_config(self, processor):
-        """Test that severity is None when not present in config."""
+    @pytest.mark.parametrize("node", [{"config": {}}, {}], ids=["no-severity", "no-config"])
+    def test_severity_defaults_to_error(self, processor, node):
+        """Severity falls back to dbt's default, error, when it is not configured."""
         processor._compiled_manifest = {
             "nodes": {
                 "test.project.test_unique_model_id": {
-                    "test_metadata": {
-                        "name": "unique",
-                        "kwargs": {"column_name": "id"},
-                    },
-                    "config": {},  # No severity
+                    "test_metadata": {"name": "unique", "kwargs": {"column_name": "id"}},
+                    **node,
                 }
             },
             "sources": {},
@@ -2264,27 +2262,7 @@ class TestGetAssertionSeverity:
         assertion = processor._get_assertion("test.project.test_unique_model_id", success=True)
 
         assert assertion is not None
-        assert assertion.severity is None
-
-    def test_severity_none_when_config_missing(self, processor):
-        """Test that severity is None when config key is missing entirely."""
-        processor._compiled_manifest = {
-            "nodes": {
-                "test.project.test_unique_model_id": {
-                    "test_metadata": {
-                        "name": "unique",
-                        "kwargs": {"column_name": "id"},
-                    },
-                    # No config key at all
-                }
-            },
-            "sources": {},
-        }
-
-        assertion = processor._get_assertion("test.project.test_unique_model_id", success=True)
-
-        assert assertion is not None
-        assert assertion.severity is None
+        assert assertion.severity == "error"
 
 
 class TestGetAssertionSingularTests:
@@ -2317,7 +2295,9 @@ class TestGetAssertionSingularTests:
         assertion = processor._get_assertion("test.project.assert_no_future_dates", success=True)
 
         assert assertion is not None
-        assert assertion.assertion == "assert_no_future_dates"
+        # The classification of a singular test is "singular"; its name is in `name`.
+        assert assertion.assertion == "singular"
+        assert assertion.name == "assert_no_future_dates"
         assert assertion.success is True
         assert assertion.column is None
         assert assertion.severity == "error"
@@ -2998,9 +2978,9 @@ class TestCompiledTestSql:
 
         result = ol_event_to_dict(processor.parse_node_finished_event(event))
 
-        assert (
-            result["run"]["facets"]["test"]["tests"][0]["content"] == "select * from orders where amount <= 0"
-        )
+        (execution,) = result["run"]["facets"]["test"]["tests"]
+        assert execution["content"] == "select * from orders where amount <= 0"
+        assert (execution["name"], execution["type"]) == ("assert_positive_amounts", "singular")
 
     def test_file_not_written_in_this_run_is_ignored(self, processor, tmp_path):
         # dbt writes no file for a test it skips, so one left by an earlier run must not be reported.
@@ -3038,3 +3018,104 @@ class TestCompiledTestSql:
         assert facet is not None
         assert facet.tests[0].content is None
         assert facet.tests[0].contentType is None
+
+
+class TestLiveTestDescription:
+    """Live mode describes a data test like the artifact processor: classification, name, severity, column."""
+
+    SINGULAR_ID = "test.project.assert_positive_amounts"
+
+    @pytest.fixture
+    def processor(self):
+        processor = DbtStructuredLogsProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="dbt-test-namespace",
+            project_dir=CURRENT_DIR,
+            target="postgres",
+            dbt_command_line=["dbt", "test"],
+        )
+        processor._compiled_manifest = {"nodes": {}, "sources": {}}
+        return processor
+
+    def _add(self, processor, node_id, **node):
+        processor._compiled_manifest["nodes"][node_id] = {"package_name": "project", **node}
+
+    @pytest.mark.parametrize(
+        "test_metadata, macros, expected",
+        [
+            pytest.param(
+                {"name": "not_null", "namespace": None}, ["macro.dbt.test_not_null"], "not_null", id="core"
+            ),
+            pytest.param(
+                {"name": "accepted_range", "namespace": None},
+                ["macro.dbt_utils.test_accepted_range"],
+                "dbt_utils.accepted_range",
+                id="package-test-without-prefix",
+            ),
+        ],
+    )
+    def test_generic_test_classification(self, processor, test_metadata, macros, expected):
+        node = {
+            "name": "t",
+            "test_metadata": {**test_metadata, "kwargs": {"column_name": "id"}},
+            "config": {},
+        }
+        if macros is not None:
+            node["depends_on"] = {"macros": macros}
+        self._add(processor, "test.project.t", **node)
+
+        assertion = processor._get_assertion("test.project.t", success=True)
+
+        assert (assertion.assertion, assertion.name) == (expected, "t")
+
+    @pytest.mark.parametrize(
+        "test_metadata, column_name, expected",
+        [
+            pytest.param({"name": "not_null", "kwargs": {"column_name": "id"}}, None, "id", id="from-kwargs"),
+            pytest.param({"name": "not_null", "kwargs": {}}, "id", "id", id="falls-back-to-node-column"),
+            pytest.param(None, None, None, id="singular"),
+        ],
+    )
+    def test_column(self, processor, test_metadata, column_name, expected):
+        self._add(processor, "test.project.t", name="t", test_metadata=test_metadata, column_name=column_name)
+
+        assert processor._get_assertion("test.project.t", success=True).column == expected
+
+    @pytest.mark.parametrize(
+        "config, expected",
+        [
+            pytest.param({"severity": "WARN"}, "warn", id="warn"),
+            pytest.param(None, "error", id="null-config"),
+        ],
+    )
+    def test_singular_test_facet_and_assertion_agree(self, processor, config, expected):
+        self._add(
+            processor, self.SINGULAR_ID, name="assert_positive_amounts", test_metadata=None, config=config
+        )
+
+        (execution,) = processor._singular_test_facet(self.SINGULAR_ID, success=False, num_failures=4).tests
+        assertion = processor._get_assertion(self.SINGULAR_ID, success=False, num_failures=4)
+
+        assert (execution.type, execution.name, execution.severity) == (
+            "singular",
+            "assert_positive_amounts",
+            expected,
+        )
+        assert (assertion.assertion, assertion.name, assertion.severity) == (
+            execution.type,
+            execution.name,
+            execution.severity,
+        )
+        assert (assertion.expected, assertion.actual) == (execution.expected, execution.actual) == ("0", "4")
+
+    def test_singular_test_facet_name_falls_back_to_unique_id(self, processor):
+        self._add(processor, self.SINGULAR_ID, test_metadata=None, config={})
+
+        (execution,) = processor._singular_test_facet(self.SINGULAR_ID, success=True, num_failures=0).tests
+
+        assert execution.name == self.SINGULAR_ID
+
+    def test_generic_test_has_no_singular_test_facet(self, processor):
+        self._add(processor, "test.project.t", name="t", test_metadata={"name": "not_null"}, config={})
+
+        assert processor._singular_test_facet("test.project.t", success=True, num_failures=0) is None
