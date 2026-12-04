@@ -6,8 +6,15 @@ import sys
 from unittest import mock
 
 import pytest
+from openlineage.client.event_v2 import RunState
 from openlineage.common.provider.dbt.utils import CONSUME_STRUCTURED_LOGS_COMMAND_OPTION, PRODUCER
-from openlineage.dbt import consume_otel, consume_structured_logs, emit_live_events, main
+from openlineage.dbt import (
+    consume_otel,
+    consume_structured_logs,
+    emit_live_events,
+    get_return_code_from_run_results,
+    main,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -187,6 +194,107 @@ def _setup_local_artifacts_mocks(monkeypatch, env):
     monkeypatch.setattr("openlineage.dbt.subprocess.Popen", mock.MagicMock(return_value=process_mock))
 
     return mock_processor
+
+
+def _run_results(*results):
+    return {"results": [{"unique_id": uid, "status": status} for uid, status in results]}
+
+
+@pytest.mark.parametrize(
+    "results, expected",
+    [
+        ([("model.p.a", "success"), ("test.p.t", "pass")], 0),
+        # warn does not fail a dbt run
+        ([("model.p.a", "success"), ("test.p.t", "warn")], 0),
+        ([("model.p.a", "success"), ("model.p.b", "error")], 1),
+        ([("test.p.t", "pass"), ("test.p.u", "fail")], 1),
+        ([("model.p.a", "runtime error")], 1),
+        # microbatch model where some batches failed
+        ([("model.p.a", "partial success")], 1),
+        # dbt counts skipped nodes as failures, except exposures
+        ([("model.p.a", "success"), ("model.p.b", "skipped")], 1),
+        ([("model.p.a", "success"), ("exposure.p.dashboard", "skipped")], 0),
+        ([("model.p.a", "no-op")], 0),
+        ([], 0),
+    ],
+)
+def test_get_return_code_from_run_results(results, expected):
+    assert get_return_code_from_run_results(_run_results(*results)) == expected
+
+
+def _send_events(tmp_path, monkeypatch, run_results=None, parse_error=None):
+    """Run consume_local_artifacts in send-events mode with parse() mocked to load run_results."""
+    from openlineage.dbt import consume_local_artifacts
+
+    processor = _setup_local_artifacts_mocks(monkeypatch, {"OPENLINEAGE_NAMESPACE": "dbt"})
+    path = tmp_path / "run_results.json"
+    path.write_text("{}")
+    processor.run_result_path = str(path)
+
+    def parse():
+        processor.run_results = run_results
+        if parse_error:
+            raise parse_error
+        return mock.MagicMock(events=mock.MagicMock(return_value=[]))
+
+    processor.parse.side_effect = parse
+    client = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock(return_value=client))
+    popen = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.subprocess.Popen", popen)
+
+    return_code = consume_local_artifacts(
+        args=["send-events"],
+        target=None,
+        target_path=None,
+        project_dir="./",
+        profile_name=None,
+        model_selector=None,
+        models=[],
+    )
+    assert not popen.called
+    emitted = [call.args[0].eventType for call in client.emit.call_args_list]
+    return return_code, emitted
+
+
+@pytest.mark.parametrize(
+    "results, expected_return_code, expected_event_type",
+    [
+        ([("model.p.a", "success"), ("model.p.b", "error")], 1, RunState.FAIL),
+        ([("model.p.a", "partial success")], 1, RunState.FAIL),
+        ([("model.p.a", "success"), ("test.p.t", "warn")], 0, RunState.COMPLETE),
+    ],
+)
+def test_send_events_return_code_follows_run_results(
+    tmp_path, monkeypatch, results, expected_return_code, expected_event_type
+):
+    """send-events does not run dbt, so the exit code and the wrapping event
+    have to come from the run_results.json that parse() loaded."""
+    return_code, emitted = _send_events(tmp_path, monkeypatch, _run_results(*results))
+
+    assert return_code == expected_return_code
+    assert emitted == [RunState.START, expected_event_type]
+
+
+def test_send_events_return_code_for_unsupported_command(tmp_path, monkeypatch):
+    from openlineage.common.provider.dbt import UnsupportedDbtCommand
+
+    return_code, emitted = _send_events(
+        tmp_path,
+        monkeypatch,
+        _run_results(("model.p.a", "error")),
+        parse_error=UnsupportedDbtCommand("Not recognized run command compile"),
+    )
+
+    assert return_code == 1
+    assert emitted == [RunState.START, RunState.FAIL]
+
+
+def test_send_events_unreadable_run_results_is_not_silent(tmp_path, monkeypatch):
+    """A broken run_results.json fails in parse(), the one place it is read, instead of
+    quietly turning into exit code 0 first."""
+    with pytest.raises(json.JSONDecodeError):
+        _send_events(tmp_path, monkeypatch, parse_error=json.JSONDecodeError("Expecting value", "", 0))
 
 
 def test_consume_local_artifacts_propagates_root_parent_metadata(monkeypatch):
