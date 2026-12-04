@@ -239,6 +239,9 @@ class DbtArtifactProcessor:
         # Populated by parse(); retained so manifest-declared exposures can be indexed
         # and attached to the datasets they depend on.
         self.manifest: dict[str, Any] = {}
+        # Populated by parse(), so callers can use the same run_results.json the events
+        # came from (for example to work out dbt's exit code) without reading it again.
+        self.run_results: dict[str, Any] = {}
 
     @property
     def dbt_run_metadata(self):
@@ -257,6 +260,7 @@ class DbtArtifactProcessor:
         """
         manifest, run_result, profile, catalog = self.get_dbt_metadata()
         self.manifest = manifest
+        self.run_results = run_result
         self.manifest_version = self.get_schema_version(manifest)
 
         self.run_metadata = run_result["metadata"]
@@ -792,57 +796,49 @@ class DbtArtifactProcessor:
         output: OutputDataset | None,
         error_message: str | None = None,
     ) -> DbtRunResult | None:
-        start = RunEvent(
-            eventType=RunState.START,
-            eventTime=started_at,
-            run=run,
-            job=job,
-            producer=self.producer,
-            inputs=inputs,
-            outputs=[output] if output else [],
-        )
+        outputs = [output] if output else []
+        start = self._event(RunState.START, started_at, run, job, inputs, outputs)
         if status == "success":
             return DbtRunResult(
                 start,
-                complete=RunEvent(
-                    eventType=RunState.COMPLETE,
-                    eventTime=completed_at,
-                    run=run,
-                    job=job,
-                    producer=self.producer,
-                    inputs=inputs,
-                    outputs=[output] if output else [],
-                ),
+                complete=self._event(RunState.COMPLETE, completed_at, run, job, inputs, outputs),
             )
         elif status == "error":
+            extra_run_facets: dict[str, RunFacet] = {}
+            if error_message:
+                extra_run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
+                    message=error_message, programmingLanguage="sql"
+                )
             return DbtRunResult(
                 start,
-                fail=RunEvent(
-                    eventType=RunState.FAIL,
-                    eventTime=completed_at,
-                    run=self._with_error_message(run, error_message),
-                    job=job,
-                    producer=self.producer,
-                    inputs=inputs,
-                    outputs=[],
-                ),
+                fail=self._event(RunState.FAIL, completed_at, run, job, inputs, [], extra_run_facets),
             )
         else:
             # Should not happen?
             raise ValueError(f"Run status was {status}, should be in ['success', 'skipped', 'error']")
 
-    @staticmethod
-    def _with_error_message(run: Run, error_message: str | None) -> Run:
-        """Copy of the run with an errorMessage facet. The START event keeps the original run."""
-        if not error_message:
-            return run
-        facets = {
-            **(run.facets or {}),
-            "errorMessage": error_message_run.ErrorMessageRunFacet(
-                message=error_message, programmingLanguage="sql"
-            ),
-        }
-        return Run(runId=run.runId, facets=facets)
+    def _event(
+        self,
+        event_type: RunState,
+        event_time: str,
+        run: Run,
+        job: Job,
+        inputs: list[InputDataset],
+        outputs: list[OutputDataset],
+        extra_run_facets: dict[str, RunFacet] | None = None,
+    ) -> RunEvent:
+        # Each event gets its own Run and Job with its own facets dict. The client adds facets
+        # in place during emit(), so shared objects would leak them from START into COMPLETE/FAIL
+        # (same as apache/airflow#73655).
+        return RunEvent(
+            eventType=event_type,
+            eventTime=event_time,
+            run=Run(runId=run.runId, facets={**(run.facets or {}), **(extra_run_facets or {})}),
+            job=Job(namespace=job.namespace, name=job.name, facets=dict(job.facets or {})),
+            producer=self.producer,
+            inputs=inputs,
+            outputs=outputs,
+        )
 
     def node_to_dataset(
         self,

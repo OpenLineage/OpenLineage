@@ -3,7 +3,6 @@
 # Copyright 2018-2026 contributors to the OpenLineage project
 # SPDX-License-Identifier: Apache-2.0
 
-import json
 import logging
 import logging.config
 import os
@@ -365,19 +364,23 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
     return return_code
 
 
-def get_return_code_from_run_results(run_result_path: str) -> int:
+def get_return_code_from_run_results(run_results: dict) -> int:
     """Work out dbt's exit code from run_results.json, for when dbt was not run by dbt-ol.
 
-    Like dbt, a result of error, fail or runtime error means exit code 1. warn does not. If the file
-    can't be read there is nothing to go on, so the exit code stays 0.
+    Mirrors dbt's interpret_results (dbt/task/runnable.py): any error, fail, runtime error or
+    partial success result, or any skipped result other than an exposure, means exit code 1.
+    warn does not.
+
+    run_results.json does not store the exit code itself, so this is a best guess. If dbt crashed
+    (exit code 2), the file can be partial or left over from an earlier run, and we can't tell.
     """
-    try:
-        with open(run_result_path, encoding="utf-8") as f:
-            results = json.load(f)["results"]
-        failed = any(result["status"] in {"error", "fail", "runtime error"} for result in results)
-    except (OSError, ValueError, KeyError, TypeError):
-        return 0
-    return 1 if failed else 0
+    for result in run_results.get("results") or []:
+        status = result.get("status")
+        if status in {"error", "fail", "runtime error", "partial success"}:
+            return 1
+        if status == "skipped" and not str(result.get("unique_id", "")).startswith("exposure."):
+            return 1
+    return 0
 
 
 def consume_local_artifacts(
@@ -466,7 +469,9 @@ def consume_local_artifacts(
             return_code = process.wait()
     else:
         logger.warning("Sending events for the last run without running the job")
-        return_code = get_return_code_from_run_results(processor.run_result_path)
+        # dbt was not run here, so the exit code is worked out from run_results.json below,
+        # after parse() has read it. If the file is missing, no events are sent and this stays 0.
+        return_code = 0
 
     # If run_result has modification time before dbt command
     # or does not exist, do not emit dbt events.
@@ -489,6 +494,9 @@ def consume_local_artifacts(
         # log exception message
         logger.info(e)
         events = []
+
+    if force_send_events:
+        return_code = get_return_code_from_run_results(processor.run_results)
 
     if return_code == 0:
         terminal_event = dbt_run_event_end(
