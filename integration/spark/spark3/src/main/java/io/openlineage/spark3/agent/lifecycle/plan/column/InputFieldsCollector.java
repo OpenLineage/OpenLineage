@@ -157,6 +157,9 @@ public class InputFieldsCollector {
       // implemented in
       // io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelLineageUtils.collectInputsAndExpressionDependencies
       // requires merging multiple LogicalPlans
+    } else if (CteRelations.isReference(node)) {
+      // not a dataset: inputs are collected from the matching CTERelationDef, and the reference
+      // is linked to it in ExpressionDependencyCollector
     } else if (node instanceof OneRowRelation
         || node instanceof LocalRelation
         || node instanceof ExternalRDD
