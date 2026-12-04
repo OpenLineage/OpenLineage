@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.catalog.CatalogTable;
@@ -221,7 +222,7 @@ public class InputFieldsCollector {
     List<DatasetIdentifier> inputDatasets = new ArrayList<DatasetIdentifier>();
     List<Path> paths = getRelationPaths(context, relation);
 
-    for (Path p : paths) {
+    for (Path p : normalizeRootPaths(context, relation, paths)) {
       inputDatasets.add(PathUtils.fromURI(p.toUri()));
     }
 
@@ -247,6 +248,32 @@ public class InputFieldsCollector {
     } catch (Exception e) {
       log.debug("Unable to resolve relation paths, using root paths: {}", e.getMessage());
       return rootPaths;
+    }
+  }
+
+  /*
+   * Wildcard reads expand the glob into individual part files, and the dataset-level
+   * collector (LogicalRelationDatasetBuilder) normalizes those root paths back to their
+   * parent directories. Column lineage must reference the same directory dataset as the
+   * inputs of the event, so apply the same normalization here. Single root paths are
+   * kept as-is, matching isSingleFileRelation handling of the dataset-level collector.
+   */
+  private static List<Path> normalizeRootPaths(
+      ColumnLevelLineageContext context, HadoopFsRelation relation, List<Path> paths) {
+    if (paths.size() <= 1) {
+      return paths;
+    }
+    try {
+      Configuration hadoopConfig =
+          context
+              .getOlContext()
+              .getSparkSession()
+              .map(s -> s.sessionState().newHadoopConfWithOptions(relation.options()))
+              .orElseGet(Configuration::new);
+      return PlanUtils.getDirectoryPaths(paths, hadoopConfig);
+    } catch (Exception e) {
+      log.warn("Unable to normalize input paths for column lineage: {}", e.getMessage());
+      return paths;
     }
   }
 
