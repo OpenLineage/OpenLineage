@@ -20,14 +20,17 @@ import org.apache.spark.SparkConf;
  * Utilities for detecting and building dataset identifiers for AWS S3 Tables. S3 Tables can be
  * reached from Spark in several configurations (native {@code S3TablesCatalog}, Iceberg REST
  * pointing at the S3 Tables endpoint, Iceberg REST pointing at the Glue Iceberg endpoint with S3
- * Tables federation, and Iceberg {@code GlueCatalog} against the federated catalog). This utility
- * builds an {@code arn:aws:s3tables:<region>:<account>:bucket/<bucket-name>} identifier instead of
- * exposing internal catalog implementation details.
+ * Tables federation, and Iceberg Glue catalogs ({@code GlueCatalog} or {@code type=glue}) against
+ * the federated catalog). This utility builds an {@code
+ * arn:aws:s3tables:<region>:<account>:bucket/<bucket-name>} identifier instead of exposing internal
+ * catalog implementation details.
  */
 @Slf4j
 @UtilityClass
 public class S3TablesUtils {
   private static final String CATALOG_IMPL_KEY = "catalog-impl";
+  private static final String TYPE_KEY = "type";
+  private static final String GLUE_CATALOG_TYPE = "glue";
   private static final String WAREHOUSE_KEY = "warehouse";
   private static final String URI_KEY = "uri";
   private static final String GLUE_ID_KEY = "glue.id";
@@ -74,7 +77,7 @@ public class S3TablesUtils {
       }
     }
 
-    if (impl != null && impl.endsWith(GLUE_CATALOG_SUFFIX)) {
+    if (isGlueCatalogConfig(catalogConf, impl)) {
       String glueId = catalogConf.get(GLUE_ID_KEY);
       if (glueId != null && FEDERATION_ID.matcher(glueId).matches()) {
         return true;
@@ -113,6 +116,18 @@ public class S3TablesUtils {
   }
 
   // ----- internals -----
+
+  /**
+   * Returns true when the catalog resolves to Glue: an explicit {@code catalog-impl} wins over
+   * {@code type} (mirroring Iceberg {@code CatalogUtil}), so {@code type=glue} applies only when
+   * {@code catalog-impl} is absent.
+   */
+  private static boolean isGlueCatalogConfig(Map<String, String> catalogConf, String impl) {
+    if (impl != null) {
+      return impl.endsWith(GLUE_CATALOG_SUFFIX);
+    }
+    return GLUE_CATALOG_TYPE.equalsIgnoreCase(catalogConf.get(TYPE_KEY));
+  }
 
   private static Optional<BucketInfo> extractBucketFromCatalogConf(Map<String, String> conf) {
     if (conf == null) {
