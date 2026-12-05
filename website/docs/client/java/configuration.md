@@ -18,10 +18,15 @@ You can make this file available to the client in three ways (the list also pres
 
 The following environment variables are available:
 
-| Name                 | Description                                                                 | Since |
-|----------------------|-----------------------------------------------------------------------------|-------|
-| OPENLINEAGE_CONFIG   | The path to the YAML configuration file. Example: `path/to/openlineage.yml` |       |
-| OPENLINEAGE_DISABLED | When `true`, OpenLineage will not emit events.                              | 0.9.0 |
+| Name                           | Description                                                                                                                                 | Since |
+|--------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------|-------|
+| OPENLINEAGE_CONFIG             | The path to the YAML configuration file. Example: `path/to/openlineage.yml`                                                                 |       |
+| OPENLINEAGE_DISABLED           | When `true`, OpenLineage will not emit events.                                                                                              | 0.9.0 |
+| OPENLINEAGE_BLACKBIRD_DISABLED | When `true`, disables registering Jackson's `BlackbirdModule` in `OpenLineageClientUtils` (does not disable framework SPI auto-discovery). |       |
+
+:::info
+Frameworks that auto-discover Jackson modules via `ServiceLoader` (`META-INF/services/com.fasterxml.jackson.databind.Module`), such as Micronaut, still load `jackson-module-blackbird` if it remains on the classpath. In those environments, exclude `com.fasterxml.jackson.module:jackson-module-blackbird` from the `openlineage-java` dependency; `OpenLineageClientUtils` falls back to standard Jackson databind automatically.
+:::
 
 You can also configure the client with dynamic environment variables.
 
