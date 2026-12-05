@@ -7,18 +7,35 @@ package io.openlineage.client;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNullPointerException;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.JsonAutoDetect.Visibility;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.openlineage.client.transports.HttpConfig;
 import io.openlineage.client.transports.TransportConfig;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadFactory;
@@ -27,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 /** Unit tests for {@link OpenLineageClientUtils}. */
 class OpenLineageClientUtilsTest {
@@ -311,6 +329,237 @@ class OpenLineageClientUtilsTest {
     // Verify thread properties
     assertThat(thread1.isDaemon()).isFalse();
     assertThat(thread1.getPriority()).isEqualTo(Thread.NORM_PRIORITY);
+  }
+
+  @Test
+  void testNewObjectMapper_registersBlackbirdModuleByDefault() {
+    try (MockedStatic<Environment> mocked = mockStatic(Environment.class)) {
+      when(Environment.getEnvironmentVariable("OPENLINEAGE_BLACKBIRD_DISABLED")).thenReturn(null);
+
+      ObjectMapper mapper = OpenLineageClientUtils.newObjectMapper();
+      assertThat(mapper.getRegisteredModuleIds())
+          .contains("com.fasterxml.jackson.module.blackbird.BlackbirdModule");
+    }
+  }
+
+  @Test
+  void testNewObjectMapper_skipsBlackbirdModuleWhenDisabledByEnvVar() throws Exception {
+    try (MockedStatic<Environment> mocked = mockStatic(Environment.class)) {
+      when(Environment.getEnvironmentVariable("OPENLINEAGE_BLACKBIRD_DISABLED")).thenReturn("true");
+
+      ObjectMapper mapper = OpenLineageClientUtils.newObjectMapper();
+      assertThat(mapper.getRegisteredModuleIds())
+          .doesNotContain("com.fasterxml.jackson.module.blackbird.BlackbirdModule")
+          .contains("com.fasterxml.jackson.datatype.jdk8.Jdk8Module", "jackson-datatype-jsr310");
+      assertThat(mapper.writeValueAsString(OBJECT)).isEqualTo(JSON);
+
+      ObjectMapper yamlMapper = OpenLineageClientUtils.newObjectMapper(new YAMLFactory());
+      assertThat(yamlMapper.getRegisteredModuleIds())
+          .doesNotContain("com.fasterxml.jackson.module.blackbird.BlackbirdModule");
+
+      when(Environment.getEnvironmentVariable("OPENLINEAGE_BLACKBIRD_DISABLED")).thenReturn("TRUE");
+      assertThat(OpenLineageClientUtils.newObjectMapper().getRegisteredModuleIds())
+          .doesNotContain("com.fasterxml.jackson.module.blackbird.BlackbirdModule");
+
+      when(Environment.getEnvironmentVariable("OPENLINEAGE_BLACKBIRD_DISABLED"))
+          .thenReturn("false");
+      assertThat(OpenLineageClientUtils.newObjectMapper().getRegisteredModuleIds())
+          .contains("com.fasterxml.jackson.module.blackbird.BlackbirdModule");
+    }
+  }
+
+  @Test
+  void testOpenLineageClientUtils_worksWithoutBlackbirdOnClasspath() throws Exception {
+    try (MockedStatic<Environment> mocked = mockStatic(Environment.class)) {
+      when(Environment.getEnvironmentVariable("OPENLINEAGE_BLACKBIRD_DISABLED")).thenReturn(null);
+
+      FilteringClassLoader classLoader =
+          new FilteringClassLoader(
+              OpenLineageClientUtils.class.getClassLoader(),
+              new HashSet<>(
+                  Arrays.asList("com.fasterxml.jackson.module.blackbird.BlackbirdModule")),
+              true);
+
+      Class<?> utilsClass = classLoader.loadClass("io.openlineage.client.OpenLineageClientUtils");
+      Method newObjectMapperMethod = utilsClass.getMethod("newObjectMapper");
+      ObjectMapper mapper = (ObjectMapper) newObjectMapperMethod.invoke(null);
+      assertThat(mapper.getRegisteredModuleIds())
+          .doesNotContain("com.fasterxml.jackson.module.blackbird.BlackbirdModule")
+          .contains("com.fasterxml.jackson.datatype.jdk8.Jdk8Module", "jackson-datatype-jsr310");
+
+      Method toJsonMethod = utilsClass.getMethod("toJson", java.lang.Object.class);
+      assertThat(toJsonMethod.invoke(null, OBJECT)).isEqualTo(JSON);
+
+      OpenLineage ol =
+          new OpenLineage(URI.create("https://openlineage.io/spec/2-0-2/OpenLineage.json"));
+      OpenLineage.RunEvent runEvent =
+          ol.newRunEventBuilder()
+              .eventTime(ZonedDateTime.of(2026, 12, 5, 10, 0, 0, 0, ZoneOffset.UTC))
+              .eventType(OpenLineage.RunEvent.EventType.START)
+              .run(ol.newRunBuilder().runId(UUID.randomUUID()).build())
+              .job(ol.newJobBuilder().namespace("ns").name("job").build())
+              .build();
+      String eventJson = (String) toJsonMethod.invoke(null, runEvent);
+      Method fromEventJsonMethod = utilsClass.getMethod("runEventFromJson", String.class);
+      OpenLineage.RunEvent roundTripped =
+          (OpenLineage.RunEvent) fromEventJsonMethod.invoke(null, eventJson);
+      assertThat(roundTripped.getEventTime()).isEqualTo(runEvent.getEventTime());
+      assertThat(roundTripped.getJob().getName()).isEqualTo("job");
+
+      String yamlString = "transport:\n  type: console\n";
+      Method loadYamlMethod =
+          utilsClass.getMethod("loadOpenLineageConfigYaml", InputStream.class, TypeReference.class);
+      OpenLineageConfig config =
+          (OpenLineageConfig)
+              loadYamlMethod.invoke(
+                  null,
+                  new ByteArrayInputStream(yamlString.getBytes(StandardCharsets.UTF_8)),
+                  new TypeReference<OpenLineageConfig>() {});
+      assertThat(config.getTransportConfig()).isNotNull();
+    }
+  }
+
+  @Test
+  void testNewObjectMapper_fallsBackWhenBlackbirdSetupFails() throws Exception {
+    try (MockedStatic<Environment> mocked = mockStatic(Environment.class)) {
+      when(Environment.getEnvironmentVariable("OPENLINEAGE_BLACKBIRD_DISABLED")).thenReturn(null);
+
+      FilteringClassLoader classLoader =
+          new FilteringClassLoader(
+              OpenLineageClientUtils.class.getClassLoader(),
+              new HashSet<>(
+                  Arrays.asList("com.fasterxml.jackson.module.blackbird.CrossLoaderAccess")),
+              false);
+
+      Class<?> utilsClass = classLoader.loadClass("io.openlineage.client.OpenLineageClientUtils");
+      Method newObjectMapperMethod = utilsClass.getMethod("newObjectMapper");
+      ObjectMapper mapper = (ObjectMapper) newObjectMapperMethod.invoke(null);
+      assertThat(mapper.getRegisteredModuleIds())
+          .doesNotContain("com.fasterxml.jackson.module.blackbird.BlackbirdModule");
+      assertThat(mapper.writeValueAsString(OBJECT)).isEqualTo(JSON);
+
+      Method newObjectMapperWithFactoryMethod =
+          utilsClass.getMethod("newObjectMapper", JsonFactory.class);
+
+      JsonFactory jsonFactory = new JsonFactory();
+      ObjectMapper jsonMapper =
+          (ObjectMapper) newObjectMapperWithFactoryMethod.invoke(null, jsonFactory);
+      assertThat(jsonFactory.getCodec()).isSameAs(jsonMapper);
+      try (JsonParser parser = jsonFactory.createParser("\"2026-12-05\"")) {
+        assertThat(parser.readValueAs(LocalDate.class)).isEqualTo(LocalDate.of(2026, 12, 5));
+      }
+
+      YAMLFactory yamlFactory = new YAMLFactory();
+      ObjectMapper yamlMapper =
+          (ObjectMapper) newObjectMapperWithFactoryMethod.invoke(null, yamlFactory);
+      assertThat(yamlFactory.getCodec()).isSameAs(yamlMapper);
+      try (JsonParser parser = yamlFactory.createParser("\"2026-12-05\"")) {
+        assertThat(parser.readValueAs(LocalDate.class)).isEqualTo(LocalDate.of(2026, 12, 5));
+      }
+
+      ObjectMapper customCodec = new ObjectMapper();
+      JsonFactory factoryWithCodec = new JsonFactory(customCodec);
+      ObjectMapper customMapper =
+          (ObjectMapper) newObjectMapperWithFactoryMethod.invoke(null, factoryWithCodec);
+      assertThat(factoryWithCodec.getCodec()).isSameAs(customCodec);
+      assertThat(customMapper.getRegisteredModuleIds())
+          .doesNotContain("com.fasterxml.jackson.module.blackbird.BlackbirdModule");
+    }
+  }
+
+  @Test
+  void testOpenLineageClientUtils_toleratesSecurityExceptionOnEnvLookup() throws Exception {
+    try (MockedStatic<Environment> mocked = mockStatic(Environment.class)) {
+      when(Environment.getEnvironmentVariable("OPENLINEAGE_BLACKBIRD_DISABLED"))
+          .thenThrow(new SecurityException("Simulated denied env lookup"));
+
+      ObjectMapper mapper = OpenLineageClientUtils.newObjectMapper();
+      assertThat(mapper.getRegisteredModuleIds())
+          .contains("com.fasterxml.jackson.module.blackbird.BlackbirdModule");
+      assertThat(mapper.writeValueAsString(OBJECT)).isEqualTo(JSON);
+
+      FilteringClassLoader classLoader =
+          new FilteringClassLoader(
+              OpenLineageClientUtils.class.getClassLoader(),
+              new HashSet<>(
+                  Arrays.asList("com.fasterxml.jackson.module.blackbird.BlackbirdModule")),
+              true);
+      Class<?> utilsClass =
+          Class.forName("io.openlineage.client.OpenLineageClientUtils", true, classLoader);
+      ObjectMapper fallbackMapper =
+          (ObjectMapper) utilsClass.getMethod("newObjectMapper").invoke(null);
+      assertThat(fallbackMapper.getRegisteredModuleIds())
+          .doesNotContain("com.fasterxml.jackson.module.blackbird.BlackbirdModule")
+          .contains("com.fasterxml.jackson.datatype.jdk8.Jdk8Module", "jackson-datatype-jsr310");
+      assertThat(fallbackMapper.writeValueAsString(OBJECT)).isEqualTo(JSON);
+    }
+  }
+
+  /**
+   * ClassLoader that reloads OpenLineageClientUtils and Blackbird helpers locally while blocking
+   * selected Blackbird classes so missing-dependency and broken-setup scenarios can be tested.
+   */
+  private static final class FilteringClassLoader extends ClassLoader {
+    private final Set<String> blockedClasses;
+    private final boolean blockAllBlackbird;
+
+    FilteringClassLoader(
+        ClassLoader parent, Set<String> blockedClasses, boolean blockAllBlackbird) {
+      super(parent);
+      this.blockedClasses = blockedClasses;
+      this.blockAllBlackbird = blockAllBlackbird;
+    }
+
+    @Override
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+      synchronized (getClassLoadingLock(name)) {
+        Class<?> loaded = findLoadedClass(name);
+        if (loaded != null) {
+          return loaded;
+        }
+        if (blockedClasses.contains(name)
+            || (blockAllBlackbird && name.startsWith("com.fasterxml.jackson.module.blackbird."))) {
+          throw new ClassNotFoundException("Blocked for test: " + name);
+        }
+        if (shouldLoadLocally(name)) {
+          Class<?> defined = loadClassBytes(name);
+          if (resolve) {
+            resolveClass(defined);
+          }
+          return defined;
+        }
+        return super.loadClass(name, resolve);
+      }
+    }
+
+    private boolean shouldLoadLocally(String name) {
+      return "io.openlineage.client.OpenLineageClientUtils".equals(name)
+          || name.startsWith("io.openlineage.client.OpenLineageClientUtils$")
+          || "io.openlineage.client.BlackbirdModuleProvider".equals(name)
+          || name.startsWith("io.openlineage.client.BlackbirdModuleProvider$")
+          || "io.openlineage.client.utils.ReflectionUtils".equals(name)
+          || (!blockAllBlackbird && name.startsWith("com.fasterxml.jackson.module.blackbird."));
+    }
+
+    private Class<?> loadClassBytes(String name) throws ClassNotFoundException {
+      String resource = name.replace('.', '/') + ".class";
+      try (InputStream is = getParent().getResourceAsStream(resource)) {
+        if (is == null) {
+          throw new ClassNotFoundException(name);
+        }
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] chunk = new byte[4096];
+        int read = is.read(chunk);
+        while (read != -1) {
+          buffer.write(chunk, 0, read);
+          read = is.read(chunk);
+        }
+        byte[] bytes = buffer.toByteArray();
+        return defineClass(name, bytes, 0, bytes.length);
+      } catch (IOException e) {
+        throw new ClassNotFoundException("Failed to read class bytes for " + name, e);
+      }
+    }
   }
 
   /**
