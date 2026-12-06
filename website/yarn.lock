@@ -240,25 +240,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@argos-ci/api-client@npm:0.33.0":
-  version: 0.33.0
-  resolution: "@argos-ci/api-client@npm:0.33.0"
+"@argos-ci/api-client@npm:0.36.0":
+  version: 0.36.0
+  resolution: "@argos-ci/api-client@npm:0.36.0"
   dependencies:
     debug: "npm:^4.4.3"
     openapi-fetch: "npm:^0.17.0"
     p-retry: "npm:^8.0.1"
-  checksum: 10c0/b99b43fe94d62e7d8388873a8b12957c5d6a4a3ec900bf277a5fa3872df4c2118fe68aa2998cffbcc5401049ea8a25eaaabc419ce92d1c173118e5adb6ffc20b
-  languageName: node
-  linkType: hard
-
-"@argos-ci/api-client@npm:0.34.0":
-  version: 0.34.0
-  resolution: "@argos-ci/api-client@npm:0.34.0"
-  dependencies:
-    debug: "npm:^4.4.3"
-    openapi-fetch: "npm:^0.17.0"
-    p-retry: "npm:^8.0.1"
-  checksum: 10c0/c073cd5c51020a4285318b6a4dadaaf463a65a2e8457ae1f86fba3f73c94e5dbe52ddc5f16512c766fc9ddb633f450c003a8edfea13cbd0b87cf2e022f9c92ad
+  checksum: 10c0/5b8c5a388d439681594b97eb11704610c5a86655488b87080b400b1674a03b26f085a64e9b3a65b5a661e60909b3e5d2543e04fbc1f5806b054c5522bc86ec10
   languageName: node
   linkType: hard
 
@@ -269,27 +258,27 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@argos-ci/cli@npm:^6.14.0":
-  version: 6.14.0
-  resolution: "@argos-ci/cli@npm:6.14.0"
+"@argos-ci/cli@npm:^6.16.0":
+  version: 6.16.0
+  resolution: "@argos-ci/cli@npm:6.16.0"
   dependencies:
-    "@argos-ci/api-client": "npm:0.34.0"
-    "@argos-ci/core": "npm:6.9.2"
+    "@argos-ci/api-client": "npm:0.36.0"
+    "@argos-ci/core": "npm:6.10.0"
     "@vercel/detect-agent": "npm:^1.2.7"
     commander: "npm:^15.1.0"
     open: "npm:^11.0.4"
     ora: "npm:^9.4.1"
   bin:
     argos: bin/argos-cli.js
-  checksum: 10c0/50d959abc1dab5834ab68ecbb1237cfe47a0afbd6516064375eac5d7c076be412d9f71b291d2a9080ff9b4fd1cbbac1b219d204b30b57bd4f63a58f2473fa806
+  checksum: 10c0/350ad289b0226f1705688a54771c8aad35091b16995d82b6e7fe7699dc7b54f0972c0f73a225c70cb7e55edad75f903ae5ffe8dc8a94c1b154a9e493c9f53d07
   languageName: node
   linkType: hard
 
-"@argos-ci/core@npm:6.9.1":
-  version: 6.9.1
-  resolution: "@argos-ci/core@npm:6.9.1"
+"@argos-ci/core@npm:6.10.0":
+  version: 6.10.0
+  resolution: "@argos-ci/core@npm:6.10.0"
   dependencies:
-    "@argos-ci/api-client": "npm:0.33.0"
+    "@argos-ci/api-client": "npm:0.36.0"
     "@argos-ci/util": "npm:4.4.0"
     convict: "npm:^6.2.5"
     debug: "npm:^4.4.3"
@@ -298,37 +287,20 @@ __metadata:
     p-retry: "npm:^8.0.1"
     sharp: "npm:^0.35.5"
     tmp: "npm:^0.2.7"
-  checksum: 10c0/cf4e243110c3bae1ba59f6b3a522eaa24a0e278f03c94971fa682102cf10863afa2d45ce0d77976bf4873257e4510dfe528e702081edcb9bcda8117b4fd2d077
+  checksum: 10c0/09a9bdb18172a991d58cdcf6ac64655f0cca06d0b73acb63a4f2d8e1795200f3aa06602e1bcce41bb957565eb49a715eefa05b335596ab29eb7f46339e44b8ca
   languageName: node
   linkType: hard
 
-"@argos-ci/core@npm:6.9.2":
-  version: 6.9.2
-  resolution: "@argos-ci/core@npm:6.9.2"
-  dependencies:
-    "@argos-ci/api-client": "npm:0.34.0"
-    "@argos-ci/util": "npm:4.4.0"
-    convict: "npm:^6.2.5"
-    debug: "npm:^4.4.3"
-    fast-glob: "npm:^3.3.3"
-    mime-types: "npm:^3.0.2"
-    p-retry: "npm:^8.0.1"
-    sharp: "npm:^0.35.5"
-    tmp: "npm:^0.2.7"
-  checksum: 10c0/29c23fe18a860138a228e800321ab0b12ef1af90dd3e747007e8c7d0d96e002f79c0f114e11ce1dff0deb8ab71e6ad9658a66de6a49c6518a6433ab32ff35766
-  languageName: node
-  linkType: hard
-
-"@argos-ci/playwright@npm:^7.10.0":
-  version: 7.10.0
-  resolution: "@argos-ci/playwright@npm:7.10.0"
+"@argos-ci/playwright@npm:^7.10.3":
+  version: 7.10.3
+  resolution: "@argos-ci/playwright@npm:7.10.3"
   dependencies:
     "@argos-ci/browser": "npm:6.6.1"
-    "@argos-ci/core": "npm:6.9.1"
+    "@argos-ci/core": "npm:6.10.0"
     "@argos-ci/util": "npm:4.4.0"
     chalk: "npm:^6.0.1"
     debug: "npm:^4.4.3"
-  checksum: 10c0/713201adf80e18e3482ebad0f69357b6cfde5ec5126de8924713c51e43995f3c4b37c9f79c4fe231065af24fabfbe312908ea452772a5b6d7c9807349e47707c
+  checksum: 10c0/2f9e5182cab641fcd10a9e3057dd6dcdfb77d06ba4fbc14219c48f2ab47baf4f12db279370d30bcac4505556f8ee2fc25b76e1db8f445d7a62a80df7ad48c2c0
   languageName: node
   linkType: hard
 
@@ -1734,10 +1706,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@babel/runtime@npm:^8.1.3":
-  version: 8.1.3
-  resolution: "@babel/runtime@npm:8.1.3"
-  checksum: 10c0/ce3b8102b30b6bd6ff5eac77ab1fbae5e93ac364fb92df168791734814b5a3845edf2a1b2684d965efa56d6370845604d1f0b8da8ed41865b2e5c53259a2e4e1
+"@babel/runtime@npm:^8.1.4":
+  version: 8.1.4
+  resolution: "@babel/runtime@npm:8.1.4"
+  checksum: 10c0/f895b15830eb09add0a5354b09468d2ce09c43afd492c4ba38dc0303cdf160cb515d834fe08b05c78ddb532e245ef915d5dc9d3b7d5919470c4a3c181fefe944
   languageName: node
   linkType: hard
 
@@ -5329,8 +5301,8 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "argos@workspace:argos"
   dependencies:
-    "@argos-ci/cli": "npm:^6.14.0"
-    "@argos-ci/playwright": "npm:^7.10.0"
+    "@argos-ci/cli": "npm:^6.16.0"
+    "@argos-ci/playwright": "npm:^7.10.3"
     "@playwright/test": "npm:^1.65.1"
     cheerio: "npm:^1.2.0"
   languageName: unknown
@@ -5417,12 +5389,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"autoprefixer@npm:^10.7.0":
-  version: 10.7.0
-  resolution: "autoprefixer@npm:10.7.0"
+"autoprefixer@npm:^10.7.1":
+  version: 10.7.1
+  resolution: "autoprefixer@npm:10.7.1"
   dependencies:
     browserslist: "npm:^4.29.6"
-    caniuse-lite: "npm:^1.0.30001826"
+    caniuse-lite: "npm:^1.0.30001828"
     fraction.js: "npm:^5.3.4"
     picocolors: "npm:^1.1.1"
     postcss-value-parser: "npm:^4.2.0"
@@ -5430,7 +5402,7 @@ __metadata:
     postcss: ^8.1.0
   bin:
     autoprefixer: bin/autoprefixer
-  checksum: 10c0/ef9f1bee2f65b9079c2175f8a7037ba29bb0696376354adf7b351ff0f608b231ab7f8c4eaead9fe82a117c9aed8d61852b4c1486eff8de5f663ab8b784abeb22
+  checksum: 10c0/0ec1671142af1d3be8f03d065889b1e75a4b75522916e91136e7fb593390807181e059e0cd7e95f47c5b3625ae3848010891421553e562cf51fe6d8c883449cf
   languageName: node
   linkType: hard
 
@@ -5851,6 +5823,13 @@ __metadata:
   version: 1.0.30001826
   resolution: "caniuse-lite@npm:1.0.30001826"
   checksum: 10c0/11e9dba4dd105d270f69da022ce6a47be67cd1cc376f74029f99524ba8141a840153aa285f22c9a643a2fe608ffc0879592bcc9b7c20ad6875ad7ede663a1a6d
+  languageName: node
+  linkType: hard
+
+"caniuse-lite@npm:^1.0.30001828":
+  version: 1.0.30001829
+  resolution: "caniuse-lite@npm:1.0.30001829"
+  checksum: 10c0/b852b9481faa8688b38eb1dbf89369a7888d2d45b331826c94dc24ed0d460a07bff0c0f6c4f6155bf4c3888ad00469471d2d8f47fb32c6072e569167fe39d1b8
   languageName: node
   linkType: hard
 
@@ -6975,7 +6954,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "docs@workspace:."
   dependencies:
-    "@babel/runtime": "npm:^8.1.3"
+    "@babel/runtime": "npm:^8.1.4"
     "@docusaurus/core": "npm:^3.10.2"
     "@docusaurus/module-type-aliases": "npm:^3.10.2"
     "@docusaurus/plugin-client-redirects": "npm:^3.10.2"
@@ -6992,7 +6971,7 @@ __metadata:
     "@mui/material": "npm:^5.14.18"
     "@tsconfig/docusaurus": "npm:^2.0.10"
     "@types/react": "npm:^18.3.12"
-    autoprefixer: "npm:^10.7.0"
+    autoprefixer: "npm:^10.7.1"
     classnames: "npm:^2.5.1"
     docusaurus-lunr-search: "npm:^3.5.0"
     lodash: "npm:^4.18.1"
