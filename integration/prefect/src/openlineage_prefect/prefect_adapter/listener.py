@@ -2,13 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import logging
 import os
 import signal
+import sqlite3
 from collections import OrderedDict
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 from openlineage.client.event_v2 import RunState
@@ -19,6 +22,7 @@ from prefect.events.clients import get_events_subscriber
 from prefect.events.filters import EventFilter, EventNameFilter
 from prefect.events.schemas.events import Event
 from prefect.exceptions import ObjectNotFound, PrefectHTTPStatusError
+from prefect.settings import PREFECT_HOME
 
 from openlineage_prefect.prefect_adapter.adapter import (
     DatasetInfo,
@@ -38,6 +42,18 @@ FLOW_NAME_TYPE: str = os.environ.get("FLOW_NAME_TYPE") or "flow"
 if FLOW_NAME_TYPE not in ("flow", "flow-run"):
     raise ValueError(FLOW_NAME_ERR_MSG)
 MAX_CACHED_FLOW_RUNS = 128
+MAX_CACHED_FLOW_RUN_STATES = 10_000
+MAX_CACHED_EVENT_IDS = 10_000
+EVENT_PROCESSING_WORKERS = 4
+SUBSCRIBER_RETRY_INITIAL_DELAY = 1.0
+SUBSCRIBER_RETRY_MAX_DELAY = 60.0
+SUBSCRIBER_RETRY_RESET_AFTER = 300.0
+EVENT_ID_CACHE_PATH = Path(
+    os.environ.get(
+        "OPENLINEAGE_PREFECT_EVENT_ID_CACHE_PATH",
+        str(PREFECT_HOME.value() / "openlineage-prefect-event-ids.sqlite"),
+    )
+)
 
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -49,10 +65,13 @@ class PrefectOpenLineageListener:
         client=None,
         ol_adapter=None,
     ):
+        self._provided_client = client
         self.client = client or get_client()
         self.ol_adapter = ol_adapter or PrefectOpenLineageAdapter()
         self.related_deployment_info: OrderedDict[str, DeploymentInfo] = OrderedDict()
         self.cached_flow_info: dict = {}
+        self.flow_run_states: OrderedDict[str, RunState] = OrderedDict()
+        self._event_id_cache: sqlite3.Connection | None = None
         self.filter_criteria = EventFilter(
             event=EventNameFilter(
                 prefix=[
@@ -73,6 +92,108 @@ class PrefectOpenLineageListener:
         deployment_info = self.related_deployment_info[flow_run_id]
         self.related_deployment_info.move_to_end(flow_run_id)
         return deployment_info
+
+    def _normalize_flow_run_event_state(self, flow_run_id: str, event_state: RunState) -> RunState | None:
+        previous_state = self.flow_run_states.get(flow_run_id)
+        if previous_state is None:
+            return event_state
+
+        self.flow_run_states.move_to_end(flow_run_id)
+        if previous_state in (RunState.COMPLETE, RunState.FAIL, RunState.ABORT):
+            return None
+        if event_state == RunState.START and previous_state in (RunState.START, RunState.RUNNING):
+            return RunState.RUNNING
+        return event_state
+
+    def _record_flow_run_event_state(self, flow_run_id: str, event_state: RunState) -> None:
+        self.flow_run_states[flow_run_id] = event_state
+        self.flow_run_states.move_to_end(flow_run_id)
+        while len(self.flow_run_states) > MAX_CACHED_FLOW_RUN_STATES:
+            self.flow_run_states.popitem(last=False)
+
+    def _is_duplicate_event(self, event: Event) -> bool:
+        event_id = str(event.id)
+        if self._event_id_cache is None:
+            EVENT_ID_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            self._event_id_cache = sqlite3.connect(EVENT_ID_CACHE_PATH, timeout=30)
+            self._event_id_cache.execute(
+                "CREATE TABLE IF NOT EXISTS seen_event_ids (event_id TEXT PRIMARY KEY)"
+            )
+            self._event_id_cache.commit()
+
+        with self._event_id_cache:
+            self._event_id_cache.execute("BEGIN IMMEDIATE")
+            is_duplicate = (
+                self._event_id_cache.execute(
+                    "SELECT 1 FROM seen_event_ids WHERE event_id = ?",
+                    (event_id,),
+                ).fetchone()
+                is not None
+            )
+            self._event_id_cache.execute("DELETE FROM seen_event_ids WHERE event_id = ?", (event_id,))
+            self._event_id_cache.execute("INSERT INTO seen_event_ids (event_id) VALUES (?)", (event_id,))
+            self._event_id_cache.execute(
+                """
+                DELETE FROM seen_event_ids
+                WHERE rowid IN (
+                    SELECT rowid FROM seen_event_ids
+                    ORDER BY rowid DESC
+                    LIMIT -1 OFFSET ?
+                )
+                """,
+                (MAX_CACHED_EVENT_IDS,),
+            )
+            return is_duplicate
+
+    def _close_event_id_cache(self) -> None:
+        if self._event_id_cache is not None:
+            self._event_id_cache.close()
+            self._event_id_cache = None
+
+    @staticmethod
+    def _event_partition_key(event: Event) -> str:
+        if event.event.startswith("prefect.flow-run."):
+            return event.resource.id
+
+        for related_resource in event.related:
+            if related_resource.get("prefect.resource.role") == "flow-run":
+                return related_resource.get("prefect.resource.id") or event.resource.id
+
+        return event.resource.id
+
+    async def _process_event_queue(
+        self, queue: asyncio.Queue[Event | None], prefect_version: str | None
+    ) -> None:
+        while True:
+            event = await queue.get()
+            try:
+                if event is None:
+                    return
+
+                try:
+                    entity_type = event.event.split(".")[1]
+                    try:
+                        prefect_state = event.resource.get("prefect.state-type").lower()
+                    except AttributeError:
+                        logger.info("Failed to get Prefect state for event %s", event.event)
+                        continue
+
+                    if prefect_state not in ["running", "completed", "cancelled", "failed", "crashed"]:
+                        continue
+                    if prefect_state == "running" and event.resource.get("prefect.state-name") != "Running":
+                        event_state = RunState.RUNNING
+                    else:
+                        event_state = self.convert_prefect_state_to_ol_state(prefect_state)
+
+                    if entity_type == "flow-run":
+                        await self.collect_and_process_flow_runs(prefect_version, event, event_state)
+
+                    if entity_type == "task-run":
+                        await self.collect_and_process_task_runs(prefect_version, event, event_state)
+                except Exception:
+                    logger.exception("Error processing Prefect event %s", event.event)
+            finally:
+                queue.task_done()
 
     def build_run_id(
         self, execution_time: datetime, run_name: str, namespace: str, prefect_run_id: str
@@ -98,6 +219,10 @@ class PrefectOpenLineageListener:
         is found, the flow run and namespace are returned.
         """
         flow_run = await self.client.read_flow_run(flow_run_id)
+
+        parent_deployment_info = await self._get_parent_deployment_info(flow_run, flow_run_id)
+        if parent_deployment_info is not None:
+            return parent_deployment_info
 
         if not flow_run.deployment_id:
             logger.info("No deployment ID found for flow run: %s", flow_run_id)
@@ -125,6 +250,39 @@ class PrefectOpenLineageListener:
             flow_run=flow_run,
         )
 
+    async def _get_parent_deployment_info(self, flow_run, flow_run_id: str) -> DeploymentInfo | None:
+        parent_task_run_id = flow_run.parent_task_run_id
+        if not parent_task_run_id:
+            return None
+
+        try:
+            parent_task_run = await self.client.read_task_run(parent_task_run_id)
+            parent_flow_run_id = parent_task_run.flow_run_id
+            if parent_flow_run_id is None:
+                logger.warning(
+                    "Parent task run %s has no flow run ID; using the subflow's deployment information.",
+                    parent_task_run_id,
+                )
+                return None
+            parent_deployment_info = await self.get_deployment_info(str(parent_flow_run_id))
+        except (ObjectNotFound, PrefectHTTPStatusError, httpx.HTTPError):
+            logger.info(
+                "Could not retrieve deployment information for parent of flow run %s.",
+                flow_run_id,
+                exc_info=True,
+            )
+            return None
+
+        return DeploymentInfo(
+            id=parent_deployment_info.id,
+            created=parent_deployment_info.created,
+            updated=parent_deployment_info.updated,
+            name=parent_deployment_info.name,
+            namespace=parent_deployment_info.namespace,
+            flow_run=flow_run,
+            parent_flow_run=parent_deployment_info.flow_run,
+        )
+
     async def get_flow_info(self, flow_run) -> FlowInfo:
         """
         Retrieves the start time, name and namespace for a given flow run.
@@ -141,6 +299,34 @@ class PrefectOpenLineageListener:
             event_time=None,
             state_msg=None,
         )
+
+    async def _get_parent_run_details(
+        self, deployment_info: DeploymentInfo
+    ) -> tuple[str | None, str | None, str | None]:
+        parent_flow_run = deployment_info.parent_flow_run
+        if parent_flow_run is None:
+            return None, None, None
+
+        try:
+            parent_flow_info = await self.get_flow_info(parent_flow_run)
+            if parent_flow_info.start_time is None:
+                logger.info(
+                    "No start time found for parent flow run %s. ParentRunFacet will not be included.",
+                    parent_flow_run.id,
+                )
+                return None, None, None
+
+            parent_run_id = self.build_run_id(
+                parent_flow_info.start_time,
+                parent_flow_info.name,
+                deployment_info.namespace,
+                str(parent_flow_run.id),
+            )
+        except (AttributeError, ObjectNotFound, PrefectHTTPStatusError, httpx.HTTPError):
+            logger.info("Failed to build parent flow run information.", exc_info=True)
+            return None, None, None
+
+        return parent_run_id, parent_flow_info.name, deployment_info.namespace
 
     async def get_prefect_version(self) -> str | None:
         """Retrieves the Prefect version from the Prefect API."""
@@ -209,10 +395,13 @@ class PrefectOpenLineageListener:
                 table = None
             if not uri or not table or dataset_type not in ("input", "output"):
                 continue
+            if not isinstance(uri, str) or not isinstance(table, str):
+                logger.warning("Invalid URI or table type for task run %s", run_id)
+                continue
             dataset_info.append({"uri": uri, "table": table, "dataset_type": dataset_type})
         return dataset_info
 
-    async def collect_and_process_flow_runs(
+    async def collect_and_process_flow_runs(  # NOQA: C901
         self, prefect_version: str, event: Event, event_state: RunState
     ) -> None:
         """Retrieve the flow runs for a given event and emit OpenLineage events."""
@@ -220,6 +409,11 @@ class PrefectOpenLineageListener:
         for res in event.related:
             if res["prefect.resource.role"] == "flow":
                 flow_run_id = event.resource.id.split(".")[-1]
+                normalized_state = self._normalize_flow_run_event_state(flow_run_id, event_state)
+                if normalized_state is None:
+                    logger.debug("Skipping event for completed flow run %s", flow_run_id)
+                    return
+                event_state = normalized_state
                 logger.info("Processing flow run %s with state %s", flow_run_id, event_state)
                 prefect_state_msg = (
                     event.payload.get("validated_state", {}).get("message")
@@ -276,11 +470,17 @@ class PrefectOpenLineageListener:
                     )
                     continue
 
+                parent_run_id, parent_job_name, parent_namespace = await self._get_parent_run_details(
+                    related_deployment_info
+                )
                 flow_info = dataclasses.replace(
                     flow_info,
                     event_time=event_time,
                     namespace=related_deployment_info.namespace,
                     state_msg=prefect_state_msg,
+                    parent_run_id=parent_run_id,
+                    parent_job_name=parent_job_name,
+                    parent_namespace=parent_namespace,
                 )
 
                 try:
@@ -292,6 +492,7 @@ class PrefectOpenLineageListener:
                         prefect_version=prefect_version,
                         deployment=related_deployment_info if related_deployment_info.id else None,
                     )
+                    self._record_flow_run_event_state(flow_run_id, event_state)
                 finally:
                     if event_state in [RunState.COMPLETE, RunState.FAIL, RunState.ABORT]:
                         self.related_deployment_info.pop(flow_run_id, None)
@@ -444,47 +645,72 @@ class PrefectOpenLineageListener:
         }
         return state_mapping[prefect_state.lower()]
 
+    async def _collect_subscriber_events(
+        self,
+        event_queues: list[asyncio.Queue[Event | None]],
+        workers: list[asyncio.Task[None]],
+    ) -> None:
+        if self._provided_client is None:
+            self.client = get_client()
+
+        async with self.client, get_events_subscriber(filter=self.filter_criteria) as subscriber:
+            prefect_version = await self.get_prefect_version()
+            if not workers:
+                workers.extend(
+                    asyncio.create_task(self._process_event_queue(queue, prefect_version))
+                    for queue in event_queues
+                )
+
+            async for event in subscriber:
+                if self._is_duplicate_event(event):
+                    logger.debug("Skipping duplicate Prefect event %s", event.id)
+                    continue
+                queue_index = hash(self._event_partition_key(event)) % len(event_queues)
+                await event_queues[queue_index].put(event)
+
     async def collect_and_process_runs(self) -> None:
         """Collects and processes Prefect events."""
+        event_queues: list[asyncio.Queue[Event | None]] = [
+            asyncio.Queue() for _ in range(EVENT_PROCESSING_WORKERS)
+        ]
+        workers: list[asyncio.Task[None]] = []
+        retry_delay = SUBSCRIBER_RETRY_INITIAL_DELAY
+        loop = asyncio.get_running_loop()
         try:
-            async with get_events_subscriber(filter=self.filter_criteria) as subscriber, self.client:
-                prefect_version = await self.get_prefect_version()
+            while True:
+                attempt_started = loop.time()
+                try:
+                    await self._collect_subscriber_events(event_queues, workers)
+                    logger.warning("Prefect event subscriber closed; reconnecting.")
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Prefect event subscriber failed; reconnecting.")
 
-                async for event in subscriber:
-                    try:
-                        entity_type = event.event.split(".")[1]
-                        try:
-                            prefect_state = event.resource.get("prefect.state-type").lower()
-                        except AttributeError:
-                            logger.info("Failed to get Prefect state for event %s", event.event)
-                            continue
-
-                        if prefect_state not in ["running", "completed", "cancelled", "failed", "crashed"]:
-                            continue
-                        if (
-                            prefect_state == "running"
-                            and event.resource.get("prefect.state-name") != "Running"
-                        ):
-                            event_state = RunState.RUNNING
-                        else:
-                            event_state = self.convert_prefect_state_to_ol_state(prefect_state)
-
-                        if entity_type == "flow-run":
-                            await self.collect_and_process_flow_runs(prefect_version, event, event_state)
-
-                        if entity_type == "task-run":
-                            await self.collect_and_process_task_runs(prefect_version, event, event_state)
-                    except Exception:
-                        logger.exception("Error processing Prefect event %s", event.event)
+                if loop.time() - attempt_started >= SUBSCRIBER_RETRY_RESET_AFTER:
+                    retry_delay = SUBSCRIBER_RETRY_INITIAL_DELAY
+                logger.info("Reconnecting to Prefect event subscriber in %.1f seconds.", retry_delay)
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, SUBSCRIBER_RETRY_MAX_DELAY)
         finally:
-            await asyncio.to_thread(self.ol_adapter.client.close)
+            if workers:
+                for queue in event_queues:
+                    await queue.put(None)
+                await asyncio.gather(*workers, return_exceptions=True)
+            try:
+                self._close_event_id_cache()
+            finally:
+                await asyncio.to_thread(self.ol_adapter.client.close)
 
 
 async def main():
-    logger.info("Starting PrefectOpenLineageListener...")
     task = asyncio.current_task()
-    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
-    await PrefectOpenLineageListener().collect_and_process_runs()
+    with contextlib.suppress(NotImplementedError):
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+    try:
+        await PrefectOpenLineageListener().collect_and_process_runs()
+    except asyncio.CancelledError:
+        logger.info("Shutting down PrefectOpenLineageListener.")
 
 
 if __name__ == "__main__":

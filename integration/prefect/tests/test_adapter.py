@@ -103,6 +103,25 @@ def test_create_and_emit_flow_event(adapter, flow_info, deployment_info, sample_
     assert event.job.facets["jobType"].jobType == "FLOW"
 
 
+def test_create_and_emit_flow_event_includes_parent_facet(adapter, flow_info, deployment_info, sample_run_id):
+    flow_info.parent_run_id = "12345678-1234-5678-1234-567812345678"
+    flow_info.parent_job_name = "parent-flow"
+    flow_info.parent_namespace = "custom_ns"
+
+    adapter.create_and_emit_flow_event(
+        run_id=sample_run_id,
+        event_type=RunState.START,
+        flow_info=flow_info,
+        deployment=deployment_info,
+    )
+
+    event = adapter.client.emit.call_args.args[0]
+    assert event.run.facets["parent"].run.runId == "12345678-1234-5678-1234-567812345678"
+    assert event.run.facets["parent"].job.name == "parent-flow"
+    assert event.run.facets["parent"].job.namespace == "custom_ns"
+    assert event.run.facets["prefectDeployment"].deploymentId == "dep-123"
+
+
 def test_create_and_emit_flow_event_without_deployment(adapter, flow_info, sample_run_id):
     adapter.create_and_emit_flow_event(
         run_id=sample_run_id,

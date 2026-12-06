@@ -51,7 +51,19 @@ work_pool:
 
 For more details of OpenLineage transport options and how to configure them, consult the [OpenLineage Python Client Documentation](https://openlineage.io/docs/client/python/).
 
-**Note on replays:** the integration extends the replay behavior of the Prefect Python client, which requests events from the previous 60 seconds on restart. 
+### Replay deduplication
+
+Prefect may replay events from the previous 60 seconds after a listener restart. To avoid emitting those events again, the listener stores the most recent 10,000 event IDs in a local SQLite cache. This applies when OpenLineage events are sent over HTTP as well as with other transports.
+
+The listener reconnects after the subscriber errors or closes, using exponential backoff from 1 to 60 seconds. A connection that has remained up for at least 5 minutes resets the backoff. Prefect's replay window and the event-ID cache allow the listener to resume after transient server or network interruptions.
+
+By default, the cache is `$PREFECT_HOME/openlineage-prefect-event-ids.sqlite` (usually `~/.prefect/openlineage-prefect-event-ids.sqlite`). For container deployments, set a cache path on a persistent volume and keep that volume mounted at the same path after restarts:
+
+```sh
+export OPENLINEAGE_PREFECT_EVENT_ID_CACHE_PATH="/var/lib/openlineage-prefect/event-ids.sqlite"
+```
+
+Ensure the listener can write to the directory containing the file. If the cache file is lost or replaced, previously seen IDs will no longer be recognized. Each host maintains its own cache; deduplication is not shared across hosts.
 
 ## Leveraging Datasets
 
@@ -69,22 +81,13 @@ create_table_artifact(key="upstream-insert", table=ol_table, description="ol-dat
 
 ## Execution
 
-Import the `PrefectOpenLineageListener` class and execute the `collect_and_process_runs` method asynchronously in its own process.
+Install the Python package and run listener.py as a module:
 
-For example:
-
-```py
-import asyncio
-from openlineage_prefect.prefect_adapter.listener import PrefectOpenLineageListener
-
-
-async def main():
-    await PrefectOpenLineageListener().collect_and_process_runs()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+```sh
+python -m openlineage_prefect.prefect_adapter.listener
 ```
+
+Run it under a process manager configured to restart it after an unexpected process exit (for example, a container restart policy or a system service). The listener's reconnect loop handles transient subscriber disconnects; a process manager is still needed to recover if the listener process terminates.
 
 ## Quickstart Guide
 
@@ -100,7 +103,6 @@ This guide explains how to spin up a **Marquez** instance for OpenLineage visual
     git clone https://github.com/MarquezProject/marquez.git
     cd marquez
     ./docker/up.sh --db-port 2345
-    ..
     ```
     * **Marquez Lineage UI:** [http://localhost:3000](http://localhost:3000)
 
@@ -118,7 +120,7 @@ This guide explains how to spin up a **Marquez** instance for OpenLineage visual
     export OPENLINEAGE_NAMESPACE="prefect_test" &&
     export OPENLINEAGE__TRANSPORT__TYPE="http" &&
     export OPENLINEAGE__TRANSPORT__URL="http://localhost:5000" &&
-    export OPENLINEAGE__TRANSPORT__ENDPOINT="/api/v1/lineage"
+    export OPENLINEAGE__TRANSPORT__ENDPOINT="/api/v1/lineage" &&
     export PREFECT_API_URL="http://localhost:4200/api"
     ```
 
@@ -179,7 +181,7 @@ This guide explains how to spin up a **Marquez** instance for OpenLineage visual
 
 5. **Run the listener:**
 
-    ```py
+    ```sh
     python -m openlineage_prefect.prefect_adapter.listener
     ```
 

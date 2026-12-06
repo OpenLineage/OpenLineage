@@ -7,8 +7,10 @@ Unit tests for PrefectOpenLineageListener module.
 Tests cover event processing, Prefect API interactions, and OpenLineage event creation.
 """
 
+import asyncio
 import json
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
@@ -21,7 +23,10 @@ from openlineage_prefect.prefect_adapter.adapter import (
     FlowInfo,
     PrefectOpenLineageAdapter,
 )
-from openlineage_prefect.prefect_adapter.listener import PrefectOpenLineageListener
+from openlineage_prefect.prefect_adapter.listener import (
+    EVENT_PROCESSING_WORKERS,
+    PrefectOpenLineageListener,
+)
 from prefect.events.schemas.events import Event
 from test_events import FLOW_START_EVENT, TASK_START_EVENT
 
@@ -126,6 +131,7 @@ async def test_get_deployment_info_success(listener, mock_prefect_client):
     flow_run = MagicMock()
     flow_run.deployment_id = "dep-123"
     flow_run.flow_id = "flow-456"
+    flow_run.parent_task_run_id = None
 
     deployment = MagicMock()
     deployment.id = "dep-123"
@@ -155,6 +161,56 @@ async def test_get_deployment_info_success(listener, mock_prefect_client):
         )
         == result
     )
+
+
+@pytest.mark.asyncio
+async def test_get_deployment_info_inherits_parent_deployment_for_subflow(listener, mock_prefect_client):
+    subflow_run = MagicMock()
+    subflow_run.deployment_id = None
+    subflow_run.parent_task_run_id = "parent-task-run"
+
+    parent_task_run = MagicMock()
+    parent_task_run.flow_run_id = "parent-flow-run"
+
+    parent_flow_run = MagicMock()
+    parent_flow_run.deployment_id = "parent-deployment"
+    parent_flow_run.parent_task_run_id = None
+
+    parent_deployment = MagicMock()
+    parent_deployment.id = "parent-deployment"
+    parent_deployment.created = datetime.fromisoformat("2026-07-05T08:05:01.001+00:00")
+    parent_deployment.updated = datetime.fromisoformat("2026-07-05T08:06:02.100+00:00")
+    parent_deployment.name = "parent-deployment-name"
+    parent_deployment.job_variables = {"env": {"OPENLINEAGE_NAMESPACE": "custom_ns"}}
+
+    mock_prefect_client.read_flow_run.side_effect = [subflow_run, parent_flow_run]
+    mock_prefect_client.read_task_run.return_value = parent_task_run
+    mock_prefect_client.read_deployment.return_value = parent_deployment
+
+    result = await listener.get_deployment_info("subflow-run")
+
+    assert result.flow_run is subflow_run
+    assert result.parent_flow_run is parent_flow_run
+    assert result.namespace == "custom_ns"
+    assert result.id == "parent-deployment"
+    assert result.name == "parent-deployment-name"
+    mock_prefect_client.read_task_run.assert_awaited_once_with("parent-task-run")
+    assert mock_prefect_client.read_flow_run.await_args_list[1].args == ("parent-flow-run",)
+
+
+@pytest.mark.asyncio
+async def test_get_deployment_info_falls_back_when_parent_lookup_fails(listener, mock_prefect_client):
+    subflow_run = MagicMock()
+    subflow_run.deployment_id = None
+    subflow_run.parent_task_run_id = "missing-parent-task"
+    mock_prefect_client.read_flow_run.return_value = subflow_run
+    mock_prefect_client.read_task_run.side_effect = httpx.ConnectError("Prefect API unavailable")
+
+    result = await listener.get_deployment_info("subflow-run")
+
+    assert result.flow_run is subflow_run
+    assert result.namespace == "default"
+    assert result.parent_flow_run is None
 
 
 # ========== Tests for get_flow_info ==========
@@ -240,6 +296,7 @@ async def test_get_deployment_info_uses_default_namespace(listener, mock_prefect
     """Test deployment namespace fallback when no deployment override exists."""
     flow_run = MagicMock()
     flow_run.deployment_id = "dep-123"
+    flow_run.parent_task_run_id = None
     deployment = MagicMock()
     deployment.job_variables = {}
 
@@ -344,6 +401,106 @@ async def test_collect_and_process_flow_runs_success(listener, sample_flow_event
     assert call_args["flow_info"].namespace == "default"
     assert call_args["prefect_version"] == "3.7.6"
     mock_adapter.client.close.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_collect_and_process_subflow_inherits_parent_run_metadata(
+    listener, sample_flow_event, mock_adapter
+):
+    parent_flow_run = MagicMock()
+    parent_flow_run.id = "parent-flow-run"
+    parent_deployment_info = DeploymentInfo(
+        namespace="custom_ns",
+        flow_run=MagicMock(),
+        id="parent-deployment",
+        created=datetime.fromisoformat("2026-07-05T08:05:01.001+00:00"),
+        updated=datetime.fromisoformat("2026-07-05T08:06:02.100+00:00"),
+        name="parent-deployment-name",
+        parent_flow_run=parent_flow_run,
+    )
+    subflow_info = FlowInfo(
+        start_time=datetime.fromisoformat("2026-07-06T11:04:46.467291+00:00"),
+        name="subflow",
+        namespace=None,
+        event_time=None,
+    )
+    parent_flow_info = FlowInfo(
+        start_time=datetime.fromisoformat("2026-07-06T10:00:00+00:00"),
+        name="parent-flow",
+        namespace=None,
+        event_time=None,
+    )
+
+    with (
+        patch.object(
+            listener,
+            "get_deployment_info",
+            new_callable=AsyncMock,
+            return_value=parent_deployment_info,
+        ),
+        patch.object(
+            listener,
+            "get_flow_info",
+            new_callable=AsyncMock,
+            side_effect=[subflow_info, parent_flow_info],
+        ),
+    ):
+        await listener.collect_and_process_flow_runs("3.7.6", sample_flow_event, RunState.START)
+
+    flow_info = mock_adapter.create_and_emit_flow_event.call_args.kwargs["flow_info"]
+    expected_parent_run_id = listener.build_run_id(
+        parent_flow_info.start_time,
+        parent_flow_info.name,
+        "custom_ns",
+        "parent-flow-run",
+    )
+    assert flow_info.namespace == "custom_ns"
+    assert flow_info.parent_run_id == expected_parent_run_id
+    assert flow_info.parent_job_name == "parent-flow"
+    assert flow_info.parent_namespace == "custom_ns"
+    assert mock_adapter.create_and_emit_flow_event.call_args.kwargs["deployment"] is parent_deployment_info
+
+
+@pytest.mark.asyncio
+async def test_collect_and_process_flow_retries_normalize_repeated_start_and_terminal(
+    listener, sample_flow_event, mock_adapter
+):
+    deployment = DeploymentInfo(namespace="default", flow_run=MagicMock())
+    flow_info = FlowInfo(
+        start_time=datetime.fromisoformat("2026-07-06T11:04:46.467291+00:00"),
+        name="GitHub Stars",
+        namespace=None,
+        event_time=None,
+    )
+
+    with (
+        patch.object(listener, "get_deployment_info", new_callable=AsyncMock, return_value=deployment),
+        patch.object(listener, "get_flow_info", new_callable=AsyncMock, return_value=flow_info),
+    ):
+        await listener.collect_and_process_flow_runs("3.7.6", sample_flow_event, RunState.START)
+        await listener.collect_and_process_flow_runs("3.7.6", sample_flow_event, RunState.START)
+        await listener.collect_and_process_flow_runs("3.7.6", sample_flow_event, RunState.FAIL)
+        await listener.collect_and_process_flow_runs("3.7.6", sample_flow_event, RunState.FAIL)
+
+    calls = mock_adapter.create_and_emit_flow_event.call_args_list
+    assert [call.kwargs["event_type"] for call in calls] == [
+        RunState.START,
+        RunState.RUNNING,
+        RunState.FAIL,
+    ]
+    assert len({call.kwargs["run_id"] for call in calls}) == 1
+
+
+def test_flow_run_state_cache_is_bounded_lru(listener):
+    with patch("openlineage_prefect.prefect_adapter.listener.MAX_CACHED_FLOW_RUN_STATES", 2):
+        listener._record_flow_run_event_state("flow-a", RunState.START)  # NOQA: SLF001
+        listener._record_flow_run_event_state("flow-b", RunState.START)  # NOQA: SLF001
+        assert listener._normalize_flow_run_event_state("flow-a", RunState.START) == RunState.RUNNING  # NOQA: SLF001
+        listener._record_flow_run_event_state("flow-a", RunState.RUNNING)  # NOQA: SLF001
+        listener._record_flow_run_event_state("flow-c", RunState.START)  # NOQA: SLF001
+
+    assert list(listener.flow_run_states) == ["flow-a", "flow-c"]
+    assert listener._normalize_flow_run_event_state("flow-b", RunState.START) == RunState.START  # NOQA: SLF001
 
 
 @pytest.mark.asyncio
@@ -498,3 +655,214 @@ def test_related_deployment_info_cache_is_bounded_lru(listener):
 
     assert list(listener.related_deployment_info) == ["flow-1", "flow-3"]
     assert "flow-2" not in listener.cached_flow_info
+
+
+def test_event_id_cache_is_bounded_lru(listener, sample_flow_event, tmp_path):
+    event_a = sample_flow_event.model_copy(update={"id": UUID("00000000-0000-0000-0000-000000000001")})
+    event_b = sample_flow_event.model_copy(update={"id": UUID("00000000-0000-0000-0000-000000000002")})
+    event_c = sample_flow_event.model_copy(update={"id": UUID("00000000-0000-0000-0000-000000000003")})
+
+    with (
+        patch(
+            "openlineage_prefect.prefect_adapter.listener.EVENT_ID_CACHE_PATH", tmp_path / "event-ids.sqlite"
+        ),
+        patch("openlineage_prefect.prefect_adapter.listener.MAX_CACHED_EVENT_IDS", 2),
+    ):
+        assert not listener._is_duplicate_event(event_a)  # NOQA: SLF001
+        assert not listener._is_duplicate_event(event_b)  # NOQA: SLF001
+        assert listener._is_duplicate_event(event_a)  # NOQA: SLF001
+        assert not listener._is_duplicate_event(event_c)  # NOQA: SLF001
+
+        assert listener._is_duplicate_event(event_a)  # NOQA: SLF001
+        assert not listener._is_duplicate_event(event_b)  # NOQA: SLF001
+        listener._close_event_id_cache()  # NOQA: SLF001
+
+
+def test_event_id_cache_persists_across_listener_instances(listener, sample_flow_event, tmp_path):
+    event = sample_flow_event.model_copy(update={"id": UUID("00000000-0000-0000-0000-000000000006")})
+    cache_path = tmp_path / "event-ids.sqlite"
+
+    with patch("openlineage_prefect.prefect_adapter.listener.EVENT_ID_CACHE_PATH", cache_path):
+        assert not listener._is_duplicate_event(event)  # NOQA: SLF001
+        restarted_listener = PrefectOpenLineageListener(
+            client=listener.client,
+            ol_adapter=listener.ol_adapter,
+        )
+        try:
+            assert restarted_listener._is_duplicate_event(event)  # NOQA: SLF001
+        finally:
+            listener._close_event_id_cache()  # NOQA: SLF001
+            restarted_listener._close_event_id_cache()  # NOQA: SLF001
+
+
+@pytest.mark.asyncio
+async def test_collect_and_process_runs_retries_subscriber_after_failure_and_clean_close(
+    listener, sample_flow_event
+):
+    first_attempt, third_attempt = 1, 3
+    expected_attempts = third_attempt
+    subscriber_attempts = 0
+    reconnected = asyncio.Event()
+    failure_message = "temporary subscriber failure"
+
+    @asynccontextmanager
+    async def fake_subscriber(**_kwargs):
+        nonlocal subscriber_attempts
+        subscriber_attempts += 1
+        attempt = subscriber_attempts
+        if attempt == first_attempt:
+            raise httpx.ConnectError(failure_message)
+
+        async def event_stream():
+            if attempt == third_attempt:
+                reconnected.set()
+                await asyncio.Event().wait()
+                yield sample_flow_event
+
+        yield event_stream()
+
+    with (
+        patch(
+            "openlineage_prefect.prefect_adapter.listener.get_events_subscriber",
+            new=fake_subscriber,
+        ),
+        patch("openlineage_prefect.prefect_adapter.listener.SUBSCRIBER_RETRY_INITIAL_DELAY", 0.001),
+        patch("openlineage_prefect.prefect_adapter.listener.SUBSCRIBER_RETRY_MAX_DELAY", 0.001),
+        patch.object(listener, "get_prefect_version", new_callable=AsyncMock, return_value="3.7.6"),
+    ):
+        collection = asyncio.create_task(listener.collect_and_process_runs())
+        await asyncio.wait_for(reconnected.wait(), timeout=1)
+        collection.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await collection
+
+    assert subscriber_attempts == expected_attempts
+    listener.ol_adapter.client.close.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_collect_and_process_runs_drains_subscriber_and_preserves_flow_order(
+    listener, sample_flow_event, sample_task_event, mock_adapter, tmp_path
+):
+    flow_run_id = sample_flow_event.resource.id
+    flow_b_id = "prefect.flow-run.00000000-0000-0000-0000-000000000001"
+    while hash(flow_b_id) % EVENT_PROCESSING_WORKERS == hash(flow_run_id) % EVENT_PROCESSING_WORKERS:
+        next_id = int(flow_b_id.rsplit("-", 1)[-1]) + 1
+        flow_b_id = f"prefect.flow-run.00000000-0000-0000-0000-{next_id:012d}"
+
+    flow_a_start = Event.model_validate(
+        {
+            **sample_flow_event.model_dump(mode="python"),
+            "resource": {
+                **sample_flow_event.resource,
+                "prefect.resource.name": "flow-a-start",
+            },
+        }
+    )
+    task_a = Event.model_validate(
+        {
+            **sample_task_event.model_dump(mode="python"),
+            "related": [
+                {
+                    **resource,
+                    "prefect.resource.id": flow_run_id,
+                }
+                if resource.get("prefect.resource.role") == "flow-run"
+                else resource
+                for resource in sample_task_event.related
+            ],
+        }
+    )
+    flow_a_complete = Event.model_validate(
+        {
+            **sample_flow_event.model_dump(mode="python"),
+            "id": UUID("00000000-0000-0000-0000-000000000004"),
+            "event": "prefect.flow-run.Completed",
+            "resource": {
+                **sample_flow_event.resource,
+                "prefect.resource.name": "flow-a-complete",
+                "prefect.state-type": "COMPLETED",
+                "prefect.state-name": "Completed",
+            },
+        }
+    )
+    flow_b = Event.model_validate(
+        {
+            **sample_flow_event.model_dump(mode="python"),
+            "id": UUID("00000000-0000-0000-0000-000000000005"),
+            "resource": {
+                **sample_flow_event.resource,
+                "prefect.resource.id": flow_b_id,
+                "prefect.resource.name": "flow-b",
+            },
+        }
+    )
+    events = [flow_a_start, flow_a_start, task_a, flow_a_complete, flow_b]
+    subscriber_drained = asyncio.Event()
+    flow_a_started = asyncio.Event()
+    flow_b_processed = asyncio.Event()
+    all_events_processed = asyncio.Event()
+    release_flow_a = asyncio.Event()
+    processed = []
+
+    @asynccontextmanager
+    async def fake_subscriber(**_kwargs):
+        async def event_stream():
+            for event in events:
+                yield event
+            subscriber_drained.set()
+
+        yield event_stream()
+
+    async def process_flow_event(_prefect_version, event, _event_state):
+        name = event.resource["prefect.resource.name"]
+        if name == "flow-a-start":
+            flow_a_started.set()
+            await release_flow_a.wait()
+        processed.append(name)
+        if name == "flow-b":
+            flow_b_processed.set()
+        if name == "flow-a-complete":
+            all_events_processed.set()
+
+    async def process_task_event(_prefect_version, _event, _event_state):
+        processed.append("task-a")
+
+    with (
+        patch(
+            "openlineage_prefect.prefect_adapter.listener.get_events_subscriber",
+            new=fake_subscriber,
+        ),
+        patch(
+            "openlineage_prefect.prefect_adapter.listener.EVENT_ID_CACHE_PATH",
+            tmp_path / "event-ids.sqlite",
+        ),
+        patch.object(listener, "get_prefect_version", new_callable=AsyncMock, return_value="3.7.6"),
+        patch.object(
+            listener,
+            "collect_and_process_flow_runs",
+            new_callable=AsyncMock,
+            side_effect=process_flow_event,
+        ),
+        patch.object(
+            listener,
+            "collect_and_process_task_runs",
+            new_callable=AsyncMock,
+            side_effect=process_task_event,
+        ),
+    ):
+        collection = asyncio.create_task(listener.collect_and_process_runs())
+        await asyncio.wait_for(subscriber_drained.wait(), timeout=1)
+        await asyncio.wait_for(flow_a_started.wait(), timeout=1)
+        await asyncio.wait_for(flow_b_processed.wait(), timeout=1)
+
+        assert processed == ["flow-b"]
+
+        release_flow_a.set()
+        await asyncio.wait_for(all_events_processed.wait(), timeout=1)
+        collection.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await collection
+
+    assert processed == ["flow-b", "flow-a-start", "task-a", "flow-a-complete"]
+    mock_adapter.client.close.assert_called_once_with()

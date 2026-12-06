@@ -11,10 +11,9 @@ This guide demos how to spin up a **Marquez** instance for OpenLineage visualiza
 
 1. **Spin up Marquez:**
     ```sh
-    git clone git@github.com:ilum-cloud/marquez.git
+    git clone https://github.com/MarquezProject/marquez.git
     cd marquez
     ./docker/up.sh --db-port 2345
-    ..
     ```
     * **Marquez Lineage UI:** [http://localhost:3000](http://localhost:3000)
 
@@ -28,7 +27,8 @@ This guide demos how to spin up a **Marquez** instance for OpenLineage visualiza
     export OPENLINEAGE_NAMESPACE="prefect_test" &&
     export OPENLINEAGE__TRANSPORT__TYPE="http" &&
     export OPENLINEAGE__TRANSPORT__URL="http://localhost:5000" &&
-    export OPENLINEAGE__TRANSPORT__ENDPOINT="/api/v1/lineage"
+    export OPENLINEAGE__TRANSPORT__ENDPOINT="/api/v1/lineage" &&
+    export PREFECT_API_URL="http://prefecthost.com:4200/api"
     ```
 
 4. **Copy and deploy the code below to your Prefect instance:**
@@ -100,23 +100,10 @@ This guide demos how to spin up a **Marquez** instance for OpenLineage visualiza
         update_customers()
     ```
 
-5. **Copy and paste the below code into new file listener.py:**
+5. **Run the listener in its own process:**
 
-    ```py
-    import asyncio
-    from openlineage_prefect.prefect_adapter.listener import PrefectOpenLineageListener
-
-    async def main():
-        await PrefectOpenLineageListener().collect_and_process_runs()
-
-    if __name__ == "__main__":
-        asyncio.run(main())
-    ```
-
-    Run the file in its own process:
-
-    ```py
-    python listener.py
+    ```sh
+    python -m openlineage_prefect.prefect_adapter.listener
     ```
 
 6. **Trigger a run of prefect-test in the Prefect UI.**

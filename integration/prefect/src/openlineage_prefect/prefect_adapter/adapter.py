@@ -38,6 +38,9 @@ class FlowInfo:
     namespace: str | None
     event_time: datetime | None
     state_msg: str | None = None
+    parent_run_id: str | None = None
+    parent_job_name: str | None = None
+    parent_namespace: str | None = None
 
 
 @dataclass
@@ -48,6 +51,7 @@ class DeploymentInfo:
     created: datetime | None = None
     updated: datetime | None = None
     name: str | None = None
+    parent_flow_run: object | None = None
 
 
 @dataclass
@@ -95,6 +99,15 @@ class PrefectOpenLineageAdapter:
         if flow_info.state_msg and event_type in [RunState.FAIL, RunState.ABORT]:
             run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
                 message=flow_info.state_msg, programmingLanguage="Python"
+            )
+
+        if flow_info.parent_run_id and flow_info.parent_job_name and flow_info.parent_namespace:
+            run_facets["parent"] = parent_run.ParentRunFacet(
+                run=parent_run.Run(runId=flow_info.parent_run_id),
+                job=parent_run.Job(
+                    namespace=flow_info.parent_namespace,
+                    name=flow_info.parent_job_name,
+                ),
             )
 
         if deployment and all([deployment.id, deployment.created, deployment.updated, deployment.name]):
