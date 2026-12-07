@@ -52,18 +52,10 @@ create_table_artifact(
 
 ## Execution
 
-Import the `PrefectOpenLineageListener` class and execute the `collect_and_process_runs` method asynchronously in its own process.
+Install the package and run the listener as a module in its own process.
 
 For example:
 
-```py
-import asyncio
-from openlineage_prefect.prefect_adapter.listener import PrefectOpenLineageListener
-
-async def main():
-    await PrefectOpenLineageListener().collect_and_process_runs()
-
-if __name__ == "__main__":
-    asyncio.run(main())
+```sh
+python -m openlineage_prefect.prefect_adapter.listener
 ```
-
