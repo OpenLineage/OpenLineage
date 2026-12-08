@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::context::{Context, ContextFrame};
-use crate::dialect::allows_implicit_recursive_cte;
+use crate::dialect::{allows_implicit_recursive_cte, fold_ident};
 use crate::lineage::*;
 
 use anyhow::{anyhow, Result};
@@ -807,15 +807,27 @@ impl Visit for SetExpr {
                     output_columns
                 } else {
                     // The output columns of `BY NAME` are the columns of the
-                    // first arm, then the columns only the right arm has.
+                    // first arm, then the columns only the right arm has. The
+                    // arms match their columns as the dialect compares
+                    // identifiers, and a column of the right arm that matches
+                    // one of the first arm takes the first arm's spelling.
+                    let dialect = context.dialect().as_base();
+                    let key = |name: &String| fold_ident(name, false, dialect);
                     output_columns
                         .zip(right_columns)
                         .map(|(mut names, right_names)| {
+                            let (mut from, mut to) = (Vec::new(), Vec::new());
                             for name in right_names {
-                                if !names.contains(&name) {
-                                    names.push(name);
+                                match names.iter().find(|left| key(left) == key(&name)) {
+                                    Some(left) if *left != name => {
+                                        to.push(left.clone());
+                                        from.push(name);
+                                    }
+                                    Some(_) => {}
+                                    None => names.push(name),
                                 }
                             }
+                            rename_output_columns(&mut frame, &from, &to);
                             names
                         })
                 };

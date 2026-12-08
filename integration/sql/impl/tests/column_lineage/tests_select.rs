@@ -191,3 +191,16 @@ fn test_union_by_name_names_the_columns_of_both_arms() {
         vec!["p <- p@a, x@b", "q <- q@a, y@c"]
     );
 }
+
+#[test]
+fn test_union_by_name_matches_the_columns_as_the_dialect_compares_names() {
+    // DuckDB compares identifiers without case, so `X` of the last arm is the
+    // column `x` of the `BY NAME` union.
+    assert_eq!(
+        lineage_lines_dialect(
+            "SELECT p, q FROM a UNION ALL (SELECT x, y FROM b UNION ALL BY NAME SELECT X, y FROM c)",
+            "duckdb"
+        ),
+        vec!["p <- X@c, p@a, x@b", "q <- q@a, y@b, y@c"]
+    );
+}
