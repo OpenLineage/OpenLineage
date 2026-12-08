@@ -6,17 +6,15 @@
 package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.util.PathUtils;
 import io.openlineage.spark.api.OpenLineageContext;
 import java.util.Collections;
 import java.util.Map;
-import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.CatalogProperties;
-import org.apache.iceberg.Table;
 import org.apache.iceberg.spark.SparkCatalog;
-import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.analysis.NoSuchNamespaceException;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
@@ -32,15 +30,14 @@ class LakehouseRestCatalogTypeHandler extends RestCatalogTypeHandler {
 
   @Override
   DatasetIdentifier getPrimaryIdentifier(
-      SparkSession session,
-      Map<String, String> catalogConf,
-      Identifier identifier,
-      TableCatalog tableCatalog,
-      Optional<Table> loadedTable) {
+      DatasetIdentifierContext ctx, Map<String, String> catalogConf) {
     String warehouseLocation = catalogConf.getOrDefault(CatalogProperties.WAREHOUSE_LOCATION, "");
     return PathUtils.fromPath(
-        getTableLocation(session, identifier, tableCatalog, loadedTable)
-            .orElseGet(() -> generateTableLocation(identifier, tableCatalog, warehouseLocation)));
+        getTableLocation(ctx)
+            .orElseGet(
+                () ->
+                    generateTableLocation(
+                        ctx.getIdentifier(), ctx.getCatalog(), warehouseLocation)));
   }
 
   private Path generateTableLocation(

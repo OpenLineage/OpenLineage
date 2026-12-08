@@ -13,10 +13,13 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.Versions;
 import io.openlineage.spark.agent.lifecycle.DatasetBuilderFactory;
 import io.openlineage.spark.api.OpenLineageContext;
+import io.openlineage.spark.api.SparkOpenLineageConfig;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -35,28 +38,31 @@ class CatalogUtilsTest {
 
   /** Builds a context whose factory contributes exactly the given catalog handlers. */
   private static OpenLineageContext contextWithHandlers(CatalogHandler... handlers) {
-    OpenLineageContext context = mock(OpenLineageContext.class);
-    when(context.getDatasetBuilderFactory())
-        .thenReturn(
-            new DatasetBuilderFactory() {
-              @Override
-              public Collection<PartialFunction<Object, List<OpenLineage.InputDataset>>>
-                  getInputBuilders(OpenLineageContext ctx) {
-                return Collections.emptyList();
-              }
+    DatasetBuilderFactory factory =
+        new DatasetBuilderFactory() {
+          @Override
+          public Collection<PartialFunction<Object, List<OpenLineage.InputDataset>>>
+              getInputBuilders(OpenLineageContext ctx) {
+            return Collections.emptyList();
+          }
 
-              @Override
-              public Collection<PartialFunction<Object, List<OpenLineage.OutputDataset>>>
-                  getOutputBuilders(OpenLineageContext ctx) {
-                return Collections.emptyList();
-              }
+          @Override
+          public Collection<PartialFunction<Object, List<OpenLineage.OutputDataset>>>
+              getOutputBuilders(OpenLineageContext ctx) {
+            return Collections.emptyList();
+          }
 
-              @Override
-              public List<CatalogHandler> getCatalogHandlers(OpenLineageContext ctx) {
-                return Arrays.asList(handlers);
-              }
-            });
-    return context;
+          @Override
+          public List<CatalogHandler> getCatalogHandlers(OpenLineageContext ctx) {
+            return Arrays.asList(handlers);
+          }
+        };
+    return OpenLineageContext.builder()
+        .openLineage(new OpenLineage(Versions.OPEN_LINEAGE_PRODUCER_URI))
+        .meterRegistry(new SimpleMeterRegistry())
+        .openLineageConfig(new SparkOpenLineageConfig())
+        .datasetBuilderFactory(factory)
+        .build();
   }
 
   /**
@@ -132,6 +138,8 @@ class CatalogUtilsTest {
     OpenLineageContext context = mock(OpenLineageContext.class);
     CatalogHandler catalogHandler = mock(CatalogHandler.class);
     when(catalogHandler.isClass(any())).thenReturn(true);
+    when(catalogHandler.getDatasetIdentifier(any(DatasetIdentifierContext.class)))
+        .thenCallRealMethod();
     when(catalogHandler.getDatasetIdentifier(any(), any(), any(), any()))
         .thenReturn(new DatasetIdentifier("name", "namespace"));
     when(context.getSparkSession()).thenReturn(Optional.of(mock(SparkSession.class)));
@@ -165,40 +173,36 @@ class CatalogUtilsTest {
   }
 
   @Test
-  void testEventCacheResolvesHandlerAndLoadsTableOncePerEvent() throws Exception {
+  void testRunAndEventScopesCacheHandlersPerRunAndTablesPerEvent() throws Exception {
     CatalogHandler handler = mock(CatalogHandler.class);
     when(handler.hasClasses()).thenReturn(true);
     when(handler.isClass(any())).thenReturn(true);
+    when(handler.loadTable(any())).thenCallRealMethod();
     OpenLineageContext context = contextWithHandlers(handler);
     TableCatalog catalog = mock(TableCatalog.class);
     Identifier identifier = Identifier.of(new String[] {"namespace"}, "table");
     Table table = mock(Table.class);
     when(catalog.loadTable(identifier)).thenReturn(table);
 
-    CatalogUtils.EventCache firstEvent = CatalogUtils.newEventCache();
-    firstEvent.call(
-        () -> {
-          assertEquals(handler, CatalogUtils.getCatalogHandler(context, catalog).get());
-          assertEquals(handler, CatalogUtils.getCatalogHandler(context, catalog).get());
-          assertEquals(table, CatalogUtils.loadTable(catalog, identifier));
-          assertEquals(table, CatalogUtils.loadTable(catalog, identifier));
-          return null;
-        });
+    try (OpenLineageContext.EventScope ignored = context.openEventScope()) {
+      assertEquals(handler, CatalogUtils.getCatalogHandler(context, catalog).get());
+      assertEquals(handler, CatalogUtils.getCatalogHandler(context, catalog).get());
+      assertEquals(table, CatalogUtils.loadTable(context, catalog, identifier));
+      assertEquals(table, CatalogUtils.loadTable(context, catalog, identifier));
+    }
 
+    assertEquals(null, context.getEventScope());
     verify(handler, times(1)).hasClasses();
     verify(handler, times(1)).isClass(catalog);
     verify(catalog, times(1)).loadTable(identifier);
 
-    CatalogUtils.newEventCache()
-        .call(
-            () -> {
-              assertEquals(handler, CatalogUtils.getCatalogHandler(context, catalog).get());
-              assertEquals(table, CatalogUtils.loadTable(catalog, identifier));
-              return null;
-            });
+    try (OpenLineageContext.EventScope ignored = context.openEventScope()) {
+      assertEquals(handler, CatalogUtils.getCatalogHandler(context, catalog).get());
+      assertEquals(table, CatalogUtils.loadTable(context, catalog, identifier));
+    }
 
-    verify(handler, times(2)).hasClasses();
-    verify(handler, times(2)).isClass(catalog);
+    verify(handler, times(1)).hasClasses();
+    verify(handler, times(1)).isClass(catalog);
     verify(catalog, times(2)).loadTable(identifier);
   }
 
@@ -212,13 +216,29 @@ class CatalogUtilsTest {
     Table table = mock(Table.class);
     CatalogHandler catalogHandler = mock(CatalogHandler.class);
     when(catalogHandler.isClass(catalog)).thenReturn(true);
-    when(catalogHandler.getDatasetIdentifier(session, catalog, identifier, properties, table))
+    DatasetIdentifierContext expectedCtx =
+        DatasetIdentifierContext.builder()
+            .context(context)
+            .sparkSession(session)
+            .catalog(catalog)
+            .identifier(identifier)
+            .properties(properties)
+            .table(table)
+            .build();
+    when(catalogHandler.getDatasetIdentifier(expectedCtx))
         .thenReturn(new DatasetIdentifier("loaded-name", "loaded-ns"));
     when(context.getSparkSession()).thenReturn(Optional.of(session));
 
     DatasetIdentifier datasetIdentifier =
         CatalogUtils.getDatasetIdentifier(
-            context, catalog, identifier, properties, table, Arrays.asList(catalogHandler));
+            DatasetIdentifierContext.builder()
+                .context(context)
+                .catalog(catalog)
+                .identifier(identifier)
+                .properties(properties)
+                .table(table)
+                .build(),
+            Arrays.asList(catalogHandler));
 
     assertEquals("loaded-name", datasetIdentifier.getName());
     assertEquals("loaded-ns", datasetIdentifier.getNamespace());
@@ -233,13 +253,17 @@ class CatalogUtilsTest {
     CatalogHandler handler = mock(CatalogHandler.class);
     when(handler.hasClasses()).thenReturn(true);
     when(handler.isClass(catalog)).thenReturn(true);
-    when(handler.getDatasetVersion(catalog, identifier, properties, table))
-        .thenReturn(Optional.of("v1"));
-
     OpenLineageContext context = contextWithHandlers(handler);
+    DatasetIdentifierContext ctx =
+        DatasetIdentifierContext.builder()
+            .context(context)
+            .catalog(catalog)
+            .identifier(identifier)
+            .properties(properties)
+            .table(table)
+            .build();
+    when(handler.getDatasetVersion(ctx)).thenReturn(Optional.of("v1"));
 
-    assertEquals(
-        Optional.of("v1"),
-        CatalogUtils.getDatasetVersion(context, catalog, identifier, properties, table));
+    assertEquals(Optional.of("v1"), CatalogUtils.getDatasetVersion(ctx));
   }
 }

@@ -6,14 +6,13 @@
 package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.util.S3TablesUtils;
 import java.util.Map;
 import java.util.Optional;
-import org.apache.iceberg.Table;
 import org.apache.spark.SparkContext;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.Identifier;
-import org.apache.spark.sql.connector.catalog.TableCatalog;
 
 /**
  * Handles S3 Tables catalogs configured as native {@code S3TablesCatalog}, REST catalogs pointing
@@ -41,25 +40,22 @@ class S3TablesCatalogTypeHandler extends BaseCatalogTypeHandler {
 
   @Override
   DatasetIdentifier getPrimaryIdentifier(
-      SparkSession session,
-      Map<String, String> catalogConf,
-      Identifier identifier,
-      TableCatalog tableCatalog,
-      Optional<Table> loadedTable) {
+      DatasetIdentifierContext ctx, Map<String, String> catalogConf) {
     // S3 Tables data lives in AWS-managed physical buckets such as s3://...--table-s3.
     // That path is an implementation detail; lineage should use the user-facing S3 Tables
     // ARN plus the logical Spark catalog/namespace/table name.
+    Identifier identifier = ctx.getIdentifier();
     String[] namespace = identifier.namespace();
-    StringBuilder nameBuilder = new StringBuilder(tableCatalog.name());
+    StringBuilder nameBuilder = new StringBuilder(ctx.getCatalog().name());
     for (String ns : namespace) {
       nameBuilder.append('.').append(ns);
     }
     nameBuilder.append('.').append(identifier.name());
 
-    SparkContext ctx = session.sparkContext();
-    String ns = S3TablesUtils.buildS3TablesArnFromCatalogConf(ctx, catalogConf);
+    SparkContext sparkContext = ctx.resolveSparkSession().sparkContext();
+    String ns = S3TablesUtils.buildS3TablesArnFromCatalogConf(sparkContext, catalogConf);
     DatasetIdentifier di = new DatasetIdentifier(nameBuilder.toString(), ns);
-    getTableLocation(session, identifier, tableCatalog, loadedTable)
+    getTableLocation(ctx)
         .ifPresent(
             loc -> {
               String authority = loc.toUri().getAuthority();

@@ -399,7 +399,7 @@ class OpenLineageRunEventBuilderTest {
           @Override
           @SneakyThrows
           public List<InputDataset> apply(Object ignored) {
-            CatalogUtils.loadTable(catalog, identifier);
+            CatalogUtils.loadTable(openLineageContext, catalog, identifier);
             return Collections.emptyList();
           }
 
@@ -413,7 +413,7 @@ class OpenLineageRunEventBuilderTest {
           @Override
           @SneakyThrows
           public List<OutputDataset> apply(Object ignored) {
-            CatalogUtils.loadTable(catalog, identifier);
+            CatalogUtils.loadTable(openLineageContext, catalog, identifier);
             return Collections.emptyList();
           }
 

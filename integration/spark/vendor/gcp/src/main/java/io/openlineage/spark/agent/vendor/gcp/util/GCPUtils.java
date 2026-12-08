@@ -12,11 +12,13 @@ import io.openlineage.spark.agent.util.ApplicationMetadataCache;
 import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark.api.naming.NameNormalizer;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
@@ -25,6 +27,7 @@ import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.core5.http.ClassicHttpResponse;
+import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.http.ParseException;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.util.Timeout;
@@ -58,6 +61,7 @@ public class GCPUtils {
   private static final String GOOGLE = "Google";
   private static final String SPARK_DIST_CLASSPATH = "SPARK_DIST_CLASSPATH";
   private static final String DATAPROC_METADATA_CACHE_KEY = "gcp.dataproc.application-metadata";
+  private static final Duration TRANSIENT_FAILURE_TTL = Duration.ofMinutes(1);
 
   enum ResourceType {
     CLUSTER,
@@ -98,48 +102,64 @@ public class GCPUtils {
   }
 
   private static DataprocApplicationMetadata getDataprocApplicationMetadata(SparkContext context) {
+    return getDataprocApplicationMetadata(context, TRANSIENT_FAILURE_TTL);
+  }
+
+  static DataprocApplicationMetadata getDataprocApplicationMetadata(
+      SparkContext context, Duration transientFailureTtl) {
     return ApplicationMetadataCache.forSparkContext(context)
-        .get(DATAPROC_METADATA_CACHE_KEY, () -> loadDataprocApplicationMetadata(context));
+        .get(
+            DATAPROC_METADATA_CACHE_KEY,
+            () -> loadDataprocApplicationMetadata(context),
+            DataprocApplicationMetadata::isComplete,
+            transientFailureTtl);
   }
 
   // Remove suppression after PMD is updated to >=7.0.0
   @SuppressWarnings("PMD.SwitchStmtsShouldHaveDefault")
   private static DataprocApplicationMetadata loadDataprocApplicationMetadata(SparkContext context) {
+    AtomicBoolean hadTransientFailure = new AtomicBoolean(false);
     Optional<String> batchId = Optional.empty();
     Optional<String> sessionId = Optional.empty();
     ResourceType resource;
     if ("yarn".equals(context.getConf().get(SPARK_MASTER, ""))) {
       resource = ResourceType.CLUSTER;
     } else {
-      batchId = getDataprocBatchID(context);
+      batchId = fetchGCPMetadata(BATCH_ID_ENDPOINT, context, hadTransientFailure);
       if (batchId.isPresent()) {
         resource = ResourceType.BATCH;
       } else {
-        sessionId = getDataprocSessionID(context);
+        sessionId = fetchGCPMetadata(SESSION_ID_ENDPOINT, context, hadTransientFailure);
         resource = sessionId.isPresent() ? ResourceType.INTERACTIVE : ResourceType.UNKNOWN;
       }
     }
 
-    Optional<String> projectId = getGCPProjectId(context);
-    Optional<String> region = getDataprocRegion(context);
+    Optional<String> projectId =
+        fetchGCPMetadata(PROJECT_ID_ENDPOINT, context, hadTransientFailure)
+            .map(b -> b.substring(b.lastIndexOf('/') + 1));
+    Optional<String> region =
+        fetchGCPMetadata(DATAPROC_REGION_ENDPOINT, context, hadTransientFailure);
     Map<String, Object> dataprocProperties = new HashMap<>();
 
     switch (resource) {
       case CLUSTER:
         getClusterName(context).ifPresent(p -> dataprocProperties.put("clusterName", p));
-        getClusterUUID(context).ifPresent(p -> dataprocProperties.put("clusterUuid", p));
+        fetchGCPMetadata(CLUSTER_UUID_ENDPOINT, context, hadTransientFailure)
+            .ifPresent(p -> dataprocProperties.put("clusterUuid", p));
         getDataprocJobID(context).ifPresent(p -> dataprocProperties.put("jobId", p));
         getDataprocJobUUID(context).ifPresent(p -> dataprocProperties.put("jobUuid", p));
         dataprocProperties.put("jobType", "dataproc_job");
         break;
       case BATCH:
         batchId.ifPresent(p -> dataprocProperties.put("batchId", p));
-        getDataprocBatchUUID(context).ifPresent(p -> dataprocProperties.put("batchUuid", p));
+        fetchGCPMetadata(BATCH_UUID_ENDPOINT, context, hadTransientFailure)
+            .ifPresent(p -> dataprocProperties.put("batchUuid", p));
         dataprocProperties.put("jobType", "batch");
         break;
       case INTERACTIVE:
         sessionId.ifPresent(p -> dataprocProperties.put("sessionId", p));
-        getDataprocSessionUUID(context).ifPresent(p -> dataprocProperties.put("sessionUuid", p));
+        fetchGCPMetadata(SESSION_UUID_ENDPOINT, context, hadTransientFailure)
+            .ifPresent(p -> dataprocProperties.put("sessionUuid", p));
         dataprocProperties.put("jobType", "session");
         break;
       case UNKNOWN:
@@ -174,7 +194,8 @@ public class GCPUtils {
         "name", String.format(nameFormat, projectId.orElse(""), region.orElse(""), resourceId));
     originProperties.put("sourceType", "DATAPROC");
 
-    return new DataprocApplicationMetadata(dataprocProperties, originProperties);
+    return new DataprocApplicationMetadata(
+        dataprocProperties, originProperties, !hadTransientFailure.get());
   }
 
   public static Optional<String> getSparkQueryExecutionNodeName(OpenLineageContext context) {
@@ -197,10 +218,6 @@ public class GCPUtils {
         .map(s -> s.substring(0, s.lastIndexOf("-")));
   }
 
-  private static Optional<String> getDataprocRegion(SparkContext context) {
-    return fetchGCPMetadata(DATAPROC_REGION_ENDPOINT, context);
-  }
-
   private static Optional<String> getDataprocJobID(SparkContext context) {
     return getPropertyFromYarnTag(context, JOB_ID_PREFIX, JOB_ATTEMPT_TIMESTAMP_PREFIX);
   }
@@ -209,37 +226,12 @@ public class GCPUtils {
     return getPropertyFromYarnTag(context, JOB_UUID_PREFIX);
   }
 
-  private static Optional<String> getDataprocBatchID(SparkContext context) {
-    return fetchGCPMetadata(BATCH_ID_ENDPOINT, context);
-  }
-
-  private static Optional<String> getDataprocBatchUUID(SparkContext context) {
-    return fetchGCPMetadata(BATCH_UUID_ENDPOINT, context);
-  }
-
-  private static Optional<String> getDataprocSessionID(SparkContext context) {
-    return fetchGCPMetadata(SESSION_ID_ENDPOINT, context);
-  }
-
-  private static Optional<String> getDataprocSessionUUID(SparkContext context) {
-    return fetchGCPMetadata(SESSION_UUID_ENDPOINT, context);
-  }
-
-  private static Optional<String> getGCPProjectId(SparkContext context) {
-    return fetchGCPMetadata(PROJECT_ID_ENDPOINT, context)
-        .map(b -> b.substring(b.lastIndexOf('/') + 1));
-  }
-
   private static Optional<String> getSparkAppId(SparkContext context) {
     return Optional.ofNullable(context.getConf().get(SPARK_APP_ID));
   }
 
   private static Optional<String> getSparkAppName(SparkContext context) {
     return Optional.ofNullable(context.getConf().get(SPARK_APP_NAME));
-  }
-
-  private static Optional<String> getClusterUUID(SparkContext context) {
-    return fetchGCPMetadata(CLUSTER_UUID_ENDPOINT, context);
   }
 
   private static Optional<String> getPropertyFromYarnTag(SparkContext context, String tagPrefix) {
@@ -265,7 +257,8 @@ public class GCPUtils {
         .map(tag -> tag.substring(tagPrefix.length()));
   }
 
-  private static Optional<String> fetchGCPMetadata(String httpEndpoint, SparkContext context) {
+  private static Optional<String> fetchGCPMetadata(
+      String httpEndpoint, SparkContext context, AtomicBoolean hadTransientFailure) {
     String baseUri = context.getConf().get(GOOGLE_METADATA_API, BASE_URI);
     String httpURI = baseUri + httpEndpoint;
     HttpGet httpGet = new HttpGet(httpURI);
@@ -274,10 +267,15 @@ public class GCPUtils {
       return HTTP_CLIENT.execute(
           httpGet,
           response -> {
+            int statusCode = response.getCode();
+            if (statusCode == HttpStatus.SC_NOT_FOUND) {
+              return Optional.empty();
+            }
             handleError(response);
             return Optional.of(EntityUtils.toString(response.getEntity()));
           });
     } catch (IOException e) {
+      hadTransientFailure.set(true);
       return Optional.empty();
     }
   }
@@ -292,22 +290,30 @@ public class GCPUtils {
     throw new IOException(message);
   }
 
-  private static final class DataprocApplicationMetadata {
+  static final class DataprocApplicationMetadata {
     private final Map<String, Object> runFacetProperties;
     private final Map<String, Object> originProperties;
+    private final boolean complete;
 
     private DataprocApplicationMetadata(
-        Map<String, Object> runFacetProperties, Map<String, Object> originProperties) {
+        Map<String, Object> runFacetProperties,
+        Map<String, Object> originProperties,
+        boolean complete) {
       this.runFacetProperties = Collections.unmodifiableMap(new HashMap<>(runFacetProperties));
       this.originProperties = Collections.unmodifiableMap(new HashMap<>(originProperties));
+      this.complete = complete;
     }
 
-    private Map<String, Object> getRunFacetProperties() {
+    Map<String, Object> getRunFacetProperties() {
       return runFacetProperties;
     }
 
-    private Map<String, Object> getOriginProperties() {
+    Map<String, Object> getOriginProperties() {
       return originProperties;
+    }
+
+    boolean isComplete() {
+      return complete;
     }
   }
 }

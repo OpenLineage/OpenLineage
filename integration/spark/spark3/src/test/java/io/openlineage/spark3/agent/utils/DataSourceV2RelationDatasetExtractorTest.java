@@ -22,6 +22,7 @@ import io.openlineage.spark.agent.Versions;
 import io.openlineage.spark.agent.lifecycle.DatasetBuilderFactory;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogHandler;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.RelationHandler;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.UnsupportedCatalogException;
 import io.openlineage.spark.agent.util.DatabricksUtils;
@@ -110,9 +111,7 @@ class DataSourceV2RelationDatasetExtractorTest {
         when(facetsBuilder.dataSource(datasourceDatasetFacet)).thenReturn(facetsBuilder);
         when(facetsBuilder.build()).thenReturn(datasetFacets);
 
-        when(CatalogUtils.getDatasetIdentifier(
-                openLineageContext, tableCatalog, identifier, tableProperties, table))
-            .thenReturn(di);
+        when(CatalogUtils.getDatasetIdentifier(tableCtx())).thenReturn(di);
 
         SparkDatasetBuilder sparkBuilder = mock(SparkDatasetBuilder.class);
         when(datasetFactory.sparkDatasetBuilder(datasetFacetsBuilder)).thenReturn(sparkBuilder);
@@ -130,8 +129,7 @@ class DataSourceV2RelationDatasetExtractorTest {
   @Test
   void testExtractFromDataSourceV2RelationWhenDatasetIdentifierEmpty() {
     try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetIdentifier(
-              openLineageContext, tableCatalog, identifier, tableProperties, table))
+      when(CatalogUtils.getDatasetIdentifier(tableCtx()))
           .thenThrow(new UnsupportedCatalogException("exception"));
       // the relation cannot be resolved either, so there is nothing left to fall back to
       when(CatalogUtils.getDatasetIdentifierFromRelation(openLineageContext, dataSourceV2Relation))
@@ -167,9 +165,7 @@ class DataSourceV2RelationDatasetExtractorTest {
   void testGetDatasetIdentifierFromV2Relation() {
     DatasetIdentifier di = mock(DatasetIdentifier.class);
     try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetIdentifier(
-              openLineageContext, tableCatalog, identifier, tableProperties, table))
-          .thenReturn(di);
+      when(CatalogUtils.getDatasetIdentifier(tableCtx())).thenReturn(di);
       assertEquals(
           di,
           DataSourceV2RelationDatasetExtractor.getDatasetIdentifier(
@@ -302,10 +298,7 @@ class DataSourceV2RelationDatasetExtractorTest {
               .when(() -> DatabricksUtils.qualifiedUnityCatalogTableName(tableCatalog, identifier))
               .thenReturn(CATALOG_DB_TABLE);
           planUtils
-              .when(
-                  () ->
-                      PlanUtils3.getDatasetIdentifier(
-                          openLineageContext, tableCatalog, identifier, tableProperties, table))
+              .when(() -> PlanUtils3.getDatasetIdentifier(tableCtx()))
               .thenThrow(
                   new IllegalStateException("no default path for a unity catalog namespace"));
 
@@ -361,10 +354,7 @@ class DataSourceV2RelationDatasetExtractorTest {
           .when(() -> DatabricksUtils.qualifiedUnityCatalogTableName(tableCatalog, identifier))
           .thenReturn(CATALOG_DB_TABLE);
       planUtils
-          .when(
-              () ->
-                  PlanUtils3.getDatasetIdentifier(
-                      openLineageContext, tableCatalog, identifier, tableProperties, table))
+          .when(() -> PlanUtils3.getDatasetIdentifier(tableCtx()))
           .thenReturn(Optional.empty());
 
       List<OpenLineage.OutputDataset> result =
@@ -432,10 +422,7 @@ class DataSourceV2RelationDatasetExtractorTest {
                       openLineageContext, dataSourceV2Relation))
           .thenReturn(new DatasetIdentifier("/warehouse/db/table", "file"));
       planUtils
-          .when(
-              () ->
-                  PlanUtils3.getDatasetIdentifier(
-                      openLineageContext, tableCatalog, identifier, tableProperties, table))
+          .when(() -> PlanUtils3.getDatasetIdentifier(tableCtx()))
           .thenReturn(Optional.empty());
 
       List<OpenLineage.OutputDataset> result =
@@ -499,9 +486,7 @@ class DataSourceV2RelationDatasetExtractorTest {
           when(openLineageContext.getOpenLineage())
               .thenReturn(new OpenLineage(Versions.OPEN_LINEAGE_PRODUCER_URI));
 
-          when(CatalogUtils.getDatasetIdentifier(
-                  openLineageContext, tableCatalog, identifier, tableProperties, table))
-              .thenReturn(di);
+          when(CatalogUtils.getDatasetIdentifier(tableCtx())).thenReturn(di);
           when(DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(
                   openLineageContext, dataSourceV2Relation))
               .thenReturn(Optional.of("1.0.0"));
@@ -526,5 +511,15 @@ class DataSourceV2RelationDatasetExtractorTest {
         }
       }
     }
+  }
+
+  private DatasetIdentifierContext tableCtx() {
+    return DatasetIdentifierContext.builder()
+        .context(openLineageContext)
+        .catalog(tableCatalog)
+        .identifier(identifier)
+        .properties(tableProperties)
+        .table(table)
+        .build();
   }
 }

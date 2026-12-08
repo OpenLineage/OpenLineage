@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Optional;
 import lombok.Getter;
 import org.apache.spark.sql.SparkSession;
+import org.apache.spark.sql.catalyst.analysis.NoSuchTableException;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
@@ -49,17 +50,13 @@ public interface CatalogHandler {
       Map<String, String> properties);
 
   /**
-   * Overload that accepts an already-loaded {@link Table} (for example from {@code
-   * DataSourceV2Relation.table()}) so handlers can resolve immutable table metadata such as
-   * location without issuing another catalog lookup.
+   * Resolves the dataset identifier using {@link DatasetIdentifierContext}, which may carry an
+   * already-loaded {@link Table} (for example from {@code DataSourceV2Relation.table()}) so
+   * handlers can read immutable metadata without issuing another catalog lookup.
    */
-  default DatasetIdentifier getDatasetIdentifier(
-      SparkSession session,
-      TableCatalog tableCatalog,
-      Identifier identifier,
-      Map<String, String> properties,
-      Table table) {
-    return getDatasetIdentifier(session, tableCatalog, identifier, properties);
+  default DatasetIdentifier getDatasetIdentifier(DatasetIdentifierContext ctx) {
+    return getDatasetIdentifier(
+        ctx.resolveSparkSession(), ctx.getCatalog(), ctx.getIdentifier(), ctx.getProperties());
   }
 
   default Optional<OpenLineage.StorageDatasetFacet> getStorageDatasetFacet(
@@ -79,13 +76,21 @@ public interface CatalogHandler {
   }
 
   /**
-   * Overload that accepts an already-loaded {@link Table} for callers (such as START input dataset
-   * extraction) that can safely read the version already held by the query plan rather than
-   * querying the catalog again.
+   * Resolves the dataset version using {@link DatasetIdentifierContext}. When {@code
+   * ctx.getLoadedTable()} is present (for example on START input extraction), handlers may read the
+   * version already held by the query plan rather than querying the catalog again.
    */
-  default Optional<String> getDatasetVersion(
-      TableCatalog catalog, Identifier identifier, Map<String, String> properties, Table table) {
-    return getDatasetVersion(catalog, identifier, properties);
+  default Optional<String> getDatasetVersion(DatasetIdentifierContext ctx) {
+    return getDatasetVersion(ctx.getCatalog(), ctx.getIdentifier(), ctx.getProperties());
+  }
+
+  /**
+   * Loads a Spark {@link Table} from the catalog for lineage inspection. Handlers whose catalogs
+   * maintain a mutable session cache (such as Iceberg's {@code CachingCatalog}) override this to
+   * isolate listener lookups from session state.
+   */
+  default Table loadTable(DatasetIdentifierContext ctx) throws NoSuchTableException {
+    return ctx.getCatalog().loadTable(ctx.getIdentifier());
   }
 
   String getName();

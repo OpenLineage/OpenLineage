@@ -20,11 +20,16 @@ import java.util.List;
 import java.util.Optional;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import lombok.Builder;
 import lombok.Builder.Default;
 import lombok.Getter;
 import lombok.NonNull;
 import lombok.Setter;
+import lombok.SneakyThrows;
 import org.apache.spark.SparkContext;
 import org.apache.spark.package$;
 import org.apache.spark.sql.SparkSession;
@@ -344,6 +349,60 @@ public class OpenLineageContext {
    * detected
    */
   @Builder.Default @Getter final OpenLineageRunStatus lineageRunStatus = new OpenLineageRunStatus();
+
+  /** Run-scoped cache (lives for this {@link OpenLineageContext}, e.g. catalog handler lookups). */
+  @Default @NonNull @Getter private final Scope runScope = new Scope();
+
+  /** Event-scoped cache (active only during one {@code buildRun} call, e.g. loaded tables). */
+  private volatile Scope eventScope;
+
+  public Scope getEventScope() {
+    return eventScope;
+  }
+
+  /**
+   * Starts a fresh event-scoped cache for one {@code RunEvent} build and clears it when closed so
+   * event-scoped objects (such as loaded catalog tables) are not retained across events.
+   */
+  public EventScope openEventScope() {
+    Scope previous = this.eventScope;
+    this.eventScope = new Scope();
+    return () -> this.eventScope = previous;
+  }
+
+  @FunctionalInterface
+  public interface EventScope extends AutoCloseable {
+    @Override
+    void close();
+  }
+
+  /** Thread-safe key-value cache scoped to either one run or one event build. */
+  public static final class Scope {
+    private final ConcurrentHashMap<Object, FutureTask<Object>> values = new ConcurrentHashMap<>();
+
+    @SuppressWarnings("unchecked")
+    @SneakyThrows
+    public <T> T computeIfAbsent(Object key, Callable<T> loader) {
+      FutureTask<Object> future = values.get(key);
+      if (future == null) {
+        FutureTask<Object> candidate = new FutureTask<>(loader::call);
+        future = values.putIfAbsent(key, candidate);
+        if (future == null) {
+          future = candidate;
+          candidate.run();
+        }
+      }
+      try {
+        return (T) future.get();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw e;
+      } catch (ExecutionException e) {
+        values.remove(key, future);
+        throw e.getCause();
+      }
+    }
+  }
 
   @Override
   public String toString() {

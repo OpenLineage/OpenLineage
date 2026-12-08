@@ -9,15 +9,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.openlineage.client.OpenLineage;
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.Versions;
 import io.openlineage.spark.agent.lifecycle.DatasetBuilderFactory;
-import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogHandler;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.api.OpenLineageContext;
+import io.openlineage.spark.api.SparkOpenLineageConfig;
 import io.openlineage.spark3.agent.utils.DataSourceV2RelationDatasetExtractor;
 import io.openlineage.spark3.agent.utils.DatasetVersionDatasetFacetUtils;
 import java.nio.file.Path;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -26,6 +29,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import org.apache.iceberg.CachingCatalog;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.DataFiles;
@@ -53,7 +57,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import scala.Option;
-import scala.PartialFunction;
 
 class BaseCatalogTypeHandlerTest {
   private static final String TABLE_NAME = "events";
@@ -98,8 +101,8 @@ class BaseCatalogTypeHandlerTest {
     long firstSnapshot = writer.currentSnapshot().snapshotId();
 
     Thread.sleep(1100);
-    assertThat(
-            handler.getIcebergTable(session, asCatalog(sparkCatalog, sessionCatalog), IDENTIFIER))
+    TableCatalog target = asCatalog(sparkCatalog, sessionCatalog);
+    assertThat(handler.getIcebergTable(ctx(session, target, IDENTIFIER)))
         .get()
         .extracting(table -> table.currentSnapshot().snapshotId())
         .isEqualTo(firstSnapshot);
@@ -110,8 +113,7 @@ class BaseCatalogTypeHandlerTest {
         .isNotEqualTo(firstSnapshot);
 
     // Repeated isolated lookups must observe the new commit (no caching inside isolated wrapper).
-    assertThat(
-            handler.getIcebergTable(session, asCatalog(sparkCatalog, sessionCatalog), IDENTIFIER))
+    assertThat(handler.getIcebergTable(ctx(session, target, IDENTIFIER)))
         .get()
         .extracting(table -> table.currentSnapshot().snapshotId())
         .isEqualTo(writer.currentSnapshot().snapshotId());
@@ -126,7 +128,9 @@ class BaseCatalogTypeHandlerTest {
     cache.invalidateTable(TABLE_IDENTIFIER);
 
     Table observed =
-        handler.getIcebergTable(session, asCatalog(sparkCatalog, sessionCatalog), IDENTIFIER).get();
+        handler
+            .getIcebergTable(ctx(session, asCatalog(sparkCatalog, sessionCatalog), IDENTIFIER))
+            .get();
 
     assertThat(cache.loadTable(TABLE_IDENTIFIER)).isNotSameAs(observed);
   }
@@ -138,7 +142,9 @@ class BaseCatalogTypeHandlerTest {
     Table table = createTable(sparkCatalog.icebergCatalog());
     Identifier uppercase = Identifier.of(new String[] {"DB"}, "EVENTS");
 
-    assertThat(handler.getIcebergTable(session, asCatalog(sparkCatalog, sessionCatalog), uppercase))
+    assertThat(
+            handler.getIcebergTable(
+                ctx(session, asCatalog(sparkCatalog, sessionCatalog), uppercase)))
         .get()
         .extracting(Table::location)
         .isEqualTo(table.location());
@@ -167,7 +173,7 @@ class BaseCatalogTypeHandlerTest {
       } catch (NoSuchTableException e) {
         expected = Optional.empty();
       }
-      Optional<Table> observed = handler.getIcebergTable(session, sparkCatalog, identifier);
+      Optional<Table> observed = handler.getIcebergTable(ctx(session, sparkCatalog, identifier));
       assertThat(observed.map(Table::location))
           .as(selector)
           .isEqualTo(expected.map(Table::location));
@@ -178,14 +184,30 @@ class BaseCatalogTypeHandlerTest {
 
     assertThat(
             handler.getIcebergTable(
-                session, sparkCatalog, Identifier.of(new String[] {"db", TABLE_NAME}, "snapshots")))
+                ctx(
+                    session,
+                    sparkCatalog,
+                    Identifier.of(new String[] {"db", TABLE_NAME}, "snapshots"))))
         .isPresent();
     assertThat(
             handler.getIcebergTable(
-                session,
-                sparkCatalog,
-                Identifier.of(new String[] {"db", TABLE_NAME}, "snapshot_id_" + snapshot)))
+                ctx(
+                    session,
+                    sparkCatalog,
+                    Identifier.of(new String[] {"db", TABLE_NAME}, "snapshot_id_" + snapshot))))
         .isPresent();
+  }
+
+  @Test
+  void isolatedCatalogPrefersRegularTableOverMetadataTable() {
+    TableIdentifier realTableId = TableIdentifier.of("db", TABLE_NAME, "snapshots");
+    Table realTable = mock(Table.class);
+    Catalog delegate = mock(Catalog.class);
+    when(delegate.loadTable(realTableId)).thenReturn(realTable);
+
+    Catalog isolated = IsolatedSparkCatalog.isolate(CachingCatalog.wrap(delegate, true, 1000L));
+
+    assertThat(isolated.loadTable(realTableId)).isSameAs(realTable);
   }
 
   @Test
@@ -193,7 +215,9 @@ class BaseCatalogTypeHandlerTest {
     SparkCatalog sparkCatalog = catalog(true);
     Table table = createTable(sparkCatalog.icebergCatalog());
 
-    assertThat(handler.getIcebergTable(session, sparkCatalog, new PathIdentifier(table.location())))
+    assertThat(
+            handler.getIcebergTable(
+                ctx(session, sparkCatalog, new PathIdentifier(table.location()))))
         .get()
         .extracting(Table::location)
         .isEqualTo(table.location());
@@ -202,54 +226,34 @@ class BaseCatalogTypeHandlerTest {
   @Test
   void lookupWorksWithoutActiveOrDefaultSessionWhenSessionIsPassedAndRestoresActiveSession()
       throws Exception {
-    SparkCatalog catalog = catalog(true);
-    Table table = createTable(catalog.icebergCatalog());
-    catalog.icebergCatalog().invalidateTable(TABLE_IDENTIFIER);
+    SparkCatalog sparkCatalog = catalog(true);
+    Table table = createTable(sparkCatalog.icebergCatalog());
+    sparkCatalog.icebergCatalog().invalidateTable(TABLE_IDENTIFIER);
 
-    SparkSession previousDefault = SparkSession.getDefaultSession().getOrElse(() -> null);
-    try {
-      SparkSession.clearDefaultSession();
-      Optional<Table> observed =
-          CompletableFuture.supplyAsync(
-                  () -> {
-                    SparkSession.clearActiveSession();
-                    Optional<Table> result = handler.getIcebergTable(session, catalog, IDENTIFIER);
-                    assertThat(SparkSession.getActiveSession().isDefined()).isFalse();
-                    return result;
-                  })
-              .get(10, TimeUnit.SECONDS);
+    Optional<Table> observed =
+        runWithoutDefaultOrActiveSession(
+            () -> {
+              Optional<Table> result =
+                  handler.getIcebergTable(ctx(session, sparkCatalog, IDENTIFIER));
+              assertThat(SparkSession.getActiveSession().isDefined()).isFalse();
+              return result;
+            });
 
-      assertThat(observed).get().extracting(Table::location).isEqualTo(table.location());
-      assertThat(catalog.icebergCatalog().loadTable(TABLE_IDENTIFIER)).isNotSameAs(observed.get());
-    } finally {
-      if (previousDefault != null) {
-        SparkSession.setDefaultSession(previousDefault);
-      }
-    }
+    assertThat(observed).get().extracting(Table::location).isEqualTo(table.location());
+    assertThat(sparkCatalog.icebergCatalog().loadTable(TABLE_IDENTIFIER))
+        .isNotSameAs(observed.get());
   }
 
   @Test
   void lookupFallsBackGracefullyWhenNoSessionIsAvailable() throws Exception {
-    SparkCatalog catalog = catalog(true);
-    Table table = createTable(catalog.icebergCatalog());
+    SparkCatalog sparkCatalog = catalog(true);
+    Table table = createTable(sparkCatalog.icebergCatalog());
 
-    SparkSession previousDefault = SparkSession.getDefaultSession().getOrElse(() -> null);
-    try {
-      SparkSession.clearDefaultSession();
-      Optional<Table> observed =
-          CompletableFuture.supplyAsync(
-                  () -> {
-                    SparkSession.clearActiveSession();
-                    return handler.getIcebergTable(null, catalog, IDENTIFIER);
-                  })
-              .get(10, TimeUnit.SECONDS);
+    Optional<Table> observed =
+        runWithoutDefaultOrActiveSession(
+            () -> handler.getIcebergTable(ctx(null, sparkCatalog, IDENTIFIER)));
 
-      assertThat(observed).get().extracting(Table::location).isEqualTo(table.location());
-    } finally {
-      if (previousDefault != null) {
-        SparkSession.setDefaultSession(previousDefault);
-      }
-    }
+    assertThat(observed).get().extracting(Table::location).isEqualTo(table.location());
   }
 
   @Test
@@ -267,10 +271,11 @@ class BaseCatalogTypeHandlerTest {
     initCatalog(custom, true);
     Table table = createTable(custom.icebergCatalog());
 
-    Optional<Table> observed = handler.getIcebergTable(session, custom, IDENTIFIER);
-
-    assertThat(observed).get().extracting(Table::location).isEqualTo(table.location());
-    assertThat(loadTableCalls.get()).isEqualTo(1);
+    assertThat(handler.getIcebergTable(ctx(session, custom, IDENTIFIER)))
+        .get()
+        .extracting(Table::location)
+        .isEqualTo(table.location());
+    assertThat(loadTableCalls).hasValue(1);
   }
 
   @Test
@@ -287,32 +292,23 @@ class BaseCatalogTypeHandlerTest {
     initCatalog(custom, true);
     Table table = createTable(custom.icebergCatalog());
 
-    Optional<Table> observed =
-        handler.getIcebergTable(session, custom, Identifier.of(new String[] {"other"}, "alias"));
-
-    assertThat(observed).get().extracting(Table::location).isEqualTo(table.location());
+    assertThat(
+            handler.getIcebergTable(
+                ctx(session, custom, Identifier.of(new String[] {"other"}, "alias"))))
+        .get()
+        .extracting(Table::location)
+        .isEqualTo(table.location());
     assertThat(buildIdentifierCalls.get()).isGreaterThanOrEqualTo(1);
   }
 
   @Test
   void customSparkCatalogOverridingOnlyBuildIcebergCatalogStillGetsCacheIsolation() {
-    SparkCatalog custom =
-        new SparkCatalog() {
-          @Override
-          protected Catalog buildIcebergCatalog(String name, CaseInsensitiveStringMap options) {
-            HadoopCatalog hadoopCatalog = new HadoopCatalog();
-            hadoopCatalog.setConf(
-                SparkUtil.hadoopConfCatalogOverrides(SparkSession.active(), name));
-            hadoopCatalog.initialize(name, options.asCaseSensitiveMap());
-            return hadoopCatalog;
-          }
-        };
-    initCatalog(custom, true);
+    SparkCatalog custom = countingSparkCatalog(new AtomicInteger());
     Catalog cache = custom.icebergCatalog();
     createTable(cache);
     cache.invalidateTable(TABLE_IDENTIFIER);
 
-    Table observed = handler.getIcebergTable(session, custom, IDENTIFIER).get();
+    Table observed = handler.getIcebergTable(ctx(session, custom, IDENTIFIER)).get();
 
     assertThat(cache.loadTable(TABLE_IDENTIFIER)).isNotSameAs(observed);
   }
@@ -337,24 +333,7 @@ class BaseCatalogTypeHandlerTest {
   @Test
   void dataSourceV2RelationLocationAndLoadedVersionReuseRelationTableWithoutCatalogLoad() {
     AtomicInteger backendLoads = new AtomicInteger();
-    SparkCatalog sparkCatalog =
-        new SparkCatalog() {
-          @Override
-          protected Catalog buildIcebergCatalog(String name, CaseInsensitiveStringMap options) {
-            HadoopCatalog counting =
-                new HadoopCatalog() {
-                  @Override
-                  public Table loadTable(TableIdentifier ident) {
-                    backendLoads.incrementAndGet();
-                    return super.loadTable(ident);
-                  }
-                };
-            counting.setConf(SparkUtil.hadoopConfCatalogOverrides(SparkSession.active(), name));
-            counting.initialize(name, options.asCaseSensitiveMap());
-            return counting;
-          }
-        };
-    initCatalog(sparkCatalog, true);
+    SparkCatalog sparkCatalog = countingSparkCatalog(backendLoads);
     session.conf().set("spark.sql.catalog.test.type", "hadoop");
     session.conf().set("spark.sql.catalog.test.warehouse", warehouse.toString());
 
@@ -362,39 +341,12 @@ class BaseCatalogTypeHandlerTest {
     append(icebergTable, FIRST_PARQUET);
     long expectedSnapshot = icebergTable.currentSnapshot().snapshotId();
 
-    SparkTable sparkTable = new SparkTable(icebergTable, false);
     DataSourceV2Relation relation = mock(DataSourceV2Relation.class);
     when(relation.catalog()).thenReturn(Option.apply(sparkCatalog));
     when(relation.identifier()).thenReturn(Option.apply(IDENTIFIER));
-    when(relation.table()).thenReturn(sparkTable);
+    when(relation.table()).thenReturn(new SparkTable(icebergTable, false));
 
-    OpenLineageContext olContext = mock(OpenLineageContext.class);
-    when(olContext.getSparkSession()).thenReturn(Optional.of(session));
-    IcebergHandler icebergHandler = new IcebergHandler(olContext);
-    when(olContext.getDatasetBuilderFactory())
-        .thenReturn(
-            new DatasetBuilderFactory() {
-              @Override
-              public Collection<
-                      PartialFunction<Object, List<io.openlineage.client.OpenLineage.InputDataset>>>
-                  getInputBuilders(OpenLineageContext context) {
-                return Collections.emptyList();
-              }
-
-              @Override
-              public Collection<
-                      PartialFunction<
-                          Object, List<io.openlineage.client.OpenLineage.OutputDataset>>>
-                  getOutputBuilders(OpenLineageContext context) {
-                return Collections.emptyList();
-              }
-
-              @Override
-              public List<CatalogHandler> getCatalogHandlers(OpenLineageContext context) {
-                return Collections.singletonList(icebergHandler);
-              }
-            });
-
+    OpenLineageContext olContext = contextWithIcebergHandler();
     backendLoads.set(0);
 
     Optional<DatasetIdentifier> directId =
@@ -411,15 +363,30 @@ class BaseCatalogTypeHandlerTest {
         .anySatisfy(symlink -> assertThat(symlink.getName()).isEqualTo("db.events"));
     assertThat(extendedIds).containsExactly(directId.get());
     assertThat(loadedVersion).contains(Long.toString(expectedSnapshot));
-    assertThat(backendLoads.get())
+    assertThat(backendLoads)
         .as("location and START loaded-version extraction must not hit the catalog")
-        .isZero();
+        .hasValue(0);
 
     // END/COMPLETE version extraction still reads fresh from the isolated catalog.
     Optional<String> freshVersion =
         DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(olContext, relation);
     assertThat(freshVersion).contains(Long.toString(expectedSnapshot));
-    assertThat(backendLoads.get()).isEqualTo(1);
+    assertThat(backendLoads).hasValue(1);
+  }
+
+  @Test
+  void catalogUtilsLoadTableIsolatesIcebergLookupsForDirectCallers() throws Exception {
+    SparkCatalog sparkCatalog = catalog(true);
+    Catalog cache = sparkCatalog.icebergCatalog();
+    createTable(cache);
+    cache.invalidateTable(TABLE_IDENTIFIER);
+
+    OpenLineageContext olContext = contextWithIcebergHandler();
+    org.apache.spark.sql.connector.catalog.Table loaded =
+        CatalogUtils.loadTable(olContext, sparkCatalog, IDENTIFIER);
+
+    assertThat(loaded).isInstanceOf(SparkTable.class);
+    assertThat(cache.loadTable(TABLE_IDENTIFIER)).isNotSameAs(((SparkTable) loaded).table());
   }
 
   @Test
@@ -434,14 +401,19 @@ class BaseCatalogTypeHandlerTest {
     initCatalog(sparkCatalog, true);
     Table icebergTable = mock(Table.class);
     when(icebergTable.location()).thenReturn("s3://bucket/warehouse/db/events");
+    DatasetIdentifierContext loadedCtx =
+        DatasetIdentifierContext.builder()
+            .sparkSession(session)
+            .catalog(sparkCatalog)
+            .identifier(IDENTIFIER)
+            .table(new SparkTable(icebergTable, false))
+            .build();
 
     Map<String, String> restConf = new HashMap<>();
     restConf.put(IcebergHandler.TYPE, "rest");
     restConf.put(CatalogProperties.URI, "https://rest.example.com");
     DatasetIdentifier restId =
-        new RestCatalogTypeHandler()
-            .getPrimaryIdentifier(
-                session, restConf, IDENTIFIER, sparkCatalog, Optional.of(icebergTable));
+        new RestCatalogTypeHandler().getPrimaryIdentifier(loadedCtx, restConf);
     assertThat(restId.getNamespace()).isEqualTo("s3://bucket");
     assertThat(restId.getName()).isEqualTo("warehouse/db/events");
 
@@ -449,9 +421,7 @@ class BaseCatalogTypeHandlerTest {
     hiveConf.put(IcebergHandler.TYPE, "hive");
     hiveConf.put(CatalogProperties.URI, "thrift://metastore:9083");
     DatasetIdentifier hiveId =
-        new HiveCatalogTypeHandler()
-            .getPrimaryIdentifier(
-                session, hiveConf, IDENTIFIER, sparkCatalog, Optional.of(icebergTable));
+        new HiveCatalogTypeHandler().getPrimaryIdentifier(loadedCtx, hiveConf);
     assertThat(hiveId.getNamespace()).isEqualTo("s3://bucket");
     assertThat(hiveId.getName()).isEqualTo("warehouse/db/events");
     assertThat(hiveId.getSymlinks())
@@ -463,9 +433,7 @@ class BaseCatalogTypeHandlerTest {
         CatalogProperties.URI, "https://acct.snowflakecomputing.com/polaris/api/catalog");
     snowflakeConf.put(CatalogProperties.WAREHOUSE_LOCATION, "my_wh");
     DatasetIdentifier snowflakeId =
-        new SnowflakeCatalogTypeHandler()
-            .getPrimaryIdentifier(
-                session, snowflakeConf, IDENTIFIER, sparkCatalog, Optional.of(icebergTable));
+        new SnowflakeCatalogTypeHandler().getPrimaryIdentifier(loadedCtx, snowflakeConf);
     assertThat(snowflakeId.getName()).isEqualTo("MY_WH.DB.EVENTS");
     assertThat(snowflakeId.getSymlinks())
         .anySatisfy(s -> assertThat(s.getName()).isEqualTo("warehouse/db/events"));
@@ -476,27 +444,85 @@ class BaseCatalogTypeHandlerTest {
     SparkCatalog sparkCatalog = catalog(true);
     Table table = createTable(sparkCatalog.icebergCatalog());
 
-    assertThat(handler.getIcebergTable(session, sparkCatalog, IDENTIFIER))
+    assertThat(handler.getIcebergTable(ctx(session, sparkCatalog, IDENTIFIER)))
         .get()
         .extracting(Table::location)
         .isEqualTo(table.location());
 
     // After the first lookup caches the IsolatedSparkCatalog, a second lookup works even when no
     // SparkSession is passed or active/default because initialize() does not run again.
+    Optional<Table> second =
+        runWithoutDefaultOrActiveSession(
+            () -> handler.getIcebergTable(ctx(null, sparkCatalog, IDENTIFIER)));
+
+    assertThat(second).get().extracting(Table::location).isEqualTo(table.location());
+    assertThat(sparkCatalog.icebergCatalog().loadTable(TABLE_IDENTIFIER)).isNotSameAs(second.get());
+  }
+
+  @Test
+  void eventScopeDeduplicatesIsolatedIcebergLoadsWithinOneEventAndRefreshesAcrossEvents() {
+    AtomicInteger backendLoads = new AtomicInteger();
+    SparkCatalog sparkCatalog = countingSparkCatalog(backendLoads);
+    Catalog cache = sparkCatalog.icebergCatalog();
+    Table table = createTable(cache);
+    append(table, FIRST_PARQUET);
+    long firstSnapshot = table.currentSnapshot().snapshotId();
+    cache.invalidateTable(TABLE_IDENTIFIER);
+    backendLoads.set(0);
+
+    OpenLineageContext olContext = contextWithIcebergHandler();
+    DatasetIdentifierContext lookupCtx =
+        DatasetIdentifierContext.builder()
+            .context(olContext)
+            .sparkSession(session)
+            .catalog(sparkCatalog)
+            .identifier(IDENTIFIER)
+            .build();
+
+    Table firstEventTable;
+    try (OpenLineageContext.EventScope ignored = olContext.openEventScope()) {
+      Table first = handler.getIcebergTable(lookupCtx).get();
+      Table second = handler.getIcebergTable(lookupCtx).get();
+      assertThat(second).isSameAs(first);
+      firstEventTable = first;
+    }
+
+    assertThat(firstEventTable.currentSnapshot().snapshotId()).isEqualTo(firstSnapshot);
+    assertThat(backendLoads).hasValue(1);
+    assertThat(cache.loadTable(TABLE_IDENTIFIER)).isNotSameAs(firstEventTable);
+
+    append(table, "second.parquet");
+    long secondSnapshot = table.currentSnapshot().snapshotId();
+    backendLoads.set(0);
+
+    Table secondEventTable;
+    try (OpenLineageContext.EventScope ignored = olContext.openEventScope()) {
+      secondEventTable = handler.getIcebergTable(lookupCtx).get();
+    }
+
+    assertThat(secondEventTable.currentSnapshot().snapshotId()).isEqualTo(secondSnapshot);
+    assertThat(backendLoads).hasValue(1);
+  }
+
+  private static DatasetIdentifierContext ctx(
+      SparkSession sparkSession, TableCatalog catalog, Identifier identifier) {
+    return DatasetIdentifierContext.builder()
+        .sparkSession(sparkSession)
+        .catalog(catalog)
+        .identifier(identifier)
+        .build();
+  }
+
+  private static <T> T runWithoutDefaultOrActiveSession(Supplier<T> action) throws Exception {
     SparkSession previousDefault = SparkSession.getDefaultSession().getOrElse(() -> null);
     try {
       SparkSession.clearDefaultSession();
-      Optional<Table> second =
-          CompletableFuture.supplyAsync(
-                  () -> {
-                    SparkSession.clearActiveSession();
-                    return handler.getIcebergTable(null, sparkCatalog, IDENTIFIER);
-                  })
-              .get(10, TimeUnit.SECONDS);
-
-      assertThat(second).get().extracting(Table::location).isEqualTo(table.location());
-      assertThat(sparkCatalog.icebergCatalog().loadTable(TABLE_IDENTIFIER))
-          .isNotSameAs(second.get());
+      return CompletableFuture.supplyAsync(
+              () -> {
+                SparkSession.clearActiveSession();
+                return action.get();
+              })
+          .get(10, TimeUnit.SECONDS);
     } finally {
       if (previousDefault != null) {
         SparkSession.setDefaultSession(previousDefault);
@@ -504,9 +530,23 @@ class BaseCatalogTypeHandlerTest {
     }
   }
 
-  @Test
-  void eventCacheDeduplicatesIsolatedIcebergLoadsWithinOneEventAndRefreshesAcrossEvents() {
-    AtomicInteger backendLoads = new AtomicInteger();
+  private OpenLineageContext contextWithIcebergHandler() {
+    DatasetBuilderFactory factory = mock(DatasetBuilderFactory.class);
+    OpenLineageContext olContext =
+        OpenLineageContext.builder()
+            .sparkSession(session)
+            .sparkContext(session.sparkContext())
+            .openLineage(new OpenLineage(Versions.OPEN_LINEAGE_PRODUCER_URI))
+            .meterRegistry(new SimpleMeterRegistry())
+            .openLineageConfig(new SparkOpenLineageConfig())
+            .datasetBuilderFactory(factory)
+            .build();
+    when(factory.getCatalogHandlers(olContext))
+        .thenReturn(Collections.singletonList(new IcebergHandler(olContext)));
+    return olContext;
+  }
+
+  private SparkCatalog countingSparkCatalog(AtomicInteger backendLoads) {
     SparkCatalog sparkCatalog =
         new SparkCatalog() {
           @Override
@@ -525,37 +565,7 @@ class BaseCatalogTypeHandlerTest {
           }
         };
     initCatalog(sparkCatalog, true);
-    Catalog cache = sparkCatalog.icebergCatalog();
-    Table table = createTable(cache);
-    append(table, FIRST_PARQUET);
-    long firstSnapshot = table.currentSnapshot().snapshotId();
-    cache.invalidateTable(TABLE_IDENTIFIER);
-    backendLoads.set(0);
-
-    Table firstEventTable =
-        CatalogUtils.newEventCache()
-            .call(
-                () -> {
-                  Table first = handler.getIcebergTable(session, sparkCatalog, IDENTIFIER).get();
-                  Table second = handler.getIcebergTable(session, sparkCatalog, IDENTIFIER).get();
-                  assertThat(second).isSameAs(first);
-                  return first;
-                });
-
-    assertThat(firstEventTable.currentSnapshot().snapshotId()).isEqualTo(firstSnapshot);
-    assertThat(backendLoads.get()).isEqualTo(1);
-    assertThat(cache.loadTable(TABLE_IDENTIFIER)).isNotSameAs(firstEventTable);
-
-    append(table, "second.parquet");
-    long secondSnapshot = table.currentSnapshot().snapshotId();
-    backendLoads.set(0);
-
-    Table secondEventTable =
-        CatalogUtils.newEventCache()
-            .call(() -> handler.getIcebergTable(session, sparkCatalog, IDENTIFIER).get());
-
-    assertThat(secondEventTable.currentSnapshot().snapshotId()).isEqualTo(secondSnapshot);
-    assertThat(backendLoads.get()).isEqualTo(1);
+    return sparkCatalog;
   }
 
   private SparkCatalog catalog(boolean caseSensitive) {

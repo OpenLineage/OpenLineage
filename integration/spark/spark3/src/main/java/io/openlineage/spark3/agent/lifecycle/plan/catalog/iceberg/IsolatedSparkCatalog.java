@@ -196,10 +196,13 @@ final class IsolatedSparkCatalog extends SparkCatalog {
         "PMD.UseLocaleWithCaseConversions") // TableIdentifier.toLowerCase() has no Locale overload
     public org.apache.iceberg.Table loadTable(TableIdentifier identifier) {
       TableIdentifier canonicalized = caseSensitive ? identifier : identifier.toLowerCase();
-      if (canonicalized.hasNamespace() && MetadataTableUtils.hasMetadataTableName(canonicalized)) {
-        TableIdentifier originTableIdentifier =
-            TableIdentifier.of(canonicalized.namespace().levels());
-        try {
+      try {
+        return delegate.loadTable(canonicalized);
+      } catch (NoSuchTableException e) {
+        if (canonicalized.hasNamespace()
+            && MetadataTableUtils.hasMetadataTableName(canonicalized)) {
+          TableIdentifier originTableIdentifier =
+              TableIdentifier.of(canonicalized.namespace().levels());
           org.apache.iceberg.Table originTable = delegate.loadTable(originTableIdentifier);
           if (originTable instanceof HasTableOperations) {
             TableOperations ops = ((HasTableOperations) originTable).operations();
@@ -207,12 +210,9 @@ final class IsolatedSparkCatalog extends SparkCatalog {
             return MetadataTableUtils.createMetadataTableInstance(
                 ops, delegate.name(), originTableIdentifier, canonicalized, type);
           }
-        } catch (NoSuchTableException ignored) {
-          // Fall through in case the catalog has a regular table whose name matches a metadata
-          // table name (for example db.snapshots).
         }
+        throw e;
       }
-      return delegate.loadTable(canonicalized);
     }
 
     @Override

@@ -11,6 +11,7 @@ import io.openlineage.client.OpenLineage;
 import io.openlineage.client.dataset.DatasetCompositeFacetsBuilder;
 import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.RelationHandler;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.UnsupportedCatalogException;
 import io.openlineage.spark.agent.util.DatabricksUtils;
@@ -202,11 +203,13 @@ public class DataSourceV2RelationDatasetExtractor {
         .flatMap(
             r ->
                 PlanUtils3.getDatasetIdentifier(
-                    context,
-                    (TableCatalog) r.catalog().get(),
-                    r.identifier().get(),
-                    r.table().properties(),
-                    r.table()));
+                    DatasetIdentifierContext.builder()
+                        .context(context)
+                        .catalog((TableCatalog) r.catalog().get())
+                        .identifier(r.identifier().get())
+                        .properties(r.table().properties())
+                        .table(r.table())
+                        .build()));
   }
 
   public static List<DatasetIdentifier> getDatasetIdentifierExtended(
@@ -254,7 +257,14 @@ public class DataSourceV2RelationDatasetExtractor {
     Map<String, String> tableProperties = table.properties();
 
     Optional<DatasetIdentifier> datasetIdentifier =
-        resolveDatasetIdentifier(context, tableCatalog, identifier, tableProperties, table);
+        resolveDatasetIdentifier(
+            DatasetIdentifierContext.builder()
+                .context(context)
+                .catalog(tableCatalog)
+                .identifier(identifier)
+                .properties(tableProperties)
+                .table(table)
+                .build());
     if (datasetIdentifier.isPresent()) {
       return Collections.singletonList(datasetIdentifier.get());
     }
@@ -281,16 +291,11 @@ public class DataSourceV2RelationDatasetExtractor {
   }
 
   private static Optional<DatasetIdentifier> resolveDatasetIdentifier(
-      OpenLineageContext context,
-      TableCatalog tableCatalog,
-      Identifier identifier,
-      Map<String, String> tableProperties,
-      Table table) {
+      DatasetIdentifierContext ctx) {
     try {
-      return PlanUtils3.getDatasetIdentifier(
-          context, tableCatalog, identifier, tableProperties, table);
+      return PlanUtils3.getDatasetIdentifier(ctx);
     } catch (Exception | NoSuchMethodError | NoClassDefFoundError e) {
-      log.warn("Could not resolve dataset identifier of table {}", identifier, e);
+      log.warn("Could not resolve dataset identifier of table {}", ctx.getIdentifier(), e);
       return Optional.empty();
     }
   }

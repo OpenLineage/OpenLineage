@@ -8,6 +8,7 @@ package io.openlineage.spark3.agent.utils;
 import static io.openlineage.spark.agent.util.ScalaConversionUtils.asJavaOptional;
 
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.api.OpenLineageContext;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
@@ -52,15 +53,9 @@ public final class DatasetVersionDatasetFacetUtils {
       Optional<String> version;
       try {
         version =
-            useLoadedTable
-                ? CatalogUtils.getDatasetVersion(
-                    context,
-                    tableCatalog,
-                    table.identifier().get(),
-                    table.table().properties(),
-                    table.table())
-                : CatalogUtils.getDatasetVersion(
-                    context, tableCatalog, table.identifier().get(), table.table().properties());
+            CatalogUtils.getDatasetVersion(
+                buildVersionContext(
+                    context, tableCatalog, table.identifier().get(), table, useLoadedTable));
       } catch (Exception | LinkageError e) {
         // A failing catalog call (e.g. a timeout or 5xx from a REST catalog) should only cost this
         // dataset its version, not drop it - or every other dataset of the plan - from the event.
@@ -92,22 +87,35 @@ public final class DatasetVersionDatasetFacetUtils {
       return CatalogUtils.getOwningCatalogFromRelation(context, table)
           .flatMap(
               owner ->
-                  useLoadedTable
-                      ? CatalogUtils.getDatasetVersion(
+                  CatalogUtils.getDatasetVersion(
+                      buildVersionContext(
                           context,
                           owner.getCatalog(),
                           owner.getIdentifier(),
-                          table.table().properties(),
-                          table.table())
-                      : CatalogUtils.getDatasetVersion(
-                          context,
-                          owner.getCatalog(),
-                          owner.getIdentifier(),
-                          table.table().properties()));
+                          table,
+                          useLoadedTable)));
     } catch (Exception | LinkageError e) {
       log.warn("Couldn't extract dataset version of relation {}", table, e);
       return Optional.empty();
     }
+  }
+
+  private static DatasetIdentifierContext buildVersionContext(
+      OpenLineageContext context,
+      TableCatalog catalog,
+      org.apache.spark.sql.connector.catalog.Identifier identifier,
+      DataSourceV2Relation relation,
+      boolean useLoadedTable) {
+    DatasetIdentifierContext.DatasetIdentifierContextBuilder builder =
+        DatasetIdentifierContext.builder()
+            .context(context)
+            .catalog(catalog)
+            .identifier(identifier)
+            .properties(relation.table().properties());
+    if (useLoadedTable) {
+      builder.table(relation.table());
+    }
+    return builder.build();
   }
 
   /**

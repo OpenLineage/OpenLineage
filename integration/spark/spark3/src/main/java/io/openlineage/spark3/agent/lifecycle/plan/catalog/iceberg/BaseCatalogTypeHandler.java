@@ -7,6 +7,7 @@ package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 
 import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.util.PathUtils;
 import io.openlineage.spark.api.OpenLineageContext;
 import java.util.ArrayList;
@@ -50,47 +51,28 @@ abstract class BaseCatalogTypeHandler {
    * arn:aws:s3tables:...}) rather than an opaque physical bucket URI.
    */
   DatasetIdentifier getPrimaryIdentifier(
-      SparkSession session,
-      Map<String, String> catalogConf,
-      Identifier identifier,
-      TableCatalog tableCatalog) {
-    return getPrimaryIdentifier(session, catalogConf, identifier, tableCatalog, Optional.empty());
-  }
-
-  DatasetIdentifier getPrimaryIdentifier(
-      SparkSession session,
-      Map<String, String> catalogConf,
-      Identifier identifier,
-      TableCatalog tableCatalog,
-      Optional<Table> loadedTable) {
+      DatasetIdentifierContext ctx, Map<String, String> catalogConf) {
     String warehouseLocation = catalogConf.get(CatalogProperties.WAREHOUSE_LOCATION);
 
     Path path =
-        getTableLocation(session, identifier, tableCatalog, loadedTable)
-            .orElseGet(() -> defaultTableLocation(new Path(warehouseLocation), identifier));
+        getTableLocation(ctx)
+            .orElseGet(
+                () -> defaultTableLocation(new Path(warehouseLocation), ctx.getIdentifier()));
 
     return PathUtils.fromPath(path);
   }
 
-  protected @NonNull Optional<Path> getTableLocation(
-      Identifier identifier, TableCatalog tableCatalog) {
-    return getTableLocation(null, identifier, tableCatalog, Optional.empty());
-  }
-
-  protected @NonNull Optional<Path> getTableLocation(
-      SparkSession session,
-      Identifier identifier,
-      TableCatalog tableCatalog,
-      Optional<Table> loadedTable) {
+  protected @NonNull Optional<Path> getTableLocation(DatasetIdentifierContext ctx) {
     Optional<Path> loadedLocation =
-        loadedTable
+        ctx.getLoadedTable()
+            .flatMap(IcebergSparkTables::fromIcebergSparkTable)
             .map(Table::location)
             .filter(location -> !location.trim().isEmpty())
             .map(Path::new);
     if (loadedLocation.isPresent()) {
       return loadedLocation;
     }
-    return getIcebergTable(session, tableCatalog, identifier).map(tbl -> new Path(tbl.location()));
+    return getIcebergTable(ctx).map(tbl -> new Path(tbl.location()));
   }
 
   Path defaultTableLocation(Path warehouseLocation, Identifier identifier) {
@@ -109,18 +91,16 @@ abstract class BaseCatalogTypeHandler {
   }
 
   @SneakyThrows
-  protected Optional<Table> getIcebergTable(TableCatalog tableCatalog, Identifier identifier) {
-    return getIcebergTable(null, tableCatalog, identifier);
-  }
-
-  @SneakyThrows
-  protected Optional<Table> getIcebergTable(
-      SparkSession session, TableCatalog tableCatalog, Identifier identifier) {
+  protected Optional<Table> getIcebergTable(DatasetIdentifierContext ctx) {
+    TableCatalog tableCatalog = ctx.getCatalog();
+    Identifier identifier = ctx.getIdentifier();
+    SparkSession session = ctx.resolveSparkSession();
     try {
       if (tableCatalog instanceof SparkCatalog) {
         SparkCatalog sparkCatalog = (SparkCatalog) tableCatalog;
         org.apache.spark.sql.connector.catalog.Table loadedTable =
             CatalogUtils.loadTable(
+                ctx.getContext(),
                 sparkCatalog,
                 identifier,
                 "spark-table",
@@ -164,6 +144,7 @@ abstract class BaseCatalogTypeHandler {
         }
         return Optional.ofNullable(
             CatalogUtils.loadTable(
+                ctx.getContext(),
                 tableCatalog,
                 identifier,
                 "iceberg-table",

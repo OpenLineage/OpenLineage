@@ -11,6 +11,7 @@ import static org.mockserver.model.HttpRequest.request;
 import static org.mockserver.model.HttpResponse.response;
 
 import io.openlineage.spark.agent.util.ApplicationMetadataCache;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockserver.configuration.Configuration;
 import org.mockserver.integration.ClientAndServer;
+import org.mockserver.matchers.Times;
 import org.mockserver.model.Header;
 import org.mockserver.verify.VerificationTimes;
 import org.slf4j.event.Level;
@@ -173,6 +175,41 @@ class GCPUtilsTest {
     verifyRequestedOnce(GCPUtils.BATCH_ID_ENDPOINT);
     verifyRequestedOnce(GCPUtils.SESSION_ID_ENDPOINT);
     verifyRequestedOnce(GCPUtils.SESSION_UUID_ENDPOINT);
+  }
+
+  @Test
+  void testTransientFailureExpiresAndRecovers() {
+    mockServer.clear(request(GCPUtils.PROJECT_ID_ENDPOINT));
+    mockServer
+        .when(request(GCPUtils.PROJECT_ID_ENDPOINT).withHeader(METADATA_HEADER), Times.once())
+        .respond(response().withStatusCode(500));
+    mockServer
+        .when(request(GCPUtils.PROJECT_ID_ENDPOINT).withHeader(METADATA_HEADER))
+        .respond(response().withBody(TEST_PROJECT_ID));
+    mockServer
+        .when(request(GCPUtils.BATCH_ID_ENDPOINT).withHeader(METADATA_HEADER))
+        .respond(response().withBody(TEST_BATCH_ID));
+    mockServer
+        .when(request(GCPUtils.BATCH_UUID_ENDPOINT).withHeader(METADATA_HEADER))
+        .respond(response().withBody(TEST_RESOURCE_UUID));
+
+    GCPUtils.DataprocApplicationMetadata first =
+        GCPUtils.getDataprocApplicationMetadata(sparkContext, Duration.ZERO);
+    assertThat(first.isComplete()).isFalse();
+    assertThat(first.getRunFacetProperties()).doesNotContainKey("projectId");
+
+    GCPUtils.DataprocApplicationMetadata recovered =
+        GCPUtils.getDataprocApplicationMetadata(sparkContext, Duration.ZERO);
+    assertThat(recovered.isComplete()).isTrue();
+    assertThat(recovered.getRunFacetProperties()).isEqualTo(EXPECTED_FACET_DATAPROC_BATCH);
+
+    // Once complete, subsequent lookups stay cached for the SparkContext lifetime.
+    GCPUtils.DataprocApplicationMetadata cached =
+        GCPUtils.getDataprocApplicationMetadata(sparkContext, Duration.ZERO);
+    assertThat(cached).isSameAs(recovered);
+    mockServer.verify(
+        request(GCPUtils.PROJECT_ID_ENDPOINT).withHeader(METADATA_HEADER),
+        VerificationTimes.exactly(2));
   }
 
   private static void verifyRequestedOnce(String endpoint) {

@@ -70,7 +70,7 @@ public final class UnityCatalogTableDatasetUtils {
     TableCatalog tableCatalog = (TableCatalog) catalogPlugin.get();
     Identifier v2Identifier = Identifier.of(new String[] {schema}, table);
     try {
-      Table loadedTable = CatalogUtils.loadTable(tableCatalog, v2Identifier);
+      Table loadedTable = CatalogUtils.loadTable(context, tableCatalog, v2Identifier);
       Map<String, String> properties = loadedTable.properties();
       Optional<DatasetIdentifier> datasetIdentifier =
           datasetIdentifier(context, tableCatalog, v2Identifier, properties);

@@ -74,7 +74,7 @@ public class UnityCatalogHandler implements CatalogHandler {
 
     Table table;
     try {
-      table = CatalogUtils.loadTable(tableCatalog, identifier);
+      table = CatalogUtils.loadTable(context, tableCatalog, identifier);
     } catch (NoSuchTableException e) {
       log.error("Failed to get dataset identifier because table {} doesn't exist", identifier, e);
       throw new RuntimeException(e);
@@ -159,7 +159,7 @@ public class UnityCatalogHandler implements CatalogHandler {
   @Override
   public Optional<String> getDatasetVersion(
       TableCatalog tableCatalog, Identifier identifier, Map<String, String> properties) {
-    Table table = CatalogUtils.loadTable(tableCatalog, identifier);
+    Table table = CatalogUtils.loadTable(context, tableCatalog, identifier);
     if (table instanceof DeltaTableV2) {
       return DeltaVersionUtils.getDatasetVersion(table);
     } else {

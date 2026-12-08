@@ -92,7 +92,7 @@ public abstract class AbstractDatabricksHandler implements CatalogHandler {
     if (!location.isPresent()) {
       try {
         location =
-            Optional.ofNullable(CatalogUtils.loadTable(tableCatalog, identifier))
+            Optional.ofNullable(CatalogUtils.loadTable(context, tableCatalog, identifier))
                 .map(t -> t.properties())
                 .filter(p -> p.containsKey("location"))
                 .map(p -> p.get("location"));

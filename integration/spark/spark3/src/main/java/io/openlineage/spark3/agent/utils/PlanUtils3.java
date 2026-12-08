@@ -7,6 +7,7 @@ package io.openlineage.spark3.agent.utils;
 
 import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.UnsupportedCatalogException;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.api.OpenLineageContext;
@@ -19,7 +20,6 @@ import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.spark.sql.catalyst.analysis.NoSuchTableException;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.connector.catalog.Identifier;
-import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.execution.CacheManager;
 import org.apache.spark.sql.execution.CachedData;
@@ -43,40 +43,36 @@ public class PlanUtils3 {
       TableCatalog catalog,
       Identifier identifier,
       Map<String, String> properties) {
-    return getDatasetIdentifier(context, catalog, identifier, properties, null);
+    return getDatasetIdentifier(
+        DatasetIdentifierContext.builder()
+            .context(context)
+            .catalog(catalog)
+            .identifier(identifier)
+            .properties(properties)
+            .build());
   }
 
   // Ensure that resources like this SparkSession object are closed after use -> we
   // don't want to close SparkSession
   @SuppressWarnings("PMD")
-  public static Optional<DatasetIdentifier> getDatasetIdentifier(
-      OpenLineageContext context,
-      TableCatalog catalog,
-      Identifier identifier,
-      Map<String, String> properties,
-      Table table) {
-
-    if (!context.getSparkSession().isPresent()) {
+  public static Optional<DatasetIdentifier> getDatasetIdentifier(DatasetIdentifierContext ctx) {
+    if (ctx.resolveSparkSession() == null) {
       throw new IllegalArgumentException("SparkSession cannot be empty");
     }
 
     try {
-      DatasetIdentifier di =
-          table != null
-              ? CatalogUtils.getDatasetIdentifier(context, catalog, identifier, properties, table)
-              : CatalogUtils.getDatasetIdentifier(context, catalog, identifier, properties);
-      return Optional.of(di);
+      return Optional.of(CatalogUtils.getDatasetIdentifier(ctx));
     } catch (UnsupportedCatalogException ex) {
       log.warn(
           String.format(
               "Catalog %s is unsupported: %s",
-              catalog.getClass().getCanonicalName(), ex.getMessage()));
+              ctx.getCatalog().getClass().getCanonicalName(), ex.getMessage()));
       return Optional.empty();
     } catch (MissingDatasetIdentifierCatalogException ex) {
       log.debug(
           String.format(
               "Catalog %s is missing dataset identifier: %s",
-              catalog.getClass().getCanonicalName(), ex.getMessage()));
+              ctx.getCatalog().getClass().getCanonicalName(), ex.getMessage()));
       return Optional.empty();
     } catch (Exception e) {
       if (e instanceof NoSuchTableException) {

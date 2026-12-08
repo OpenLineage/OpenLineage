@@ -65,7 +65,7 @@ public class DeltaHandler implements CatalogHandler {
       Map<String, String> properties) {
     DeltaCatalog catalog = (DeltaCatalog) tableCatalog;
 
-    Table table = CatalogUtils.loadTable(catalog, identifier);
+    Table table = CatalogUtils.loadTable(context, catalog, identifier);
     if (catalog.isPathIdentifier(identifier)) {
       // no information in metastore, only path
       Path path = new Path(identifier.name());
@@ -129,7 +129,8 @@ public class DeltaHandler implements CatalogHandler {
   public Optional<String> getDatasetVersion(
       TableCatalog tableCatalog, Identifier identifier, Map<String, String> properties) {
     DeltaCatalog deltaCatalog = (DeltaCatalog) tableCatalog;
-    return DeltaVersionUtils.getDatasetVersion(CatalogUtils.loadTable(deltaCatalog, identifier));
+    return DeltaVersionUtils.getDatasetVersion(
+        CatalogUtils.loadTable(context, deltaCatalog, identifier));
   }
 
   @Override

@@ -13,8 +13,8 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.function.ToLongFunction;
 import lombok.SneakyThrows;
 import org.apache.spark.SparkContext;
 
@@ -56,7 +56,18 @@ public final class ApplicationMetadataCache {
   @SuppressWarnings("unchecked")
   @SneakyThrows
   public <T> T get(String key, Supplier<T> loader) {
-    return get(key, loader, value -> Long.MAX_VALUE);
+    return get(key, loader, value -> true, Duration.ZERO);
+  }
+
+  /**
+   * Caches values matching {@code cacheForever} for the application lifetime and all other values
+   * (such as incomplete results from transient failures) for {@code fallbackTtl}.
+   */
+  public <T> T get(
+      String key, Supplier<T> loader, Predicate<T> cacheForever, Duration fallbackTtl) {
+    Objects.requireNonNull(cacheForever, "cacheForever");
+    Objects.requireNonNull(fallbackTtl, "fallbackTtl");
+    return getInternal(key, loader, cacheForever, Math.max(0L, fallbackTtl.toNanos()));
   }
 
   /**
@@ -66,19 +77,13 @@ public final class ApplicationMetadataCache {
    */
   public <T> Optional<T> getOptional(
       String key, Supplier<Optional<T>> loader, Duration negativeTtl) {
-    Objects.requireNonNull(negativeTtl, "negativeTtl");
-    return get(
-        key,
-        loader,
-        value ->
-            ((Optional<?>) value).isPresent()
-                ? Long.MAX_VALUE
-                : System.nanoTime() + Math.max(0L, negativeTtl.toNanos()));
+    return get(key, loader, Optional::isPresent, negativeTtl);
   }
 
   @SuppressWarnings("unchecked")
   @SneakyThrows
-  private <T> T get(String key, Supplier<T> loader, ToLongFunction<Object> expiration) {
+  private <T> T getInternal(
+      String key, Supplier<T> loader, Predicate<T> cacheForever, long fallbackTtlNanos) {
     Objects.requireNonNull(key, "key");
     Objects.requireNonNull(loader, "loader");
 
@@ -91,7 +96,7 @@ public final class ApplicationMetadataCache {
         values.remove(key, entry);
         retry = true;
       } else if (entry == null) {
-        CacheEntry newEntry = new CacheEntry(loader, expiration);
+        CacheEntry newEntry = new CacheEntry(loader, cacheForever, fallbackTtlNanos);
         entry = values.putIfAbsent(key, newEntry);
         if (entry == null) {
           entry = newEntry;
@@ -115,14 +120,18 @@ public final class ApplicationMetadataCache {
 
   private static final class CacheEntry {
     private final FutureTask<Object> future;
-    private volatile long expiresAt = Long.MAX_VALUE;
+    private volatile boolean expirable;
+    private volatile long expiresAt;
 
-    private <T> CacheEntry(Supplier<T> loader, ToLongFunction<Object> expiration) {
+    private <T> CacheEntry(Supplier<T> loader, Predicate<T> cacheForever, long fallbackTtlNanos) {
       future =
           new FutureTask<>(
               () -> {
                 T value = loader.get();
-                expiresAt = expiration.applyAsLong(value);
+                if (!cacheForever.test(value)) {
+                  expiresAt = System.nanoTime() + fallbackTtlNanos;
+                  expirable = true;
+                }
                 return value;
               });
     }
@@ -136,7 +145,7 @@ public final class ApplicationMetadataCache {
     }
 
     private boolean isExpired() {
-      return future.isDone() && System.nanoTime() >= expiresAt;
+      return future.isDone() && expirable && System.nanoTime() - expiresAt >= 0L;
     }
   }
 }
