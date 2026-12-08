@@ -178,3 +178,16 @@ fn test_union_by_name_matches_the_columns_by_name() {
         vec!["p <- p@a, p@b", "q <- q@a, q@b"]
     );
 }
+
+#[test]
+fn test_union_by_name_names_the_columns_of_both_arms() {
+    // The inner `BY NAME` union has the columns `x` and `y`, which the outer
+    // union matches by position with `p` and `q`.
+    assert_eq!(
+        lineage_lines_dialect(
+            "SELECT p, q FROM a UNION ALL (SELECT x FROM b UNION ALL BY NAME SELECT y FROM c)",
+            "duckdb"
+        ),
+        vec!["p <- p@a, x@b", "q <- q@a, y@c"]
+    );
+}

@@ -794,17 +794,33 @@ impl Visit for SetExpr {
                 context.push_frame();
                 let result = right.visit(context);
                 let mut frame = context.pop_frame().unwrap();
-                // The output columns take the names of the first arm, so the
-                // lineage of the right arm's columns goes to those names.
-                if let (true, Some(names), Some(right_names)) =
-                    (by_position, &output_columns, frame.output_columns.take())
-                {
-                    if names.len() == right_names.len() {
-                        rename_output_columns(&mut frame, &right_names, names);
+                let right_columns = frame.output_columns.take();
+                let output_columns = if by_position {
+                    // The output columns take the names of the first arm, so
+                    // the lineage of the right arm's columns goes to those
+                    // names.
+                    if let (Some(names), Some(right_names)) = (&output_columns, &right_columns) {
+                        if names.len() == right_names.len() {
+                            rename_output_columns(&mut frame, right_names, names);
+                        }
                     }
-                }
-                frame.output_columns = output_columns;
+                    output_columns
+                } else {
+                    // The output columns of `BY NAME` are the columns of the
+                    // first arm, then the columns only the right arm has.
+                    output_columns
+                        .zip(right_columns)
+                        .map(|(mut names, right_names)| {
+                            for name in right_names {
+                                if !names.contains(&name) {
+                                    names.push(name);
+                                }
+                            }
+                            names
+                        })
+                };
                 context.collect(frame);
+                context.set_output_columns(output_columns);
                 result
             }
             SetExpr::Table(table) => table.visit(context),
