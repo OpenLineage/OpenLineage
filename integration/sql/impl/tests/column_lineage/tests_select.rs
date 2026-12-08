@@ -204,3 +204,16 @@ fn test_union_by_name_matches_the_columns_as_the_dialect_compares_names() {
         vec!["p <- X@c, p@a, x@b", "q <- q@a, y@b, y@c"]
     );
 }
+
+#[test]
+fn test_union_by_name_keeps_quoted_names_that_differ_in_case_apart() {
+    // Snowflake keeps the case of a quoted identifier, so `"x"` and `"X"` are
+    // two columns of the `BY NAME` union.
+    assert_eq!(
+        lineage_lines_dialect(
+            r#"SELECT "x", y FROM b UNION ALL BY NAME SELECT "X", y FROM c"#,
+            "snowflake"
+        ),
+        vec!["X <- X@c", "x <- x@b", "y <- y@b, y@c"]
+    );
+}

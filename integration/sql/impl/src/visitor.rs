@@ -1,8 +1,8 @@
 // Copyright 2018-2026 contributors to the OpenLineage project
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::context::{Context, ContextFrame};
-use crate::dialect::{allows_implicit_recursive_cte, fold_ident};
+use crate::context::{Context, ContextFrame, OutputColumn};
+use crate::dialect::{allows_implicit_recursive_cte, fold_ident, ident_key};
 use crate::lineage::*;
 
 use anyhow::{anyhow, Result};
@@ -671,30 +671,39 @@ fn table_factor_alias(relation: &TableFactor) -> Option<&TableAlias> {
 }
 
 fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
-    // The names of the output columns in order, or `None` when a wildcard
-    // makes them unknown.
+    // The output columns in order, or `None` when a wildcard makes them
+    // unknown.
     let mut output_columns = Some(Vec::with_capacity(select.projection.len()));
     for projection in &select.projection {
         match projection {
             SelectItem::UnnamedExpr(expr) => {
-                match expr {
-                    Expr::Identifier(id) => {
+                let ident = match expr {
+                    Expr::Identifier(id) => Some(id),
+                    Expr::CompoundIdentifier(ids) => ids.last(),
+                    _ => None,
+                };
+                match ident {
+                    Some(id) => {
                         context.set_column_context(Some(ColumnMeta::new(id.value.clone(), None)))
                     }
-                    Expr::CompoundIdentifier(ids) => context.set_column_context(Some(
-                        ColumnMeta::new(ids.last().unwrap().value.clone(), None),
-                    )),
-                    _ => context.set_unnamed_column_context(),
+                    None => context.set_unnamed_column_context(),
                 };
                 if let (Some(columns), Some(name)) = (&mut output_columns, context.column_name()) {
-                    columns.push(name);
+                    let key = match ident {
+                        Some(id) => ident_key(id, context.dialect().as_base()),
+                        None => fold_ident(&name, false, context.dialect().as_base()),
+                    };
+                    columns.push(OutputColumn { name, key });
                 }
                 expr.visit(context)?;
             }
             SelectItem::ExprWithAlias { expr, alias } => {
                 context.set_column_context(Some(ColumnMeta::new(alias.value.clone(), None)));
                 if let Some(columns) = &mut output_columns {
-                    columns.push(alias.value.clone());
+                    columns.push(OutputColumn {
+                        name: alias.value.clone(),
+                        key: ident_key(alias, context.dialect().as_base()),
+                    });
                 }
                 expr.visit(context)?;
             }
@@ -706,7 +715,7 @@ fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
     // Columns that share a name share their lineage, so they can't be matched
     // by position either.
     if let Some(columns) = &output_columns {
-        let unique: HashSet<&String> = columns.iter().collect();
+        let unique: HashSet<&String> = columns.iter().map(|column| &column.name).collect();
         if unique.len() != columns.len() {
             output_columns = None;
         }
@@ -725,12 +734,12 @@ fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
 
 /// Renames the output columns of `frame` (the columns without an origin) from
 /// `from` to the name at the same position in `to`.
-fn rename_output_columns(frame: &mut ContextFrame, from: &[String], to: &[String]) {
+fn rename_output_columns(frame: &mut ContextFrame, from: &[OutputColumn], to: &[OutputColumn]) {
     let ancestry = std::mem::take(&mut frame.column_ancestry);
     for (column, ancestors) in ancestry {
         let positions: Vec<usize> = if column.origin.is_none() {
             (0..from.len())
-                .filter(|&i| from[i] == column.name)
+                .filter(|&i| from[i].name == column.name)
                 .collect()
         } else {
             Vec::new()
@@ -746,7 +755,7 @@ fn rename_output_columns(frame: &mut ContextFrame, from: &[String], to: &[String
         for i in positions {
             frame
                 .column_ancestry
-                .entry(ColumnMeta::new(to[i].clone(), None))
+                .entry(ColumnMeta::new(to[i].name.clone(), None))
                 .or_default()
                 .extend(ancestors.iter().cloned());
         }
@@ -811,20 +820,18 @@ impl Visit for SetExpr {
                     // arms match their columns as the dialect compares
                     // identifiers, and a column of the right arm that matches
                     // one of the first arm takes the first arm's spelling.
-                    let dialect = context.dialect().as_base();
-                    let key = |name: &String| fold_ident(name, false, dialect);
                     output_columns
                         .zip(right_columns)
                         .map(|(mut names, right_names)| {
                             let (mut from, mut to) = (Vec::new(), Vec::new());
-                            for name in right_names {
-                                match names.iter().find(|left| key(left) == key(&name)) {
-                                    Some(left) if *left != name => {
+                            for column in right_names {
+                                match names.iter().find(|left| left.key == column.key) {
+                                    Some(left) if left.name != column.name => {
                                         to.push(left.clone());
-                                        from.push(name);
+                                        from.push(column);
                                     }
                                     Some(_) => {}
-                                    None => names.push(name),
+                                    None => names.push(column),
                                 }
                             }
                             rename_output_columns(&mut frame, &from, &to);

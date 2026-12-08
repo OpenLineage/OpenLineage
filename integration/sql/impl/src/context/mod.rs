@@ -77,10 +77,19 @@ pub struct ContextFrame {
     // table references become inputs directly. Frame merges must never
     // overwrite the receiving frame's flag with the merged frame's.
     pub is_main_body: bool,
-    // The names of the output columns of the query visited in this frame, in
-    // order, when they are all known. A set operation names its output columns
-    // after its first arm.
-    pub output_columns: Option<Vec<String>>,
+    // The output columns of the query visited in this frame, in order, when
+    // they are all known. A set operation names its output columns after its
+    // first arm.
+    pub output_columns: Option<Vec<OutputColumn>>,
+}
+
+/// An output column of a query: its name, and the key under which the dialect
+/// compares it with the names of other columns (see `ident_key`), which
+/// depends on whether the name was quoted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputColumn {
+    pub name: String,
+    pub key: String,
 }
 
 #[derive(Debug, Clone)]
@@ -491,7 +500,7 @@ impl<'a> Context<'a> {
             .map(|column| column.name.clone())
     }
 
-    pub fn set_output_columns(&mut self, columns: Option<Vec<String>>) {
+    pub fn set_output_columns(&mut self, columns: Option<Vec<OutputColumn>>) {
         if let Some(frame) = self.frames.last_mut() {
             frame.output_columns = columns;
         }
