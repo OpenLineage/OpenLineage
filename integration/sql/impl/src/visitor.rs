@@ -11,15 +11,16 @@ use sqlparser::ast::{
     Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident,
     InTarget, Join, JoinConstraint, JoinOperator, MergeAction, MergeInsertKind, MergeUpdateKind,
     MultiTableInsertIntoClause, ObjectName, ObjectNamePart, Query, RenameTableNameKind, Select,
-    SelectItem, SetExpr, Statement, Subscript, Table, TableAlias, TableFactor, TableFunctionArgs,
-    TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan, WindowSpec,
-    WindowType, With,
+    SelectItem, SetExpr, SetQuantifier, Statement, Subscript, Table, TableAlias, TableFactor,
+    TableFunctionArgs, TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan,
+    WindowSpec, WindowType, With,
 };
 use sqlparser::dialect::{
     DatabricksDialect, Dialect, MsSqlDialect, MySqlDialect, SnowflakeDialect,
 };
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Token;
+use std::collections::HashSet;
 
 pub trait Visit {
     fn visit(&self, context: &mut Context) -> Result<()>;
@@ -702,6 +703,14 @@ fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
     }
 
     context.set_column_context(None);
+    // Columns that share a name share their lineage, so they can't be matched
+    // by position either.
+    if let Some(columns) = &output_columns {
+        let unique: HashSet<&String> = columns.iter().collect();
+        if unique.len() != columns.len() {
+            output_columns = None;
+        }
+    }
     context.set_output_columns(output_columns);
 
     for clause in [&select.selection, &select.having, &select.qualify]
@@ -760,10 +769,18 @@ impl Visit for SetExpr {
             SetExpr::Query(q) => q.visit(context),
             SetExpr::SetOperation {
                 op: _,
-                set_quantifier: _,
+                set_quantifier,
                 left,
                 right,
             } => {
+                // `BY NAME` matches the columns of the arms by name, which the
+                // merge below already does.
+                let by_position = !matches!(
+                    set_quantifier,
+                    SetQuantifier::ByName
+                        | SetQuantifier::AllByName
+                        | SetQuantifier::DistinctByName
+                );
                 // Visit each arm in its own frame so FROM aliases from one arm
                 // cannot mask physical tables in another arm; `collect` still
                 // unions column ancestry and merges dependencies from both.
@@ -779,8 +796,8 @@ impl Visit for SetExpr {
                 let mut frame = context.pop_frame().unwrap();
                 // The output columns take the names of the first arm, so the
                 // lineage of the right arm's columns goes to those names.
-                if let (Some(names), Some(right_names)) =
-                    (&output_columns, frame.output_columns.take())
+                if let (true, Some(names), Some(right_names)) =
+                    (by_position, &output_columns, frame.output_columns.take())
                 {
                     if names.len() == right_names.len() {
                         rename_output_columns(&mut frame, &right_names, names);

@@ -1,7 +1,7 @@
 // Copyright 2018-2026 contributors to the OpenLineage project
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::test_utils::{table, test_sql};
+use crate::test_utils::{table, test_sql, test_sql_dialect};
 use openlineage_sql::{ColumnLineage, ColumnMeta};
 
 #[test]
@@ -95,7 +95,11 @@ fn test_parenthesized_union_arm_keeps_both_arms_column_lineage() {
 
 /// The column lineage as sorted `descendant <- ancestor@table` lines.
 fn lineage_lines(sql: &str) -> Vec<String> {
-    let output = test_sql(sql).unwrap();
+    lineage_lines_dialect(sql, "postgres")
+}
+
+fn lineage_lines_dialect(sql: &str, dialect: &str) -> Vec<String> {
+    let output = test_sql_dialect(sql, dialect).unwrap();
     let mut lines: Vec<String> = output
         .column_lineage
         .iter()
@@ -150,5 +154,27 @@ fn test_union_in_a_derived_table_selected_by_the_first_arm_names() {
     assert_eq!(
         lineage_lines("SELECT x FROM (SELECT id AS x FROM a UNION ALL SELECT id AS y FROM b) u"),
         vec!["x <- id@a, id@b"]
+    );
+}
+
+#[test]
+fn test_union_with_duplicate_output_names_is_merged_by_name() {
+    // The two columns named `p` in the second arm share their lineage, so it
+    // can't be split by position: the arms are merged by name, and `q` gets
+    // no lineage of the second arm.
+    assert_eq!(
+        lineage_lines("SELECT p, q FROM a UNION ALL SELECT p, q AS p FROM b"),
+        vec!["p <- p@a, p@b, q@b", "q <- q@a"]
+    );
+}
+
+#[test]
+fn test_union_by_name_matches_the_columns_by_name() {
+    assert_eq!(
+        lineage_lines_dialect(
+            "SELECT p, q FROM a UNION ALL BY NAME SELECT q, p FROM b",
+            "duckdb"
+        ),
+        vec!["p <- p@a, p@b", "q <- q@a, q@b"]
     );
 }
