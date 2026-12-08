@@ -51,7 +51,7 @@ work_pool:
 
 For more details of OpenLineage transport options and how to configure them, consult the [OpenLineage Python Client Documentation](https://openlineage.io/docs/client/python/).
 
-### Replay deduplication
+### Replay de-duplication
 
 Prefect may replay events from the previous 60 seconds after a listener restart. To avoid emitting those events again, the listener stores the most recent 10,000 event IDs in a local SQLite cache. This applies when OpenLineage events are sent over HTTP as well as with other transports.
 
@@ -65,7 +65,7 @@ export OPENLINEAGE_PREFECT_EVENT_ID_CACHE_PATH="/var/lib/openlineage-prefect/eve
 
 Ensure the listener can write to the directory containing the file. If the cache file is lost or replaced, previously seen IDs will no longer be recognized. Each host maintains its own cache; deduplication is not shared across hosts.
 
-## Leveraging Datasets
+## Datasets
 
 The integration looks for OpenLineage Datasets in Prefect Artifacts. To attach an input or output Dataset to a job run, use `create_table_artifact` from the Prefect Artifact library to create an Artifact in a task definition context. Create a new Artifact for each dataset. Provide the database URI and table name as the database_uri and table keys of the artifact's table row, and mark the dataset type with `ol-dataset_input` or `ol-dataset_output` in its description.
 
@@ -88,6 +88,25 @@ python -m openlineage_prefect.prefect_adapter.listener
 ```
 
 Run it under a process manager configured to restart it after an unexpected process exit (for example, a container restart policy or a system service). The listener's reconnect loop handles transient subscriber disconnects; a process manager is still needed to recover if the listener process terminates.
+
+## Known limitations
+
+The integration is experimental. Current limitations:
+
+- **Event delivery depends on Prefect's event stream.** The listener reads Prefect's websocket event stream, which doesn't guarantee delivery:
+  - Very large bursts, such as `.map()` over thousands of short tasks, can overflow the Prefect server's subscriber queues. Some task runs then produce no OpenLineage events.
+  - After a disconnect, the listener replays only the last minute of events, so lineage for anything that happened during a longer Prefect server outage is lost.
+- **Duplicate de-duplication state.** Processed event IDs are stored in `$PREFECT_HOME/openlineage-prefect-event-ids.sqlite`, or `OPENLINEAGE_PREFECT_EVENT_ID_CACHE_PATH` if set:
+  - Put this path on a persistent volume. Otherwise a restarted container re-sends the events from the last minute.
+  - Give each listener process its own path. Listeners that share the file split the events between them.
+- **Crashed workers.** If the process running a flow is killed, Prefect marks the flow run `Crashed` and the listener emits FAIL for it, but the tasks that were running get no terminal event.
+- **Late start.** A listener started while a flow is already running can emit a run's terminal event without its START.
+- **Subflows** are linked to their parent flow, but:
+  - a subflow's events can be delivered slightly after its parent's (`eventTime` is still correct);
+  - a subflow started with `run_deployment()` reports the parent's deployment metadata.
+- **Transports.** Delivery guarantees are those of the configured OpenLineage transport. With `http`, events are dropped after the client's retries if the backend stays unavailable. `async_http` logs "Emitted" before the event is actually sent.
+
+Standalone tasks (outside a flow) are not tracked, and each table artifact contributes one dataset.
 
 ## Quickstart Guide
 
@@ -195,5 +214,5 @@ This guide explains how to spin up a **Marquez** instance for OpenLineage visual
 
 8. **Verify event tracking in Marquez:**
 
-    * Watch the flow completion logs pop up in your **Prefect UI** at https://localhost:4200.
-    * Switch tabs to the **Marquez UI** on https://localhost:3000 to see the lineage metadata graphs dynamically drawn from your code run.
+    * Watch the flow completion logs pop up in your **Prefect UI** at http://localhost:4200.
+    * Switch tabs to the **Marquez UI** on http://localhost:3000 to see the lineage metadata graphs dynamically drawn from your code run.

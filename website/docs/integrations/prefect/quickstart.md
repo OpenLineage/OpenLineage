@@ -28,7 +28,7 @@ This guide demos how to spin up a **Marquez** instance for OpenLineage visualiza
     export OPENLINEAGE__TRANSPORT__TYPE="http" &&
     export OPENLINEAGE__TRANSPORT__URL="http://localhost:5000" &&
     export OPENLINEAGE__TRANSPORT__ENDPOINT="/api/v1/lineage" &&
-    export PREFECT_API_URL="http://prefecthost.com:4200/api"
+    export PREFECT_API_URL="http://localhost:4200/api"
     ```
 
 4. **Copy and deploy the code below to your Prefect instance:**
@@ -102,12 +102,18 @@ This guide demos how to spin up a **Marquez** instance for OpenLineage visualiza
 
 5. **Run the listener in its own process:**
 
-    ```sh
-    python -m openlineage_prefect.prefect_adapter.listener
-    ```
+```sh
+python -m openlineage_prefect.prefect_adapter.listener
+```
 
-6. **Trigger a run of prefect-test in the Prefect UI.**
+6. **Deploy the Update Customers flow in your local Prefect instance:**
 
-7. **Verify event tracking in Marquez:**
+```sh
+prefect deploy -n prefect-test 
+```
+
+7. **Trigger a run of prefect-test in the Prefect UI.**
+
+8. **Verify event tracking in Marquez:**
     * Watch the flow completion logs pop up in your **Prefect UI**.
     * Switch tabs to the **Marquez UI** to see the structural metadata graphs dynamically drawn from your code run.

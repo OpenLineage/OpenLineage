@@ -65,13 +65,13 @@ class PrefectOpenLineageListener:
         client=None,
         ol_adapter=None,
     ):
-        self._provided_client = client
         self.client = client or get_client()
         self.ol_adapter = ol_adapter or PrefectOpenLineageAdapter()
         self.related_deployment_info: OrderedDict[str, DeploymentInfo] = OrderedDict()
         self.cached_flow_info: dict = {}
-        self.flow_run_states: OrderedDict[str, RunState] = OrderedDict()
+        self.flow_run_states: OrderedDict[str, tuple[int | None, RunState]] = OrderedDict()
         self._event_id_cache: sqlite3.Connection | None = None
+        self._in_flight_event_ids: set[str] = set()
         self.filter_criteria = EventFilter(
             event=EventNameFilter(
                 prefix=[
@@ -93,62 +93,110 @@ class PrefectOpenLineageListener:
         self.related_deployment_info.move_to_end(flow_run_id)
         return deployment_info
 
-    def _normalize_flow_run_event_state(self, flow_run_id: str, event_state: RunState) -> RunState | None:
-        previous_state = self.flow_run_states.get(flow_run_id)
-        if previous_state is None:
+    def _normalize_flow_run_event_state(
+        self, flow_run_id: str, event_state: RunState, run_count: int | None = None
+    ) -> RunState | None:
+        previous = self.flow_run_states.get(flow_run_id)
+        if previous is None:
             return event_state
 
+        previous_run_count, previous_state = previous
         self.flow_run_states.move_to_end(flow_run_id)
+        if run_count is not None and previous_run_count is not None:
+            if run_count < previous_run_count:
+                return None
+            if run_count > previous_run_count:
+                return RunState.RUNNING if event_state == RunState.START else event_state
         if previous_state in (RunState.COMPLETE, RunState.FAIL, RunState.ABORT):
             return None
         if event_state == RunState.START and previous_state in (RunState.START, RunState.RUNNING):
             return RunState.RUNNING
         return event_state
 
-    def _record_flow_run_event_state(self, flow_run_id: str, event_state: RunState) -> None:
-        self.flow_run_states[flow_run_id] = event_state
+    def _record_flow_run_event_state(
+        self, flow_run_id: str, event_state: RunState, run_count: int | None = None
+    ) -> None:
+        self.flow_run_states[flow_run_id] = (run_count, event_state)
         self.flow_run_states.move_to_end(flow_run_id)
         while len(self.flow_run_states) > MAX_CACHED_FLOW_RUN_STATES:
             self.flow_run_states.popitem(last=False)
 
-    def _is_duplicate_event(self, event: Event) -> bool:
-        event_id = str(event.id)
+    @staticmethod
+    def _get_prefect_run_count(event: Event) -> int | None:
+        try:
+            return int(event.resource.get("prefect.run-count"))
+        except (TypeError, ValueError):
+            return None
+
+    def _get_event_id_cache(self) -> sqlite3.Connection:
         if self._event_id_cache is None:
             EVENT_ID_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
             self._event_id_cache = sqlite3.connect(EVENT_ID_CACHE_PATH, timeout=30)
             self._event_id_cache.execute(
-                "CREATE TABLE IF NOT EXISTS seen_event_ids (event_id TEXT PRIMARY KEY)"
+                "CREATE TABLE IF NOT EXISTS processed_event_ids (event_id TEXT PRIMARY KEY)"
             )
             self._event_id_cache.commit()
+        return self._event_id_cache
 
-        with self._event_id_cache:
-            self._event_id_cache.execute("BEGIN IMMEDIATE")
+    def _is_duplicate_event(self, event: Event) -> bool:
+        event_id = str(event.id)
+        if event_id in self._in_flight_event_ids:
+            return True
+
+        event_id_cache = self._get_event_id_cache()
+        with event_id_cache:
+            event_id_cache.execute("BEGIN IMMEDIATE")
             is_duplicate = (
-                self._event_id_cache.execute(
-                    "SELECT 1 FROM seen_event_ids WHERE event_id = ?",
+                event_id_cache.execute(
+                    "SELECT 1 FROM processed_event_ids WHERE event_id = ?",
                     (event_id,),
                 ).fetchone()
                 is not None
             )
-            self._event_id_cache.execute("DELETE FROM seen_event_ids WHERE event_id = ?", (event_id,))
-            self._event_id_cache.execute("INSERT INTO seen_event_ids (event_id) VALUES (?)", (event_id,))
-            self._event_id_cache.execute(
+            if is_duplicate:
+                event_id_cache.execute("DELETE FROM processed_event_ids WHERE event_id = ?", (event_id,))
+                event_id_cache.execute("INSERT INTO processed_event_ids (event_id) VALUES (?)", (event_id,))
+            return is_duplicate
+
+    def _reserve_event(self, event: Event) -> bool:
+        if self._is_duplicate_event(event):
+            return False
+        self._in_flight_event_ids.add(str(event.id))
+        return True
+
+    def _record_processed_event(self, event: Event) -> None:
+        event_id_cache = self._get_event_id_cache()
+        with event_id_cache:
+            event_id_cache.execute("DELETE FROM processed_event_ids WHERE event_id = ?", (str(event.id),))
+            event_id_cache.execute(
+                "INSERT INTO processed_event_ids (event_id) VALUES (?)",
+                (str(event.id),),
+            )
+            event_id_cache.execute(
                 """
-                DELETE FROM seen_event_ids
+                DELETE FROM processed_event_ids
                 WHERE rowid IN (
-                    SELECT rowid FROM seen_event_ids
+                    SELECT rowid FROM processed_event_ids
                     ORDER BY rowid DESC
                     LIMIT -1 OFFSET ?
                 )
                 """,
                 (MAX_CACHED_EVENT_IDS,),
             )
-            return is_duplicate
 
     def _close_event_id_cache(self) -> None:
         if self._event_id_cache is not None:
             self._event_id_cache.close()
             self._event_id_cache = None
+
+    @staticmethod
+    def _is_relevant_event(event: Event) -> bool:
+        try:
+            prefect_state = event.resource.get("prefect.state-type").lower()
+        except AttributeError:
+            logger.info("Failed to get Prefect state for event %s", event.event)
+            return False
+        return prefect_state in {"running", "completed", "cancelled", "failed", "crashed"}
 
     @staticmethod
     def _event_partition_key(event: Event) -> str:
@@ -161,38 +209,53 @@ class PrefectOpenLineageListener:
 
         return event.resource.id
 
+    async def _process_queued_event(self, event: Event, prefect_version: str | None) -> bool:
+        entity_type = event.event.split(".")[1]
+        try:
+            prefect_state = event.resource.get("prefect.state-type").lower()
+        except AttributeError:
+            logger.info("Failed to get Prefect state for event %s", event.event)
+            return False
+
+        if prefect_state not in {"running", "completed", "cancelled", "failed", "crashed"}:
+            return False
+        if prefect_state == "running" and event.resource.get("prefect.state-name") != "Running":
+            event_state = RunState.RUNNING
+        else:
+            event_state = self.convert_prefect_state_to_ol_state(prefect_state)
+
+        if entity_type == "flow-run":
+            await self.collect_and_process_flow_runs(prefect_version, event, event_state)
+        elif entity_type == "task-run":
+            await self.collect_and_process_task_runs(prefect_version, event, event_state)
+        else:
+            return False
+        return True
+
     async def _process_event_queue(
         self, queue: asyncio.Queue[Event | None], prefect_version: str | None
     ) -> None:
         while True:
             event = await queue.get()
+            processed = False
             try:
                 if event is None:
                     return
 
                 try:
-                    entity_type = event.event.split(".")[1]
-                    try:
-                        prefect_state = event.resource.get("prefect.state-type").lower()
-                    except AttributeError:
-                        logger.info("Failed to get Prefect state for event %s", event.event)
-                        continue
-
-                    if prefect_state not in ["running", "completed", "cancelled", "failed", "crashed"]:
-                        continue
-                    if prefect_state == "running" and event.resource.get("prefect.state-name") != "Running":
-                        event_state = RunState.RUNNING
-                    else:
-                        event_state = self.convert_prefect_state_to_ol_state(prefect_state)
-
-                    if entity_type == "flow-run":
-                        await self.collect_and_process_flow_runs(prefect_version, event, event_state)
-
-                    if entity_type == "task-run":
-                        await self.collect_and_process_task_runs(prefect_version, event, event_state)
+                    processed = await self._process_queued_event(event, prefect_version)
                 except Exception:
                     logger.exception("Error processing Prefect event %s", event.event)
             finally:
+                if event is not None:
+                    event_id = str(event.id)
+                    try:
+                        if processed:
+                            self._record_processed_event(event)
+                    except Exception:
+                        logger.exception("Failed to record processed Prefect event %s", event_id)
+                    finally:
+                        self._in_flight_event_ids.discard(event_id)
                 queue.task_done()
 
     def build_run_id(
@@ -409,9 +472,10 @@ class PrefectOpenLineageListener:
         for res in event.related:
             if res["prefect.resource.role"] == "flow":
                 flow_run_id = event.resource.id.split(".")[-1]
-                normalized_state = self._normalize_flow_run_event_state(flow_run_id, event_state)
+                run_count = self._get_prefect_run_count(event)
+                normalized_state = self._normalize_flow_run_event_state(flow_run_id, event_state, run_count)
                 if normalized_state is None:
-                    logger.debug("Skipping event for completed flow run %s", flow_run_id)
+                    logger.debug("Skipping stale or duplicate event for flow run %s", flow_run_id)
                     return
                 event_state = normalized_state
                 logger.info("Processing flow run %s with state %s", flow_run_id, event_state)
@@ -492,7 +556,7 @@ class PrefectOpenLineageListener:
                         prefect_version=prefect_version,
                         deployment=related_deployment_info if related_deployment_info.id else None,
                     )
-                    self._record_flow_run_event_state(flow_run_id, event_state)
+                    self._record_flow_run_event_state(flow_run_id, event_state, run_count)
                 finally:
                     if event_state in [RunState.COMPLETE, RunState.FAIL, RunState.ABORT]:
                         self.related_deployment_info.pop(flow_run_id, None)
@@ -650,10 +714,7 @@ class PrefectOpenLineageListener:
         event_queues: list[asyncio.Queue[Event | None]],
         workers: list[asyncio.Task[None]],
     ) -> None:
-        if self._provided_client is None:
-            self.client = get_client()
-
-        async with self.client, get_events_subscriber(filter=self.filter_criteria) as subscriber:
+        async with get_events_subscriber(filter=self.filter_criteria) as subscriber:
             prefect_version = await self.get_prefect_version()
             if not workers:
                 workers.extend(
@@ -662,11 +723,17 @@ class PrefectOpenLineageListener:
                 )
 
             async for event in subscriber:
-                if self._is_duplicate_event(event):
+                if not self._is_relevant_event(event):
+                    continue
+                if not self._reserve_event(event):
                     logger.debug("Skipping duplicate Prefect event %s", event.id)
                     continue
                 queue_index = hash(self._event_partition_key(event)) % len(event_queues)
-                await event_queues[queue_index].put(event)
+                try:
+                    await event_queues[queue_index].put(event)
+                except BaseException:
+                    self._in_flight_event_ids.discard(str(event.id))
+                    raise
 
     async def collect_and_process_runs(self) -> None:
         """Collects and processes Prefect events."""
@@ -677,26 +744,29 @@ class PrefectOpenLineageListener:
         retry_delay = SUBSCRIBER_RETRY_INITIAL_DELAY
         loop = asyncio.get_running_loop()
         try:
-            while True:
-                attempt_started = loop.time()
+            async with self.client:
                 try:
-                    await self._collect_subscriber_events(event_queues, workers)
-                    logger.warning("Prefect event subscriber closed; reconnecting.")
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    logger.exception("Prefect event subscriber failed; reconnecting.")
+                    while True:
+                        attempt_started = loop.time()
+                        try:
+                            await self._collect_subscriber_events(event_queues, workers)
+                            logger.warning("Prefect event subscriber closed; reconnecting.")
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            logger.exception("Prefect event subscriber failed; reconnecting.")
 
-                if loop.time() - attempt_started >= SUBSCRIBER_RETRY_RESET_AFTER:
-                    retry_delay = SUBSCRIBER_RETRY_INITIAL_DELAY
-                logger.info("Reconnecting to Prefect event subscriber in %.1f seconds.", retry_delay)
-                await asyncio.sleep(retry_delay)
-                retry_delay = min(retry_delay * 2, SUBSCRIBER_RETRY_MAX_DELAY)
+                        if loop.time() - attempt_started >= SUBSCRIBER_RETRY_RESET_AFTER:
+                            retry_delay = SUBSCRIBER_RETRY_INITIAL_DELAY
+                        logger.info("Reconnecting to Prefect event subscriber in %.1f seconds.", retry_delay)
+                        await asyncio.sleep(retry_delay)
+                        retry_delay = min(retry_delay * 2, SUBSCRIBER_RETRY_MAX_DELAY)
+                finally:
+                    if workers:
+                        for queue in event_queues:
+                            await queue.put(None)
+                        await asyncio.gather(*workers, return_exceptions=True)
         finally:
-            if workers:
-                for queue in event_queues:
-                    await queue.put(None)
-                await asyncio.gather(*workers, return_exceptions=True)
             try:
                 self._close_event_id_cache()
             finally:

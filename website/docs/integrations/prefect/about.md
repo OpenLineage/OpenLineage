@@ -10,6 +10,8 @@ The `openlineage-prefect` integration collects, adapts, and emits information fr
 
 [**Prefect**](https://github.com/PrefectHQ/prefect) is an orchestration tool for building data pipelines with Python.
 
+**Note:** this integration is experimental and in active development.
+
 ## Features
 
 The Prefect integration leverages the `prefect-client` library to subscribe to events logged by tasks and flows executed locally by a Prefect worker. The user can opt to convert the unique task and flow objects logged by the worker to idempotent objects (the default configuration) or collect them without conversion. Code modification is not required for a basic implementation.

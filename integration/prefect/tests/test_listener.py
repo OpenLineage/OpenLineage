@@ -10,6 +10,7 @@ Tests cover event processing, Prefect API interactions, and OpenLineage event cr
 import asyncio
 import json
 import logging
+import sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -491,6 +492,74 @@ async def test_collect_and_process_flow_retries_normalize_repeated_start_and_ter
     assert len({call.kwargs["run_id"] for call in calls}) == 1
 
 
+@pytest.mark.parametrize(
+    ("previous_terminal_name", "previous_terminal_state"),
+    [
+        ("Failed", RunState.FAIL),
+        ("Crashed", RunState.FAIL),
+        ("Completed", RunState.COMPLETE),
+    ],
+)
+@pytest.mark.asyncio
+async def test_collect_and_process_flow_rerun_after_terminal_state(
+    listener,
+    sample_flow_event,
+    mock_adapter,
+    previous_terminal_name,
+    previous_terminal_state,
+):
+    deployment = DeploymentInfo(namespace="default", flow_run=MagicMock())
+    flow_info = FlowInfo(
+        start_time=datetime.fromisoformat("2026-07-06T11:04:46.467291+00:00"),
+        name="GitHub Stars",
+        namespace=None,
+        event_time=None,
+    )
+
+    def flow_event(event_name, state_name, run_count):
+        return Event.model_validate(
+            {
+                **sample_flow_event.model_dump(mode="python"),
+                "event": f"prefect.flow-run.{event_name}",
+                "resource": {
+                    **sample_flow_event.resource,
+                    "prefect.run-count": str(run_count),
+                    "prefect.state-name": state_name,
+                    "prefect.state-type": state_name.upper(),
+                },
+            }
+        )
+
+    with (
+        patch.object(listener, "get_deployment_info", new_callable=AsyncMock, return_value=deployment),
+        patch.object(listener, "get_flow_info", new_callable=AsyncMock, return_value=flow_info),
+    ):
+        await listener.collect_and_process_flow_runs(
+            "3.7.6", flow_event("Running", "Running", 1), RunState.START
+        )
+        previous_terminal_event = flow_event(previous_terminal_name, previous_terminal_name, 1)
+        await listener.collect_and_process_flow_runs(
+            "3.7.6", previous_terminal_event, previous_terminal_state
+        )
+        await listener.collect_and_process_flow_runs(
+            "3.7.6", previous_terminal_event, previous_terminal_state
+        )
+        await listener.collect_and_process_flow_runs(
+            "3.7.6", flow_event("Running", "Running", 2), RunState.START
+        )
+        await listener.collect_and_process_flow_runs(
+            "3.7.6", flow_event("Completed", "Completed", 2), RunState.COMPLETE
+        )
+
+    calls = mock_adapter.create_and_emit_flow_event.call_args_list
+    assert [call.kwargs["event_type"] for call in calls] == [
+        RunState.START,
+        previous_terminal_state,
+        RunState.RUNNING,
+        RunState.COMPLETE,
+    ]
+
+
 def test_flow_run_state_cache_is_bounded_lru(listener):
     with patch("openlineage_prefect.prefect_adapter.listener.MAX_CACHED_FLOW_RUN_STATES", 2):
         listener._record_flow_run_event_state("flow-a", RunState.START)  # NOQA: SLF001
@@ -669,9 +738,12 @@ def test_event_id_cache_is_bounded_lru(listener, sample_flow_event, tmp_path):
         patch("openlineage_prefect.prefect_adapter.listener.MAX_CACHED_EVENT_IDS", 2),
     ):
         assert not listener._is_duplicate_event(event_a)  # NOQA: SLF001
+        listener._record_processed_event(event_a)  # NOQA: SLF001
         assert not listener._is_duplicate_event(event_b)  # NOQA: SLF001
+        listener._record_processed_event(event_b)  # NOQA: SLF001
         assert listener._is_duplicate_event(event_a)  # NOQA: SLF001
         assert not listener._is_duplicate_event(event_c)  # NOQA: SLF001
+        listener._record_processed_event(event_c)  # NOQA: SLF001
 
         assert listener._is_duplicate_event(event_a)  # NOQA: SLF001
         assert not listener._is_duplicate_event(event_b)  # NOQA: SLF001
@@ -684,6 +756,7 @@ def test_event_id_cache_persists_across_listener_instances(listener, sample_flow
 
     with patch("openlineage_prefect.prefect_adapter.listener.EVENT_ID_CACHE_PATH", cache_path):
         assert not listener._is_duplicate_event(event)  # NOQA: SLF001
+        listener._record_processed_event(event)  # NOQA: SLF001
         restarted_listener = PrefectOpenLineageListener(
             client=listener.client,
             ol_adapter=listener.ol_adapter,
@@ -693,6 +766,103 @@ def test_event_id_cache_persists_across_listener_instances(listener, sample_flow
         finally:
             listener._close_event_id_cache()  # NOQA: SLF001
             restarted_listener._close_event_id_cache()  # NOQA: SLF001
+
+
+def test_legacy_event_id_cache_does_not_skip_unprocessed_events(listener, sample_flow_event, tmp_path):
+    cache_path = tmp_path / "event-ids.sqlite"
+    with patch("openlineage_prefect.prefect_adapter.listener.EVENT_ID_CACHE_PATH", cache_path):
+        cache = sqlite3.connect(cache_path)
+        try:
+            cache.execute("CREATE TABLE seen_event_ids (event_id TEXT PRIMARY KEY)")
+            cache.execute("INSERT INTO seen_event_ids (event_id) VALUES (?)", (str(sample_flow_event.id),))
+            cache.commit()
+        finally:
+            cache.close()
+
+        assert not listener._is_duplicate_event(sample_flow_event)  # NOQA: SLF001
+        listener._close_event_id_cache()  # NOQA: SLF001
+
+
+@pytest.mark.asyncio
+async def test_failed_event_processing_does_not_cache_event_id(listener, sample_flow_event, tmp_path):
+    event_queue = asyncio.Queue()
+    event_id = str(sample_flow_event.id)
+    with patch(
+        "openlineage_prefect.prefect_adapter.listener.EVENT_ID_CACHE_PATH",
+        tmp_path / "event-ids.sqlite",
+    ):
+        assert listener._reserve_event(sample_flow_event)  # NOQA: SLF001
+        event_queue.put_nowait(sample_flow_event)
+        event_queue.put_nowait(None)
+        with patch.object(
+            listener,
+            "collect_and_process_flow_runs",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("temporary processing failure"),
+        ):
+            await listener._process_event_queue(event_queue, "3.7.6")  # NOQA: SLF001
+
+        assert event_id not in listener._in_flight_event_ids  # NOQA: SLF001
+        assert not listener._is_duplicate_event(sample_flow_event)  # NOQA: SLF001
+
+        assert listener._reserve_event(sample_flow_event)  # NOQA: SLF001
+        event_queue = asyncio.Queue()
+        event_queue.put_nowait(sample_flow_event)
+        event_queue.put_nowait(None)
+        with patch.object(
+            listener,
+            "collect_and_process_flow_runs",
+            new_callable=AsyncMock,
+        ):
+            await listener._process_event_queue(event_queue, "3.7.6")  # NOQA: SLF001
+
+        assert event_id not in listener._in_flight_event_ids  # NOQA: SLF001
+        assert listener._is_duplicate_event(sample_flow_event)  # NOQA: SLF001
+        listener._close_event_id_cache()  # NOQA: SLF001
+
+
+@pytest.mark.asyncio
+async def test_ignored_states_do_not_touch_event_id_cache(listener, sample_flow_event):
+    ignored_event = sample_flow_event.model_copy(
+        update={
+            "resource": {
+                **sample_flow_event.resource,
+                "prefect.state-type": "SCHEDULED",
+                "prefect.state-name": "Scheduled",
+            }
+        }
+    )
+    event_received = asyncio.Event()
+    event_queues = [asyncio.Queue() for _ in range(EVENT_PROCESSING_WORKERS)]
+    workers = []
+
+    @asynccontextmanager
+    async def fake_subscriber(**_kwargs):
+        async def event_stream():
+            yield ignored_event
+            event_received.set()
+            await asyncio.Event().wait()
+
+        yield event_stream()
+
+    with (
+        patch(
+            "openlineage_prefect.prefect_adapter.listener.get_events_subscriber",
+            new=fake_subscriber,
+        ),
+        patch.object(listener, "get_prefect_version", new_callable=AsyncMock, return_value="3.7.6"),
+    ):
+        collection = asyncio.create_task(listener._collect_subscriber_events(event_queues, workers))  # NOQA: SLF001
+        await asyncio.wait_for(event_received.wait(), timeout=1)
+        assert listener._event_id_cache is None  # NOQA: SLF001
+        assert not listener._in_flight_event_ids  # NOQA: SLF001
+        collection.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await collection
+
+    for queue in event_queues:
+        queue.put_nowait(None)
+    await asyncio.gather(*workers)
 
 
 @pytest.mark.asyncio
@@ -737,6 +907,8 @@ async def test_collect_and_process_runs_retries_subscriber_after_failure_and_cle
             await collection
 
     assert subscriber_attempts == expected_attempts
+    listener.client.__aenter__.assert_awaited_once_with()
+    listener.client.__aexit__.assert_awaited_once()
     listener.ol_adapter.client.close.assert_called_once_with()
 
 
@@ -858,11 +1030,14 @@ async def test_collect_and_process_runs_drains_subscriber_and_preserves_flow_ord
 
         assert processed == ["flow-b"]
 
+        collection.cancel()
+        assert listener.client.__aexit__.await_count == 0
         release_flow_a.set()
         await asyncio.wait_for(all_events_processed.wait(), timeout=1)
-        collection.cancel()
         with pytest.raises(asyncio.CancelledError):
             await collection
 
     assert processed == ["flow-b", "flow-a-start", "task-a", "flow-a-complete"]
+    listener.client.__aenter__.assert_awaited_once_with()
+    listener.client.__aexit__.assert_awaited_once()
     mock_adapter.client.close.assert_called_once_with()
