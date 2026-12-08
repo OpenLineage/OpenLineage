@@ -100,7 +100,10 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
 
         self.node_id_to_output: dict[str, ModelNode] = {}
 
-        self._dbt_started_at: float | None = None
+        # (mtime, size) of a manifest.json from another invocation: not read again until dbt rewrites it
+        self._rejected_manifest_state: tuple[int, int] | None = None
+        # nodes whose compiled SQL dbt wrote to <target>/compiled during this run
+        self._compiled_this_run: set[str] = set()
         self._dbt_log_file: TextIO | None = None
         self.received_dbt_command_completed = False
         self.processed_bytes = 0
@@ -125,24 +128,66 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         if self._compiled_manifest != {}:
             return self._compiled_manifest
         elif os.path.isfile(self.manifest_path):
-            if self._dbt_started_at is not None:
-                mtime = os.path.getmtime(self.manifest_path)
-                # Allow 2s tolerance for coarse filesystem mtime granularity.
-                if mtime < self._dbt_started_at - 2.0:
-                    self.logger.warning(
-                        "manifest.json at %s predates this dbt invocation (mtime=%.1f, started=%.1f); "
-                        "skipping load to avoid stale dataset identities",
-                        self.manifest_path,
-                        mtime,
-                        self._dbt_started_at,
-                    )
-                    return {}
-            self._compiled_manifest = self.load_metadata(self.manifest_path, list(range(2, 13)), self.logger)
+            # Read again only once dbt has rewritten a manifest that was rejected.
+            try:
+                stat = os.stat(self.manifest_path)
+                state: tuple[int, int] | None = (stat.st_mtime_ns, stat.st_size)
+            except OSError:
+                state = None
+            if state is not None and state == self._rejected_manifest_state:
+                return {}
+            try:
+                manifest = self.load_metadata(self.manifest_path, list(range(2, 13)), self.logger)
+            except (OSError, ValueError):
+                # dbt Core v1 writes manifest.json in place, so it may be read mid-write. Try again on the
+                # next event; the rejection state is left alone so the finished file is read.
+                self.logger.warning("Could not load manifest.json at %s", self.manifest_path, exc_info=True)
+                return {}
+            if not self._written_by_this_invocation(manifest):
+                self.logger.warning(
+                    "manifest.json at %s was written by another dbt invocation (%s, this one is %s); "
+                    "skipping load to avoid stale dataset identities",
+                    self.manifest_path,
+                    (manifest.get("metadata") or {}).get("invocation_id"),
+                    self.invocation_id,
+                )
+                self._rejected_manifest_state = state
+                return {}
+            self._compiled_manifest = manifest
             manifest_data = self._validate_manifest_integrity()
             self.logger.debug(manifest_data)
             return self._compiled_manifest
         else:
             return {}
+
+    def _compiled_test_sql(self, test_node_id: str) -> str | None:
+        """The SQL a data test ran, from the file dbt writes under ``<target>/compiled`` before running it.
+
+        The manifest is loaded when dbt writes it at the start of the run, before it compiles the tests, so
+        its test nodes hold Jinja instead of the SQL that ran. dbt writes no file for a test it does not run,
+        so the file is read only when this run logged writing it (``WritingInjectedSQLForNode``): any other
+        file is from an earlier run. Such a test falls back to the manifest's Jinja (``dbt_test_content``).
+        """
+        if test_node_id not in self._compiled_this_run:
+            return None
+        test_node = self._node_metadata(test_node_id)
+        package_name = test_node.get("package_name")
+        original_file_path = test_node.get("original_file_path")
+        path = test_node.get("path")
+        if not (package_name and original_file_path and path):
+            return None
+        # Mirrors dbt's ParsedNode.get_target_write_path: many nodes from one file (e.g. generic tests from a
+        # schema.yml) are written under a directory named after that file.
+        if os.path.basename(path) != os.path.basename(original_file_path):
+            original_file_path = os.path.join(original_file_path, path)
+        compiled_path = os.path.join(
+            os.path.dirname(self.manifest_path), "compiled", package_name, original_file_path
+        )
+        try:
+            with open(compiled_path, encoding="utf-8") as compiled_file:
+                return compiled_file.read() or None
+        except OSError:
+            return None
 
     def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore[override]
         """
@@ -237,10 +282,17 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             # dbt >= 1.9 emits this after writing each artifact. Load the manifest as soon as
             # dbt confirms it wrote a fresh one so we don't have to wait until the first NodeStart.
             if dbt_event.get("data", {}).get("artifact_type") == "WritableManifest":
+                # dbt just wrote it, so read it even if its mtime and size match a rejected one: on a
+                # filesystem with coarse mtimes, an unchanged project's manifest can match on both.
+                self._rejected_manifest_state = None
                 _ = self.compiled_manifest
             return None
 
-        if get_node_unique_id(dbt_event) is None:
+        if (node_unique_id := get_node_unique_id(dbt_event)) is None:
+            return None
+        if dbt_event_name == "WritingInjectedSQLForNode":
+            # A debug event dbt logs as it writes a node's compiled SQL under <target>/compiled.
+            self._compiled_this_run.add(node_unique_id)
             return None
 
         # Exposures describe downstream consumers, not executable jobs. Their metadata
@@ -509,11 +561,14 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             # Structured-log NodeFinished events name the count `num_failures`
             # (run_results.json calls the same value `failures`).
             num_failures = (event["data"].get("run_result") or {}).get("num_failures")
+            compiled_sql = self._compiled_test_sql(node_unique_id)
             if (
-                test_inputs := self._test_datasets_with_assertion(node_unique_id, success, num_failures)
+                test_inputs := self._test_datasets_with_assertion(
+                    node_unique_id, success, num_failures, compiled_sql
+                )
             ) is not None:
                 inputs = test_inputs
-            if test_facet := self._singular_test_facet(node_unique_id, success, num_failures):
+            if test_facet := self._singular_test_facet(node_unique_id, success, num_failures, compiled_sql):
                 run_facets["test"] = test_facet
 
         if extraction_error := self._get_extraction_error_facet(node_unique_id):
@@ -715,7 +770,6 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         last_size = os.stat(self.dbt_log_file_path).st_size
         self.logger.debug("Running dbt command: %s", " ".join(dbt_command_line))
 
-        self._dbt_started_at = time.time()
         process = subprocess.Popen(dbt_command_line, stdout=sys.stdout, stderr=sys.stderr, text=True)
         last_log = datetime.datetime.now()
 

@@ -668,3 +668,74 @@ fn union_all_arm_from_alias_does_not_hide_second_arm_table() {
         );
     }
 }
+
+#[test]
+fn select_where_not_in_subquery() {
+    assert_eq!(
+        test_sql("SELECT a FROM table0 WHERE a NOT IN (SELECT a FROM table1);")
+            .unwrap()
+            .table_lineage,
+        TableLineage {
+            in_tables: tables(vec!["table0", "table1"]),
+            out_tables: vec![]
+        }
+    )
+}
+
+#[test]
+fn select_where_in_list_with_subquery_element() {
+    assert_eq!(
+        test_sql("SELECT a FROM table0 WHERE a IN (1, (SELECT max(b) FROM table1));")
+            .unwrap()
+            .table_lineage,
+        TableLineage {
+            in_tables: tables(vec!["table0", "table1"]),
+            out_tables: vec![]
+        }
+    )
+}
+
+#[test]
+fn select_where_in_list_subquery_in_tested_expression() {
+    assert_eq!(
+        test_sql("SELECT a FROM table0 WHERE (SELECT max(b) FROM table1) IN (1, 2, 3);")
+            .unwrap()
+            .table_lineage,
+        TableLineage {
+            in_tables: tables(vec!["table0", "table1"]),
+            out_tables: vec![]
+        }
+    )
+}
+
+#[test]
+fn select_where_in_unnest_bigquery() {
+    assert_eq!(
+        test_sql_dialect(
+            "SELECT a FROM table0 WHERE a IN UNNEST((SELECT ARRAY_AGG(b) FROM table1));",
+            "bigquery"
+        )
+        .unwrap()
+        .table_lineage,
+        TableLineage {
+            in_tables: tables(vec!["table0", "table1"]),
+            out_tables: vec![]
+        }
+    )
+}
+
+#[test]
+fn select_where_in_unnest_literal_array_bigquery() {
+    assert_eq!(
+        test_sql_dialect(
+            "SELECT a FROM table0 WHERE a IN UNNEST([1, 2, 3]);",
+            "bigquery"
+        )
+        .unwrap()
+        .table_lineage,
+        TableLineage {
+            in_tables: tables(vec!["table0"]),
+            out_tables: vec![]
+        }
+    )
+}
