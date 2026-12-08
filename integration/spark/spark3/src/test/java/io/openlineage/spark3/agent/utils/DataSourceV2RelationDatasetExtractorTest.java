@@ -111,7 +111,7 @@ class DataSourceV2RelationDatasetExtractorTest {
         when(facetsBuilder.build()).thenReturn(datasetFacets);
 
         when(CatalogUtils.getDatasetIdentifier(
-                openLineageContext, tableCatalog, identifier, tableProperties))
+                openLineageContext, tableCatalog, identifier, tableProperties, table))
             .thenReturn(di);
 
         SparkDatasetBuilder sparkBuilder = mock(SparkDatasetBuilder.class);
@@ -131,7 +131,7 @@ class DataSourceV2RelationDatasetExtractorTest {
   void testExtractFromDataSourceV2RelationWhenDatasetIdentifierEmpty() {
     try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
       when(CatalogUtils.getDatasetIdentifier(
-              openLineageContext, tableCatalog, identifier, tableProperties))
+              openLineageContext, tableCatalog, identifier, tableProperties, table))
           .thenThrow(new UnsupportedCatalogException("exception"));
       // the relation cannot be resolved either, so there is nothing left to fall back to
       when(CatalogUtils.getDatasetIdentifierFromRelation(openLineageContext, dataSourceV2Relation))
@@ -168,7 +168,7 @@ class DataSourceV2RelationDatasetExtractorTest {
     DatasetIdentifier di = mock(DatasetIdentifier.class);
     try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
       when(CatalogUtils.getDatasetIdentifier(
-              openLineageContext, tableCatalog, identifier, tableProperties))
+              openLineageContext, tableCatalog, identifier, tableProperties, table))
           .thenReturn(di);
       assertEquals(
           di,
@@ -305,7 +305,7 @@ class DataSourceV2RelationDatasetExtractorTest {
               .when(
                   () ->
                       PlanUtils3.getDatasetIdentifier(
-                          openLineageContext, tableCatalog, identifier, tableProperties))
+                          openLineageContext, tableCatalog, identifier, tableProperties, table))
               .thenThrow(
                   new IllegalStateException("no default path for a unity catalog namespace"));
 
@@ -364,7 +364,7 @@ class DataSourceV2RelationDatasetExtractorTest {
           .when(
               () ->
                   PlanUtils3.getDatasetIdentifier(
-                      openLineageContext, tableCatalog, identifier, tableProperties))
+                      openLineageContext, tableCatalog, identifier, tableProperties, table))
           .thenReturn(Optional.empty());
 
       List<OpenLineage.OutputDataset> result =
@@ -435,7 +435,7 @@ class DataSourceV2RelationDatasetExtractorTest {
           .when(
               () ->
                   PlanUtils3.getDatasetIdentifier(
-                      openLineageContext, tableCatalog, identifier, tableProperties))
+                      openLineageContext, tableCatalog, identifier, tableProperties, table))
           .thenReturn(Optional.empty());
 
       List<OpenLineage.OutputDataset> result =
@@ -500,7 +500,7 @@ class DataSourceV2RelationDatasetExtractorTest {
               .thenReturn(new OpenLineage(Versions.OPEN_LINEAGE_PRODUCER_URI));
 
           when(CatalogUtils.getDatasetIdentifier(
-                  openLineageContext, tableCatalog, identifier, tableProperties))
+                  openLineageContext, tableCatalog, identifier, tableProperties, table))
               .thenReturn(di);
           when(DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(
                   openLineageContext, dataSourceV2Relation))

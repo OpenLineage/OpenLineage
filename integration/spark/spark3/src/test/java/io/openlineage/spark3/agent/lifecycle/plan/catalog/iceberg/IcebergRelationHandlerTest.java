@@ -153,7 +153,8 @@ class IcebergRelationHandlerTest {
                       Mockito.eq(context),
                       Mockito.eq(owning),
                       Mockito.eq(TABLE_IDENTIFIER),
-                      Mockito.any()))
+                      Mockito.any(),
+                      Mockito.any(org.apache.spark.sql.connector.catalog.Table.class)))
           .thenReturn(throughCatalog);
 
       DatasetIdentifier di =
@@ -246,7 +247,8 @@ class IcebergRelationHandlerTest {
                       Mockito.eq(context),
                       Mockito.eq(owning),
                       Mockito.eq(TABLE_IDENTIFIER),
-                      Mockito.any()))
+                      Mockito.any(),
+                      Mockito.any(org.apache.spark.sql.connector.catalog.Table.class)))
           .thenReturn(throughCatalog);
 
       DatasetIdentifier di =

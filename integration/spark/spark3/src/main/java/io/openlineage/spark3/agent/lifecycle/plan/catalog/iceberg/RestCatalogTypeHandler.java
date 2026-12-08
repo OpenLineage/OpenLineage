@@ -18,6 +18,7 @@ import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.CatalogProperties;
+import org.apache.iceberg.Table;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
@@ -44,9 +45,11 @@ class RestCatalogTypeHandler extends BaseCatalogTypeHandler {
       SparkSession session,
       Map<String, String> catalogConf,
       Identifier identifier,
-      TableCatalog tableCatalog) {
+      TableCatalog tableCatalog,
+      Optional<Table> loadedTable) {
 
-    Optional<Path> maybeTableLocation = getTableLocation(identifier, tableCatalog);
+    Optional<Path> maybeTableLocation =
+        getTableLocation(session, identifier, tableCatalog, loadedTable);
     String warehouseLocation = catalogConf.get(CatalogProperties.WAREHOUSE_LOCATION);
     if (!maybeTableLocation.isPresent() && warehouseLocation == null) {
       log.debug(

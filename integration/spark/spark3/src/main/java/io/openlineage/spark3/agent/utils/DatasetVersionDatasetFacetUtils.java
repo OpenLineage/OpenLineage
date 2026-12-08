@@ -28,6 +28,21 @@ public final class DatasetVersionDatasetFacetUtils {
    */
   public static Optional<String> extractVersionFromDataSourceV2Relation(
       OpenLineageContext context, DataSourceV2Relation table) {
+    return extractVersionFromDataSourceV2Relation(context, table, false);
+  }
+
+  /**
+   * Extract dataset version from a {@link DataSourceV2Relation}, allowing catalog handlers to read
+   * the version directly from the already-loaded {@code relation.table()} instead of querying the
+   * catalog again. Intended for START input dataset extraction before any commit has occurred.
+   */
+  public static Optional<String> extractVersionFromLoadedDataSourceV2Relation(
+      OpenLineageContext context, DataSourceV2Relation table) {
+    return extractVersionFromDataSourceV2Relation(context, table, true);
+  }
+
+  private static Optional<String> extractVersionFromDataSourceV2Relation(
+      OpenLineageContext context, DataSourceV2Relation table, boolean useLoadedTable) {
     if (table.identifier() != null
         && table.identifier().isDefined()
         && table.catalog() != null
@@ -37,8 +52,15 @@ public final class DatasetVersionDatasetFacetUtils {
       Optional<String> version;
       try {
         version =
-            CatalogUtils.getDatasetVersion(
-                context, tableCatalog, table.identifier().get(), table.table().properties());
+            useLoadedTable
+                ? CatalogUtils.getDatasetVersion(
+                    context,
+                    tableCatalog,
+                    table.identifier().get(),
+                    table.table().properties(),
+                    table.table())
+                : CatalogUtils.getDatasetVersion(
+                    context, tableCatalog, table.identifier().get(), table.table().properties());
       } catch (Exception | LinkageError e) {
         // A failing catalog call (e.g. a timeout or 5xx from a REST catalog) should only cost this
         // dataset its version, not drop it - or every other dataset of the plan - from the event.
@@ -61,20 +83,27 @@ public final class DatasetVersionDatasetFacetUtils {
     // SparkCachedTableCatalog or, on Spark 4.1 with Iceberg 1.11+, SparkRewriteTableCatalog - so
     // the version above came back empty. Fall back to the catalog that owns the table, the same one
     // the dataset identifier is resolved through.
-    return owningCatalogVersion(context, table);
+    return owningCatalogVersion(context, table, useLoadedTable);
   }
 
   private static Optional<String> owningCatalogVersion(
-      OpenLineageContext context, DataSourceV2Relation table) {
+      OpenLineageContext context, DataSourceV2Relation table, boolean useLoadedTable) {
     try {
       return CatalogUtils.getOwningCatalogFromRelation(context, table)
           .flatMap(
               owner ->
-                  CatalogUtils.getDatasetVersion(
-                      context,
-                      owner.getCatalog(),
-                      owner.getIdentifier(),
-                      table.table().properties()));
+                  useLoadedTable
+                      ? CatalogUtils.getDatasetVersion(
+                          context,
+                          owner.getCatalog(),
+                          owner.getIdentifier(),
+                          table.table().properties(),
+                          table.table())
+                      : CatalogUtils.getDatasetVersion(
+                          context,
+                          owner.getCatalog(),
+                          owner.getIdentifier(),
+                          table.table().properties()));
     } catch (Exception | LinkageError e) {
       log.warn("Couldn't extract dataset version of relation {}", table, e);
       return Optional.empty();

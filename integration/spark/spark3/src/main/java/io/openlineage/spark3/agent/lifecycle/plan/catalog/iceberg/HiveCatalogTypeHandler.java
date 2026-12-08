@@ -21,8 +21,8 @@ import java.util.Map;
 import java.util.Optional;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.CatalogProperties;
+import org.apache.iceberg.Table;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
@@ -52,7 +52,8 @@ class HiveCatalogTypeHandler extends BaseCatalogTypeHandler {
       SparkSession session,
       Map<String, String> catalogConf,
       Identifier identifier,
-      TableCatalog tableCatalog) {
+      TableCatalog tableCatalog,
+      Optional<Table> loadedTable) {
 
     // Several things to be aware of:
     // 1. You can read iceberg data without using an Iceberg catalog
@@ -82,8 +83,8 @@ class HiveCatalogTypeHandler extends BaseCatalogTypeHandler {
             tableCatalog.name());
       }
 
-      return getIcebergTable(tableCatalog, identifier)
-          .map(tbl -> PathUtils.fromPath(new Path(tbl.location())))
+      return getTableLocation(session, identifier, tableCatalog, loadedTable)
+          .map(PathUtils::fromPath)
           .orElseThrow(
               () ->
                   new MissingDatasetIdentifierCatalogException(
@@ -92,7 +93,7 @@ class HiveCatalogTypeHandler extends BaseCatalogTypeHandler {
                           identifierToString(identifier), tableCatalog.name())));
     }
 
-    return super.getPrimaryIdentifier(session, catalogConf, identifier, tableCatalog)
+    return super.getPrimaryIdentifier(session, catalogConf, identifier, tableCatalog, loadedTable)
         .withSymlink(
             new DatasetIdentifier.Symlink(
                 identifier.toString(),

@@ -84,6 +84,26 @@ public class CatalogUtils {
       TableCatalog catalog,
       Identifier identifier,
       Map<String, String> properties,
+      Table table) {
+    return getDatasetIdentifier(
+        context, catalog, identifier, properties, table, getHandlers(context));
+  }
+
+  public static DatasetIdentifier getDatasetIdentifier(
+      OpenLineageContext context,
+      TableCatalog catalog,
+      Identifier identifier,
+      Map<String, String> properties,
+      List<CatalogHandler> handlers) {
+    return getDatasetIdentifier(context, catalog, identifier, properties, null, handlers);
+  }
+
+  public static DatasetIdentifier getDatasetIdentifier(
+      OpenLineageContext context,
+      TableCatalog catalog,
+      Identifier identifier,
+      Map<String, String> properties,
+      Table table,
       List<CatalogHandler> handlers) {
 
     return handlers.stream()
@@ -91,8 +111,11 @@ public class CatalogUtils {
         .filter(handler -> context.getSparkSession().isPresent())
         .map(
             handler ->
-                handler.getDatasetIdentifier(
-                    context.getSparkSession().get(), catalog, identifier, properties))
+                table != null
+                    ? handler.getDatasetIdentifier(
+                        context.getSparkSession().get(), catalog, identifier, properties, table)
+                    : handler.getDatasetIdentifier(
+                        context.getSparkSession().get(), catalog, identifier, properties))
         .findAny()
         .orElseThrow(
             () ->
@@ -211,10 +234,22 @@ public class CatalogUtils {
       TableCatalog catalog,
       Identifier identifier,
       Map<String, String> properties) {
+    return getDatasetVersion(context, catalog, identifier, properties, null);
+  }
+
+  public static Optional<String> getDatasetVersion(
+      OpenLineageContext context,
+      TableCatalog catalog,
+      Identifier identifier,
+      Map<String, String> properties,
+      Table table) {
     Optional<CatalogHandler> catalogHandler = getCatalogHandler(context, catalog);
-    return catalogHandler.isPresent()
-        ? catalogHandler.get().getDatasetVersion(catalog, identifier, properties)
-        : Optional.empty();
+    if (!catalogHandler.isPresent()) {
+      return Optional.empty();
+    }
+    return table != null
+        ? catalogHandler.get().getDatasetVersion(catalog, identifier, properties, table)
+        : catalogHandler.get().getDatasetVersion(catalog, identifier, properties);
   }
 
   /** Per-event handler and loaded-table cache. */
@@ -326,11 +361,13 @@ public class CatalogUtils {
 
   private static final class TableLoadKey {
     private final TableCatalog catalog;
+    private final Class<?> identifierType;
     private final String identifier;
     private final String operation;
 
     private TableLoadKey(TableCatalog catalog, Identifier identifier, String operation) {
       this.catalog = catalog;
+      this.identifierType = identifier.getClass();
       this.identifier =
           String.join("\u0000", identifier.namespace()) + "\u0000" + identifier.name();
       this.operation = operation;
@@ -344,13 +381,14 @@ public class CatalogUtils {
       }
       TableLoadKey that = (TableLoadKey) other;
       return catalog == that.catalog
+          && identifierType == that.identifierType
           && identifier.equals(that.identifier)
           && operation.equals(that.operation);
     }
 
     @Override
     public int hashCode() {
-      return Objects.hash(System.identityHashCode(catalog), identifier, operation);
+      return Objects.hash(System.identityHashCode(catalog), identifierType, identifier, operation);
     }
   }
 }

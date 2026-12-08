@@ -19,6 +19,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.spark.SparkCatalog;
 import org.apache.iceberg.spark.SparkSessionCatalog;
@@ -53,10 +54,19 @@ abstract class BaseCatalogTypeHandler {
       Map<String, String> catalogConf,
       Identifier identifier,
       TableCatalog tableCatalog) {
+    return getPrimaryIdentifier(session, catalogConf, identifier, tableCatalog, Optional.empty());
+  }
+
+  DatasetIdentifier getPrimaryIdentifier(
+      SparkSession session,
+      Map<String, String> catalogConf,
+      Identifier identifier,
+      TableCatalog tableCatalog,
+      Optional<Table> loadedTable) {
     String warehouseLocation = catalogConf.get(CatalogProperties.WAREHOUSE_LOCATION);
 
     Path path =
-        getTableLocation(identifier, tableCatalog)
+        getTableLocation(session, identifier, tableCatalog, loadedTable)
             .orElseGet(() -> defaultTableLocation(new Path(warehouseLocation), identifier));
 
     return PathUtils.fromPath(path);
@@ -64,7 +74,23 @@ abstract class BaseCatalogTypeHandler {
 
   protected @NonNull Optional<Path> getTableLocation(
       Identifier identifier, TableCatalog tableCatalog) {
-    return getIcebergTable(tableCatalog, identifier).map(tbl -> new Path(tbl.location()));
+    return getTableLocation(null, identifier, tableCatalog, Optional.empty());
+  }
+
+  protected @NonNull Optional<Path> getTableLocation(
+      SparkSession session,
+      Identifier identifier,
+      TableCatalog tableCatalog,
+      Optional<Table> loadedTable) {
+    Optional<Path> loadedLocation =
+        loadedTable
+            .map(Table::location)
+            .filter(location -> !location.trim().isEmpty())
+            .map(Path::new);
+    if (loadedLocation.isPresent()) {
+      return loadedLocation;
+    }
+    return getIcebergTable(session, tableCatalog, identifier).map(tbl -> new Path(tbl.location()));
   }
 
   Path defaultTableLocation(Path warehouseLocation, Identifier identifier) {
@@ -84,11 +110,21 @@ abstract class BaseCatalogTypeHandler {
 
   @SneakyThrows
   protected Optional<Table> getIcebergTable(TableCatalog tableCatalog, Identifier identifier) {
+    return getIcebergTable(null, tableCatalog, identifier);
+  }
+
+  @SneakyThrows
+  protected Optional<Table> getIcebergTable(
+      SparkSession session, TableCatalog tableCatalog, Identifier identifier) {
     try {
       if (tableCatalog instanceof SparkCatalog) {
         SparkCatalog sparkCatalog = (SparkCatalog) tableCatalog;
         org.apache.spark.sql.connector.catalog.Table loadedTable =
-            CatalogUtils.loadTable(sparkCatalog, identifier);
+            CatalogUtils.loadTable(
+                sparkCatalog,
+                identifier,
+                "spark-table",
+                () -> IsolatedSparkCatalog.loadTable(sparkCatalog, identifier, session));
 
         // Handle different table implementations safely
         if (loadedTable instanceof SparkTable) {
@@ -121,13 +157,17 @@ abstract class BaseCatalogTypeHandler {
         }
       } else if (tableCatalog instanceof SparkSessionCatalog) {
         TableIdentifier tableIdentifier = TableIdentifier.parse(identifier.toString());
-        SparkSessionCatalog sparkCatalog = (SparkSessionCatalog) tableCatalog;
+        SparkSessionCatalog<?> sparkCatalog = (SparkSessionCatalog<?>) tableCatalog;
+        Catalog icebergCatalog = sparkCatalog.icebergCatalog();
+        if (icebergCatalog == null) {
+          return Optional.empty();
+        }
         return Optional.ofNullable(
             CatalogUtils.loadTable(
                 tableCatalog,
                 identifier,
                 "iceberg-table",
-                () -> sparkCatalog.icebergCatalog().loadTable(tableIdentifier)));
+                () -> IsolatedSparkCatalog.isolate(icebergCatalog).loadTable(tableIdentifier)));
       } else {
         log.warn(
             "Unknown catalog type: {} for identifier: {}. Expected SparkCatalog or SparkSessionCatalog.",

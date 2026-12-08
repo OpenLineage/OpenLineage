@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.iceberg.CatalogProperties;
+import org.apache.iceberg.Table;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
@@ -45,10 +46,11 @@ class SnowflakeCatalogTypeHandler extends BaseCatalogTypeHandler {
       SparkSession session,
       Map<String, String> catalogConf,
       Identifier identifier,
-      TableCatalog tableCatalog) {
+      TableCatalog tableCatalog,
+      Optional<Table> loadedTable) {
     // symlink and primary inverted in snowflake
     DatasetIdentifier symlink =
-        super.getPrimaryIdentifier(session, catalogConf, identifier, tableCatalog);
+        super.getPrimaryIdentifier(session, catalogConf, identifier, tableCatalog, loadedTable);
     String accountIdentifier =
         SnowflakeUtils.parseAccountIdentifier(catalogConf.get(CatalogProperties.URI));
     log.debug(

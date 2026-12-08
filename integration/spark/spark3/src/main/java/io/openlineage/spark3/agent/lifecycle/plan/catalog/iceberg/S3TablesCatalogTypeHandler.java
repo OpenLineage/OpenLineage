@@ -9,6 +9,7 @@ import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.util.S3TablesUtils;
 import java.util.Map;
 import java.util.Optional;
+import org.apache.iceberg.Table;
 import org.apache.spark.SparkContext;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.Identifier;
@@ -43,7 +44,8 @@ class S3TablesCatalogTypeHandler extends BaseCatalogTypeHandler {
       SparkSession session,
       Map<String, String> catalogConf,
       Identifier identifier,
-      TableCatalog tableCatalog) {
+      TableCatalog tableCatalog,
+      Optional<Table> loadedTable) {
     // S3 Tables data lives in AWS-managed physical buckets such as s3://...--table-s3.
     // That path is an implementation detail; lineage should use the user-facing S3 Tables
     // ARN plus the logical Spark catalog/namespace/table name.
@@ -57,7 +59,7 @@ class S3TablesCatalogTypeHandler extends BaseCatalogTypeHandler {
     SparkContext ctx = session.sparkContext();
     String ns = S3TablesUtils.buildS3TablesArnFromCatalogConf(ctx, catalogConf);
     DatasetIdentifier di = new DatasetIdentifier(nameBuilder.toString(), ns);
-    getTableLocation(identifier, tableCatalog)
+    getTableLocation(session, identifier, tableCatalog, loadedTable)
         .ifPresent(
             loc -> {
               String authority = loc.toUri().getAuthority();

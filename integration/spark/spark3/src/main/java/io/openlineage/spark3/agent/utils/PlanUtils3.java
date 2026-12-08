@@ -19,6 +19,7 @@ import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.spark.sql.catalyst.analysis.NoSuchTableException;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.connector.catalog.Identifier;
+import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.execution.CacheManager;
 import org.apache.spark.sql.execution.CachedData;
@@ -42,14 +43,29 @@ public class PlanUtils3 {
       TableCatalog catalog,
       Identifier identifier,
       Map<String, String> properties) {
+    return getDatasetIdentifier(context, catalog, identifier, properties, null);
+  }
+
+  // Ensure that resources like this SparkSession object are closed after use -> we
+  // don't want to close SparkSession
+  @SuppressWarnings("PMD")
+  public static Optional<DatasetIdentifier> getDatasetIdentifier(
+      OpenLineageContext context,
+      TableCatalog catalog,
+      Identifier identifier,
+      Map<String, String> properties,
+      Table table) {
 
     if (!context.getSparkSession().isPresent()) {
       throw new IllegalArgumentException("SparkSession cannot be empty");
     }
 
     try {
-      return (Optional.of(
-          CatalogUtils.getDatasetIdentifier(context, catalog, identifier, properties)));
+      DatasetIdentifier di =
+          table != null
+              ? CatalogUtils.getDatasetIdentifier(context, catalog, identifier, properties, table)
+              : CatalogUtils.getDatasetIdentifier(context, catalog, identifier, properties);
+      return Optional.of(di);
     } catch (UnsupportedCatalogException ex) {
       log.warn(
           String.format(

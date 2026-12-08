@@ -10,9 +10,11 @@ import io.openlineage.spark.agent.util.PathUtils;
 import io.openlineage.spark.api.OpenLineageContext;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.CatalogProperties;
+import org.apache.iceberg.Table;
 import org.apache.iceberg.spark.SparkCatalog;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.analysis.NoSuchNamespaceException;
@@ -33,11 +35,12 @@ class LakehouseRestCatalogTypeHandler extends RestCatalogTypeHandler {
       SparkSession session,
       Map<String, String> catalogConf,
       Identifier identifier,
-      TableCatalog tableCatalog) {
+      TableCatalog tableCatalog,
+      Optional<Table> loadedTable) {
     String warehouseLocation = catalogConf.getOrDefault(CatalogProperties.WAREHOUSE_LOCATION, "");
     return PathUtils.fromPath(
-        getTableLocation(identifier, tableCatalog)
-            .orElse(generateTableLocation(identifier, tableCatalog, warehouseLocation)));
+        getTableLocation(session, identifier, tableCatalog, loadedTable)
+            .orElseGet(() -> generateTableLocation(identifier, tableCatalog, warehouseLocation)));
   }
 
   private Path generateTableLocation(

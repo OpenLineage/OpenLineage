@@ -27,6 +27,7 @@ import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.spark.SparkContext;
 import org.apache.spark.sql.connector.catalog.Identifier;
+import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation;
 import org.jetbrains.annotations.NotNull;
@@ -53,6 +54,17 @@ public class DataSourceV2RelationDatasetExtractor {
         datasetFactory, context, relation, datasetFactory.createCompositeFacetBuilder(), true);
   }
 
+  public static <D extends OpenLineage.Dataset> List<D> extractIncludingLoadedVersionFacet(
+      DatasetFactory<D> datasetFactory, OpenLineageContext context, DataSourceV2Relation relation) {
+    return extract(
+        datasetFactory,
+        context,
+        relation,
+        datasetFactory.createCompositeFacetBuilder(),
+        true,
+        true);
+  }
+
   public static <D extends OpenLineage.Dataset> List<D> extractIncludingVersionFacet(
       DatasetFactory<D> datasetFactory,
       OpenLineageContext context,
@@ -67,6 +79,17 @@ public class DataSourceV2RelationDatasetExtractor {
       DataSourceV2Relation relation,
       DatasetCompositeFacetsBuilder datasetFacetsBuilder,
       boolean includeVersionFacet) {
+    return extract(
+        datasetFactory, context, relation, datasetFacetsBuilder, includeVersionFacet, false);
+  }
+
+  private static <D extends OpenLineage.Dataset> List<D> extract(
+      DatasetFactory<D> datasetFactory,
+      OpenLineageContext context,
+      DataSourceV2Relation relation,
+      DatasetCompositeFacetsBuilder datasetFacetsBuilder,
+      boolean includeVersionFacet,
+      boolean useLoadedTableVersion) {
     OpenLineage openLineage = context.getOpenLineage();
     if (ExtensionDataSourceV2Utils.hasQueryExtensionLineage(relation)) {
       return getQueryDatasets(datasetFactory, relation);
@@ -79,9 +102,14 @@ public class DataSourceV2RelationDatasetExtractor {
                 ExtensionDataSourceV2Utils.loadBuilder(openLineage, datasetFacetsBuilder, relation);
               } else {
                 if (includeVersionFacet) {
-                  DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(
-                          context, relation)
-                      .ifPresent(s -> datasetFactory.buildVersionFacets(datasetFacetsBuilder, s));
+                  Optional<String> version =
+                      useLoadedTableVersion
+                          ? DatasetVersionDatasetFacetUtils
+                              .extractVersionFromLoadedDataSourceV2Relation(context, relation)
+                          : DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(
+                              context, relation);
+                  version.ifPresent(
+                      s -> datasetFactory.buildVersionFacets(datasetFacetsBuilder, s));
                 }
 
                 facetSource(context, relation)
@@ -177,7 +205,8 @@ public class DataSourceV2RelationDatasetExtractor {
                     context,
                     (TableCatalog) r.catalog().get(),
                     r.identifier().get(),
-                    r.table().properties()));
+                    r.table().properties(),
+                    r.table()));
   }
 
   public static List<DatasetIdentifier> getDatasetIdentifierExtended(
@@ -221,10 +250,11 @@ public class DataSourceV2RelationDatasetExtractor {
 
     Identifier identifier = relation.identifier().get();
     TableCatalog tableCatalog = (TableCatalog) relation.catalog().get();
-    Map<String, String> tableProperties = relation.table().properties();
+    Table table = relation.table();
+    Map<String, String> tableProperties = table.properties();
 
     Optional<DatasetIdentifier> datasetIdentifier =
-        resolveDatasetIdentifier(context, tableCatalog, identifier, tableProperties);
+        resolveDatasetIdentifier(context, tableCatalog, identifier, tableProperties, table);
     if (datasetIdentifier.isPresent()) {
       return Collections.singletonList(datasetIdentifier.get());
     }
@@ -254,9 +284,11 @@ public class DataSourceV2RelationDatasetExtractor {
       OpenLineageContext context,
       TableCatalog tableCatalog,
       Identifier identifier,
-      Map<String, String> tableProperties) {
+      Map<String, String> tableProperties,
+      Table table) {
     try {
-      return PlanUtils3.getDatasetIdentifier(context, tableCatalog, identifier, tableProperties);
+      return PlanUtils3.getDatasetIdentifier(
+          context, tableCatalog, identifier, tableProperties, table);
     } catch (Exception | NoSuchMethodError | NoClassDefFoundError e) {
       log.warn("Could not resolve dataset identifier of table {}", identifier, e);
       return Optional.empty();

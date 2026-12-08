@@ -13,6 +13,7 @@ import java.util.Optional;
 import lombok.Getter;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.Identifier;
+import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 
 public interface CatalogHandler {
@@ -47,6 +48,20 @@ public interface CatalogHandler {
       Identifier identifier,
       Map<String, String> properties);
 
+  /**
+   * Overload that accepts an already-loaded {@link Table} (for example from {@code
+   * DataSourceV2Relation.table()}) so handlers can resolve immutable table metadata such as
+   * location without issuing another catalog lookup.
+   */
+  default DatasetIdentifier getDatasetIdentifier(
+      SparkSession session,
+      TableCatalog tableCatalog,
+      Identifier identifier,
+      Map<String, String> properties,
+      Table table) {
+    return getDatasetIdentifier(session, tableCatalog, identifier, properties);
+  }
+
   default Optional<OpenLineage.StorageDatasetFacet> getStorageDatasetFacet(
       Map<String, String> properties) {
     return Optional.empty();
@@ -61,6 +76,16 @@ public interface CatalogHandler {
   default Optional<String> getDatasetVersion(
       TableCatalog catalog, Identifier identifier, Map<String, String> properties) {
     return Optional.empty();
+  }
+
+  /**
+   * Overload that accepts an already-loaded {@link Table} for callers (such as START input dataset
+   * extraction) that can safely read the version already held by the query plan rather than
+   * querying the catalog again.
+   */
+  default Optional<String> getDatasetVersion(
+      TableCatalog catalog, Identifier identifier, Map<String, String> properties, Table table) {
+    return getDatasetVersion(catalog, identifier, properties);
   }
 
   String getName();

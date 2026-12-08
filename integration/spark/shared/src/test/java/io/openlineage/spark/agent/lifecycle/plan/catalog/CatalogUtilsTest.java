@@ -22,6 +22,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.Identifier;
@@ -199,5 +200,46 @@ class CatalogUtilsTest {
     verify(handler, times(2)).hasClasses();
     verify(handler, times(2)).isClass(catalog);
     verify(catalog, times(2)).loadTable(identifier);
+  }
+
+  @Test
+  void testGetDatasetIdentifierPassesLoadedTableToHandler() {
+    OpenLineageContext context = mock(OpenLineageContext.class);
+    SparkSession session = mock(SparkSession.class);
+    TableCatalog catalog = mock(TableCatalog.class);
+    Identifier identifier = mock(Identifier.class);
+    Map<String, String> properties = new HashMap<>();
+    Table table = mock(Table.class);
+    CatalogHandler catalogHandler = mock(CatalogHandler.class);
+    when(catalogHandler.isClass(catalog)).thenReturn(true);
+    when(catalogHandler.getDatasetIdentifier(session, catalog, identifier, properties, table))
+        .thenReturn(new DatasetIdentifier("loaded-name", "loaded-ns"));
+    when(context.getSparkSession()).thenReturn(Optional.of(session));
+
+    DatasetIdentifier datasetIdentifier =
+        CatalogUtils.getDatasetIdentifier(
+            context, catalog, identifier, properties, table, Arrays.asList(catalogHandler));
+
+    assertEquals("loaded-name", datasetIdentifier.getName());
+    assertEquals("loaded-ns", datasetIdentifier.getNamespace());
+  }
+
+  @Test
+  void testGetDatasetVersionPassesLoadedTableToHandler() {
+    TableCatalog catalog = mock(TableCatalog.class);
+    Identifier identifier = mock(Identifier.class);
+    Map<String, String> properties = new HashMap<>();
+    Table table = mock(Table.class);
+    CatalogHandler handler = mock(CatalogHandler.class);
+    when(handler.hasClasses()).thenReturn(true);
+    when(handler.isClass(catalog)).thenReturn(true);
+    when(handler.getDatasetVersion(catalog, identifier, properties, table))
+        .thenReturn(Optional.of("v1"));
+
+    OpenLineageContext context = contextWithHandlers(handler);
+
+    assertEquals(
+        Optional.of("v1"),
+        CatalogUtils.getDatasetVersion(context, catalog, identifier, properties, table));
   }
 }

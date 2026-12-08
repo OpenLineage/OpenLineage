@@ -169,7 +169,11 @@ public class IcebergRelationHandler implements RelationHandler {
     try {
       return Optional.of(
           CatalogUtils.getDatasetIdentifier(
-              context, owner.getCatalog(), owner.getIdentifier(), relation.table().properties()));
+              context,
+              owner.getCatalog(),
+              owner.getIdentifier(),
+              relation.table().properties(),
+              relation.table()));
     } catch (UnsupportedCatalogException e) {
       log.debug("Catalog owning iceberg table {} is unsupported", icebergTable.name());
       return Optional.empty();

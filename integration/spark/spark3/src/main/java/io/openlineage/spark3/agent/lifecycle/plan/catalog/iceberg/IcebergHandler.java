@@ -125,12 +125,23 @@ public class IcebergHandler implements CatalogHandler {
       TableCatalog tableCatalog,
       Identifier identifier,
       Map<String, String> properties) {
+    return getDatasetIdentifier(session, tableCatalog, identifier, properties, null);
+  }
+
+  @Override
+  public DatasetIdentifier getDatasetIdentifier(
+      SparkSession session,
+      TableCatalog tableCatalog,
+      Identifier identifier,
+      Map<String, String> properties,
+      org.apache.spark.sql.connector.catalog.Table table) {
 
     Map<String, String> catalogConf = getCatalogConf(session, tableCatalog);
-    BaseCatalogTypeHandler catalogTypeHandler =
-        getCatalogTypeHandler(getCatalogConf(session, tableCatalog));
+    BaseCatalogTypeHandler catalogTypeHandler = getCatalogTypeHandler(catalogConf);
+    Optional<Table> loadedTable = IcebergSparkTables.fromIcebergSparkTable(table);
     DatasetIdentifier primaryIdentifier =
-        catalogTypeHandler.getPrimaryIdentifier(session, catalogConf, identifier, tableCatalog);
+        catalogTypeHandler.getPrimaryIdentifier(
+            session, catalogConf, identifier, tableCatalog, loadedTable);
 
     return catalogTypeHandler
         .getSymlinkIdentifiers(session, catalogConf, identifier.toString())
@@ -189,10 +200,27 @@ public class IcebergHandler implements CatalogHandler {
   @Override
   public Optional<String> getDatasetVersion(
       TableCatalog tableCatalog, Identifier identifier, Map<String, String> properties) {
+    SparkSession session =
+        Optional.ofNullable(context).flatMap(OpenLineageContext::getSparkSession).orElse(null);
     return getCatalogTypeHandler(getCatalogProperties(properties, tableCatalog.name()))
-        .getIcebergTable(tableCatalog, identifier)
+        .getIcebergTable(session, tableCatalog, identifier)
         .map(Table::currentSnapshot)
         .map(snapshot -> Long.toString(snapshot.snapshotId()));
+  }
+
+  @Override
+  public Optional<String> getDatasetVersion(
+      TableCatalog tableCatalog,
+      Identifier identifier,
+      Map<String, String> properties,
+      org.apache.spark.sql.connector.catalog.Table table) {
+    Optional<Table> loadedTable = IcebergSparkTables.fromIcebergSparkTable(table);
+    if (loadedTable.isPresent()) {
+      return loadedTable
+          .map(Table::currentSnapshot)
+          .map(snapshot -> Long.toString(snapshot.snapshotId()));
+    }
+    return getDatasetVersion(tableCatalog, identifier, properties);
   }
 
   @Override

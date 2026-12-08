@@ -116,6 +116,24 @@ class DatasetVersionDatasetFacetUtilsTest {
     }
   }
 
+  @Test
+  void testExtractVersionFromLoadedDataSourceV2RelationPassesTable() {
+    when(v2Relation.identifier()).thenReturn(Option.apply(identifier));
+    when(v2Relation.catalog()).thenReturn(Option.apply(tableCatalog));
+    when(v2Relation.table()).thenReturn(table);
+    when(table.properties()).thenReturn(tableProperties);
+
+    try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
+      when(CatalogUtils.getDatasetVersion(
+              openLineageContext, tableCatalog, identifier, tableProperties, table))
+          .thenReturn(Optional.of("loaded-version"));
+      assertEquals(
+          Optional.of("loaded-version"),
+          DatasetVersionDatasetFacetUtils.extractVersionFromLoadedDataSourceV2Relation(
+              openLineageContext, v2Relation));
+    }
+  }
+
   /** A catalog failure while loading the table must not escape and drop the whole dataset. */
   @Test
   void testExtractVersionReturnsEmptyWhenCatalogLookupFails() {
