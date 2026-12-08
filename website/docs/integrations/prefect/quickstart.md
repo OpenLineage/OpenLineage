@@ -7,6 +7,8 @@ title: Quickstart
 
 This guide demos how to spin up a **Marquez** instance for OpenLineage visualization and how to configure Prefect to send OpenLineage events to the Marquez API.
 
+**Note:** this integration is experimental and in active development.
+
 **Required**: a Prefect instance running locally. This guide assumes the server and API are using port 4200.
 
 1. **Spin up Marquez:**

@@ -89,6 +89,8 @@ python -m openlineage_prefect.prefect_adapter.listener
 
 Run it under a process manager configured to restart it after an unexpected process exit (for example, a container restart policy or a system service). The listener's reconnect loop handles transient subscriber disconnects; a process manager is still needed to recover if the listener process terminates.
 
+For container deployments using `async_http`, allow enough time for queued events to drain during graceful shutdown. For example, set `stop_grace_period: 60s` on the listener service in Docker Compose, and adjust it for your workload. A forced kill (SIGKILL) bypasses graceful draining and can lose events still held by the transport.
+
 ## Known limitations
 
 The integration is experimental. Current limitations:
