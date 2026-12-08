@@ -92,3 +92,63 @@ fn test_parenthesized_union_arm_keeps_both_arms_column_lineage() {
     ancestors.sort();
     assert_eq!(ancestors, vec!["a@t1".to_string(), "a@t2".to_string()]);
 }
+
+/// The column lineage as sorted `descendant <- ancestor@table` lines.
+fn lineage_lines(sql: &str) -> Vec<String> {
+    let output = test_sql(sql).unwrap();
+    let mut lines: Vec<String> = output
+        .column_lineage
+        .iter()
+        .map(|lineage| {
+            let mut ancestors: Vec<String> = lineage
+                .lineage
+                .iter()
+                .map(|anc| format!("{}@{}", anc.name, anc.origin.as_ref().unwrap().name))
+                .collect();
+            ancestors.sort();
+            format!("{} <- {}", lineage.descendant.name, ancestors.join(", "))
+        })
+        .collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn test_union_output_columns_take_the_first_arm_names() {
+    assert_eq!(
+        lineage_lines(
+            "CREATE TABLE t_out AS SELECT id AS x FROM a UNION ALL SELECT id AS y FROM b"
+        ),
+        vec!["x <- id@a, id@b"]
+    );
+    assert_eq!(
+        lineage_lines("SELECT id AS x FROM a UNION SELECT id FROM b"),
+        vec!["x <- id@a, id@b"]
+    );
+}
+
+#[test]
+fn test_union_output_columns_match_by_position() {
+    assert_eq!(
+        lineage_lines("SELECT p, q FROM a UNION ALL SELECT q, p FROM b"),
+        vec!["p <- p@a, q@b", "q <- p@b, q@a"]
+    );
+}
+
+#[test]
+fn test_union_of_three_arms_with_a_parenthesized_arm() {
+    assert_eq!(
+        lineage_lines(
+            "SELECT id AS x FROM a UNION ALL (SELECT id AS y FROM b) UNION ALL SELECT id AS z FROM c"
+        ),
+        vec!["x <- id@a, id@b, id@c"]
+    );
+}
+
+#[test]
+fn test_union_in_a_derived_table_selected_by_the_first_arm_names() {
+    assert_eq!(
+        lineage_lines("SELECT x FROM (SELECT id AS x FROM a UNION ALL SELECT id AS y FROM b) u"),
+        vec!["x <- id@a, id@b"]
+    );
+}

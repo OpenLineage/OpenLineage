@@ -670,6 +670,9 @@ fn table_factor_alias(relation: &TableFactor) -> Option<&TableAlias> {
 }
 
 fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
+    // The names of the output columns in order, or `None` when a wildcard
+    // makes them unknown.
+    let mut output_columns = Some(Vec::with_capacity(select.projection.len()));
     for projection in &select.projection {
         match projection {
             SelectItem::UnnamedExpr(expr) => {
@@ -682,17 +685,24 @@ fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
                     )),
                     _ => context.set_unnamed_column_context(),
                 };
+                if let (Some(columns), Some(name)) = (&mut output_columns, context.column_name()) {
+                    columns.push(name);
+                }
                 expr.visit(context)?;
             }
             SelectItem::ExprWithAlias { expr, alias } => {
                 context.set_column_context(Some(ColumnMeta::new(alias.value.clone(), None)));
+                if let Some(columns) = &mut output_columns {
+                    columns.push(alias.value.clone());
+                }
                 expr.visit(context)?;
             }
-            _ => {}
+            _ => output_columns = None,
         }
     }
 
     context.set_column_context(None);
+    context.set_output_columns(output_columns);
 
     for clause in [&select.selection, &select.having, &select.qualify]
         .into_iter()
@@ -702,6 +712,36 @@ fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Renames the output columns of `frame` (the columns without an origin) from
+/// `from` to the name at the same position in `to`.
+fn rename_output_columns(frame: &mut ContextFrame, from: &[String], to: &[String]) {
+    let ancestry = std::mem::take(&mut frame.column_ancestry);
+    for (column, ancestors) in ancestry {
+        let positions: Vec<usize> = if column.origin.is_none() {
+            (0..from.len())
+                .filter(|&i| from[i] == column.name)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if positions.is_empty() {
+            frame
+                .column_ancestry
+                .entry(column)
+                .or_default()
+                .extend(ancestors);
+            continue;
+        }
+        for i in positions {
+            frame
+                .column_ancestry
+                .entry(ColumnMeta::new(to[i].clone(), None))
+                .or_default()
+                .extend(ancestors.iter().cloned());
+        }
+    }
 }
 
 impl Visit for SetExpr {
@@ -727,14 +767,28 @@ impl Visit for SetExpr {
                 // Visit each arm in its own frame so FROM aliases from one arm
                 // cannot mask physical tables in another arm; `collect` still
                 // unions column ancestry and merges dependencies from both.
-                for arm in [left.as_ref(), right.as_ref()] {
-                    context.push_frame();
-                    let result = arm.visit(context);
-                    let frame = context.pop_frame().unwrap();
-                    context.collect(frame);
-                    result?;
+                context.push_frame();
+                let result = left.visit(context);
+                let frame = context.pop_frame().unwrap();
+                let output_columns = frame.output_columns.clone();
+                context.collect(frame);
+                result?;
+
+                context.push_frame();
+                let result = right.visit(context);
+                let mut frame = context.pop_frame().unwrap();
+                // The output columns take the names of the first arm, so the
+                // lineage of the right arm's columns goes to those names.
+                if let (Some(names), Some(right_names)) =
+                    (&output_columns, frame.output_columns.take())
+                {
+                    if names.len() == right_names.len() {
+                        rename_output_columns(&mut frame, &right_names, names);
+                    }
                 }
-                Ok(())
+                frame.output_columns = output_columns;
+                context.collect(frame);
+                result
             }
             SetExpr::Table(table) => table.visit(context),
             SetExpr::Update(stmt) => stmt.visit(context),
