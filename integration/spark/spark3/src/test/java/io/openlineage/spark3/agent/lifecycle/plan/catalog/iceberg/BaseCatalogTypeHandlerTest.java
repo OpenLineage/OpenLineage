@@ -56,8 +56,10 @@ import scala.Option;
 import scala.PartialFunction;
 
 class BaseCatalogTypeHandlerTest {
-  private static final Identifier IDENTIFIER = Identifier.of(new String[] {"db"}, "events");
-  private static final TableIdentifier TABLE_IDENTIFIER = TableIdentifier.of("db", "events");
+  private static final String TABLE_NAME = "events";
+  private static final String FIRST_PARQUET = "first.parquet";
+  private static final Identifier IDENTIFIER = Identifier.of(new String[] {"db"}, TABLE_NAME);
+  private static final TableIdentifier TABLE_IDENTIFIER = TableIdentifier.of("db", TABLE_NAME);
   private static SparkSession session;
 
   @TempDir Path warehouse;
@@ -92,7 +94,7 @@ class BaseCatalogTypeHandlerTest {
     SparkCatalog sparkCatalog = catalog(true);
     Catalog cache = sparkCatalog.icebergCatalog();
     Table writer = createTable(cache);
-    append(writer, "first.parquet");
+    append(writer, FIRST_PARQUET);
     long firstSnapshot = writer.currentSnapshot().snapshotId();
 
     Thread.sleep(1100);
@@ -146,7 +148,7 @@ class BaseCatalogTypeHandlerTest {
   void lookupPreservesMetadataTablesAndSnapshotSelectors() {
     SparkCatalog sparkCatalog = catalog(true);
     Table table = createTable(sparkCatalog.icebergCatalog());
-    append(table, "first.parquet");
+    append(table, FIRST_PARQUET);
     long snapshot = table.currentSnapshot().snapshotId();
     table.manageSnapshots().createBranch("audit").createTag("release", snapshot).commit();
 
@@ -158,7 +160,7 @@ class BaseCatalogTypeHandlerTest {
           "branch_audit",
           "tag_release"
         }) {
-      Identifier identifier = Identifier.of(new String[] {"db", "events"}, selector);
+      Identifier identifier = Identifier.of(new String[] {"db", TABLE_NAME}, selector);
       Optional<Table> expected;
       try {
         expected = IcebergSparkTables.fromIcebergSparkTable(sparkCatalog.loadTable(identifier));
@@ -176,13 +178,13 @@ class BaseCatalogTypeHandlerTest {
 
     assertThat(
             handler.getIcebergTable(
-                session, sparkCatalog, Identifier.of(new String[] {"db", "events"}, "snapshots")))
+                session, sparkCatalog, Identifier.of(new String[] {"db", TABLE_NAME}, "snapshots")))
         .isPresent();
     assertThat(
             handler.getIcebergTable(
                 session,
                 sparkCatalog,
-                Identifier.of(new String[] {"db", "events"}, "snapshot_id_" + snapshot)))
+                Identifier.of(new String[] {"db", TABLE_NAME}, "snapshot_id_" + snapshot)))
         .isPresent();
   }
 
@@ -357,7 +359,7 @@ class BaseCatalogTypeHandlerTest {
     session.conf().set("spark.sql.catalog.test.warehouse", warehouse.toString());
 
     Table icebergTable = createTable(sparkCatalog.icebergCatalog());
-    append(icebergTable, "first.parquet");
+    append(icebergTable, FIRST_PARQUET);
     long expectedSnapshot = icebergTable.currentSnapshot().snapshotId();
 
     SparkTable sparkTable = new SparkTable(icebergTable, false);
@@ -434,7 +436,7 @@ class BaseCatalogTypeHandlerTest {
     when(icebergTable.location()).thenReturn("s3://bucket/warehouse/db/events");
 
     Map<String, String> restConf = new HashMap<>();
-    restConf.put("type", "rest");
+    restConf.put(IcebergHandler.TYPE, "rest");
     restConf.put(CatalogProperties.URI, "https://rest.example.com");
     DatasetIdentifier restId =
         new RestCatalogTypeHandler()
@@ -444,7 +446,7 @@ class BaseCatalogTypeHandlerTest {
     assertThat(restId.getName()).isEqualTo("warehouse/db/events");
 
     Map<String, String> hiveConf = new HashMap<>();
-    hiveConf.put("type", "hive");
+    hiveConf.put(IcebergHandler.TYPE, "hive");
     hiveConf.put(CatalogProperties.URI, "thrift://metastore:9083");
     DatasetIdentifier hiveId =
         new HiveCatalogTypeHandler()
@@ -456,7 +458,7 @@ class BaseCatalogTypeHandlerTest {
         .anySatisfy(s -> assertThat(s.getNamespace()).isEqualTo("hive://metastore:9083"));
 
     Map<String, String> snowflakeConf = new HashMap<>();
-    snowflakeConf.put("type", "rest");
+    snowflakeConf.put(IcebergHandler.TYPE, "rest");
     snowflakeConf.put(
         CatalogProperties.URI, "https://acct.snowflakecomputing.com/polaris/api/catalog");
     snowflakeConf.put(CatalogProperties.WAREHOUSE_LOCATION, "my_wh");
@@ -525,7 +527,7 @@ class BaseCatalogTypeHandlerTest {
     initCatalog(sparkCatalog, true);
     Catalog cache = sparkCatalog.icebergCatalog();
     Table table = createTable(cache);
-    append(table, "first.parquet");
+    append(table, FIRST_PARQUET);
     long firstSnapshot = table.currentSnapshot().snapshotId();
     cache.invalidateTable(TABLE_IDENTIFIER);
     backendLoads.set(0);
@@ -564,7 +566,7 @@ class BaseCatalogTypeHandlerTest {
 
   private void initCatalog(SparkCatalog catalog, boolean caseSensitive) {
     Map<String, String> options = new HashMap<>();
-    options.put("type", "hadoop");
+    options.put(IcebergHandler.TYPE, "hadoop");
     options.put(CatalogProperties.WAREHOUSE_LOCATION, warehouse.toString());
     options.put(CatalogProperties.CACHE_EXPIRATION_INTERVAL_MS, "1000");
     options.put(CatalogProperties.CACHE_CASE_SENSITIVE, Boolean.toString(caseSensitive));
