@@ -139,11 +139,11 @@ public class IcebergHandler implements CatalogHandler {
 
   @Override
   public DatasetIdentifier getDatasetIdentifier(DatasetIdentifierContext ctx) {
-    SparkSession session = ctx.resolveSparkSession();
     DatasetIdentifierContext resolved =
         ctx.getContext() == null && context != null
             ? ctx.toBuilder().context(context).build()
             : ctx;
+    SparkSession session = resolved.resolveSparkSession();
     Map<String, String> catalogConf = getCatalogConf(session, resolved.getCatalog());
     BaseCatalogTypeHandler catalogTypeHandler = getCatalogTypeHandler(catalogConf);
     DatasetIdentifier primaryIdentifier =
@@ -238,11 +238,16 @@ public class IcebergHandler implements CatalogHandler {
   @Override
   public org.apache.spark.sql.connector.catalog.Table loadTable(DatasetIdentifierContext ctx)
       throws NoSuchTableException {
-    if (ctx.getCatalog() instanceof SparkCatalog) {
+    TableCatalog catalog = ctx.getCatalog();
+    if (catalog instanceof SparkCatalog) {
       return IsolatedSparkCatalog.loadTable(
-          (SparkCatalog) ctx.getCatalog(), ctx.getIdentifier(), ctx.resolveSparkSession());
+          (SparkCatalog) catalog, ctx.getIdentifier(), ctx.resolveSparkSession());
     }
-    return ctx.getCatalog().loadTable(ctx.getIdentifier());
+    if (catalog instanceof SparkSessionCatalog) {
+      return IsolatedSparkCatalog.loadTable(
+          (SparkSessionCatalog<?>) catalog, ctx.getIdentifier(), ctx.resolveSparkSession());
+    }
+    return catalog.loadTable(ctx.getIdentifier());
   }
 
   @Override

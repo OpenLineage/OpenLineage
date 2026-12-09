@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.WeakHashMap;
-import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.iceberg.CachingCatalog;
@@ -26,9 +25,12 @@ import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.NoSuchTableException;
 import org.apache.iceberg.spark.PathIdentifier;
 import org.apache.iceberg.spark.SparkCatalog;
+import org.apache.iceberg.spark.SparkSessionCatalog;
+import org.apache.iceberg.spark.source.SparkTable;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.Table;
+import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 
 /**
@@ -59,9 +61,9 @@ final class IsolatedSparkCatalog extends SparkCatalog {
     return isolated;
   }
 
-  @SneakyThrows
   @SuppressWarnings("PMD.CompareObjectsWithEquals") // identity check for isolate() fallback
-  static Table loadTable(SparkCatalog catalog, Identifier identifier, SparkSession session) {
+  static Table loadTable(SparkCatalog catalog, Identifier identifier, SparkSession session)
+      throws org.apache.spark.sql.catalyst.analysis.NoSuchTableException {
     Catalog icebergCatalog = catalog.icebergCatalog();
     if (identifier instanceof PathIdentifier
         || !(icebergCatalog instanceof CachingCatalog)
@@ -101,6 +103,57 @@ final class IsolatedSparkCatalog extends SparkCatalog {
     }
 
     return lookup.loadTable(identifier);
+  }
+
+  static boolean hasInnerSparkCatalog(SparkSessionCatalog<?> catalog) {
+    return readFieldQuietly(catalog, "icebergCatalog") instanceof SparkCatalog;
+  }
+
+  /**
+   * Isolates a {@link SparkSessionCatalog#loadTable(Identifier)} lookup without double-probing the
+   * Iceberg catalog on non-Iceberg tables. When the underlying {@code icebergCatalog} ({@link
+   * SparkCatalog}) and delegate {@code sessionCatalog} ({@link TableCatalog}) fields are present,
+   * loads through the isolated {@link SparkCatalog} and falls back directly to {@code
+   * sessionCatalog} on {@link NoSuchTableException}.
+   */
+  static Table loadTable(
+      SparkSessionCatalog<?> catalog, Identifier identifier, SparkSession session)
+      throws org.apache.spark.sql.catalyst.analysis.NoSuchTableException {
+    Object innerIceberg = readFieldQuietly(catalog, "icebergCatalog");
+    Object innerSession = readFieldQuietly(catalog, "sessionCatalog");
+    if (innerIceberg instanceof SparkCatalog && innerSession instanceof TableCatalog) {
+      try {
+        return loadTable((SparkCatalog) innerIceberg, identifier, session);
+      } catch (org.apache.spark.sql.catalyst.analysis.NoSuchTableException e) {
+        return ((TableCatalog) innerSession).loadTable(identifier);
+      }
+    }
+
+    Catalog icebergCatalog = catalog.icebergCatalog();
+    if (icebergCatalog instanceof CachingCatalog) {
+      try {
+        org.apache.iceberg.Table loaded =
+            isolate(icebergCatalog).loadTable(TableIdentifier.parse(identifier.toString()));
+        if (loaded != null) {
+          return new SparkTable(loaded, false);
+        }
+      } catch (org.apache.iceberg.exceptions.NoSuchTableException e) {
+        if (innerSession instanceof TableCatalog) {
+          return ((TableCatalog) innerSession).loadTable(identifier);
+        }
+        return catalog.loadTable(identifier);
+      }
+    }
+    return catalog.loadTable(identifier);
+  }
+
+  private static Object readFieldQuietly(Object target, String fieldName) {
+    try {
+      return FieldUtils.readField(target, fieldName, true);
+    } catch (IllegalAccessException | RuntimeException e) {
+      log.debug("Could not read field '{}' from {}", fieldName, target.getClass().getName(), e);
+      return null;
+    }
   }
 
   static Catalog isolate(Catalog catalog) {

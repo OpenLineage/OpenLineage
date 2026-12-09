@@ -374,19 +374,105 @@ class BaseCatalogTypeHandlerTest {
     assertThat(backendLoads).hasValue(1);
   }
 
-  @Test
-  void catalogUtilsLoadTableIsolatesIcebergLookupsForDirectCallers() throws Exception {
-    SparkCatalog sparkCatalog = catalog(true);
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void catalogUtilsLoadTableIsolatesIcebergLookupsForDirectCallers(boolean sessionCatalog)
+      throws Exception {
+    AtomicInteger backendLoads = new AtomicInteger();
+    SparkCatalog sparkCatalog = countingSparkCatalog(backendLoads);
     Catalog cache = sparkCatalog.icebergCatalog();
     createTable(cache);
     cache.invalidateTable(TABLE_IDENTIFIER);
+    backendLoads.set(0);
+
+    TableCatalog delegateSessionCatalog = mock(TableCatalog.class);
+    TableCatalog target =
+        sessionCatalog
+            ? realSparkSessionCatalog(sparkCatalog, delegateSessionCatalog)
+            : sparkCatalog;
+
+    OpenLineageContext olContext = contextWithIcebergHandler();
+    try (OpenLineageContext.EventScope ignored = olContext.openEventScope()) {
+      org.apache.spark.sql.connector.catalog.Table loaded =
+          CatalogUtils.loadTable(olContext, target, IDENTIFIER);
+
+      assertThat(loaded).isInstanceOf(SparkTable.class);
+      // Follow-up handler lookup in the same event reuses the isolated load (1 backend load total).
+      assertThat(
+              handler.getIcebergTable(
+                  DatasetIdentifierContext.builder()
+                      .context(olContext)
+                      .sparkSession(session)
+                      .catalog(target)
+                      .identifier(IDENTIFIER)
+                      .build()))
+          .isPresent();
+      assertThat(backendLoads).hasValue(1);
+      assertThat(cache.loadTable(TABLE_IDENTIFIER)).isNotSameAs(((SparkTable) loaded).table());
+    }
+  }
+
+  @Test
+  void sparkSessionCatalogLoadTableFallsBackToDelegateWithoutDoubleProbingIceberg()
+      throws Exception {
+    Identifier nonIcebergId = Identifier.of(new String[] {"db"}, "hive_table");
+    TableIdentifier nonIcebergTableId = TableIdentifier.of("db", "hive_table");
+    AtomicInteger targetProbes = new AtomicInteger();
+    SparkCatalog sparkCatalog =
+        new SparkCatalog() {
+          @Override
+          protected Catalog buildIcebergCatalog(String name, CaseInsensitiveStringMap options) {
+            HadoopCatalog counting =
+                new HadoopCatalog() {
+                  @Override
+                  public Table loadTable(TableIdentifier ident) {
+                    if (nonIcebergTableId.equals(ident)) {
+                      targetProbes.incrementAndGet();
+                    }
+                    return super.loadTable(ident);
+                  }
+                };
+            counting.setConf(SparkUtil.hadoopConfCatalogOverrides(SparkSession.active(), name));
+            counting.initialize(name, options.asCaseSensitiveMap());
+            return counting;
+          }
+        };
+    initCatalog(sparkCatalog, true);
+    org.apache.spark.sql.connector.catalog.Table hiveTable =
+        mock(org.apache.spark.sql.connector.catalog.Table.class);
+    TableCatalog delegateSessionCatalog = mock(TableCatalog.class);
+    when(delegateSessionCatalog.loadTable(nonIcebergId)).thenReturn(hiveTable);
+
+    SparkSessionCatalog<?> sessionCatalog =
+        realSparkSessionCatalog(sparkCatalog, delegateSessionCatalog);
 
     OpenLineageContext olContext = contextWithIcebergHandler();
     org.apache.spark.sql.connector.catalog.Table loaded =
-        CatalogUtils.loadTable(olContext, sparkCatalog, IDENTIFIER);
+        CatalogUtils.loadTable(olContext, sessionCatalog, nonIcebergId);
 
-    assertThat(loaded).isInstanceOf(SparkTable.class);
-    assertThat(cache.loadTable(TABLE_IDENTIFIER)).isNotSameAs(((SparkTable) loaded).table());
+    assertThat(loaded).isSameAs(hiveTable);
+    assertThat(targetProbes)
+        .as("non-Iceberg fallback must not re-probe Iceberg via SparkSessionCatalog.loadTable")
+        .hasValue(1);
+  }
+
+  @Test
+  void icebergHandlerGetDatasetIdentifierFallsBackToHandlerContextSession() {
+    SparkCatalog sparkCatalog = catalog(true);
+    session.conf().set("spark.sql.catalog.test.type", "hadoop");
+    session.conf().set("spark.sql.catalog.test.warehouse", warehouse.toString());
+    Table icebergTable = createTable(sparkCatalog.icebergCatalog());
+
+    IcebergHandler icebergHandler = new IcebergHandler(contextWithIcebergHandler());
+    DatasetIdentifier di =
+        icebergHandler.getDatasetIdentifier(
+            DatasetIdentifierContext.builder()
+                .catalog(sparkCatalog)
+                .identifier(IDENTIFIER)
+                .table(new SparkTable(icebergTable, false))
+                .build());
+
+    assertThat(di.getName()).isEqualTo(icebergTable.location());
   }
 
   @Test
@@ -581,6 +667,16 @@ class BaseCatalogTypeHandlerTest {
     options.put(CatalogProperties.CACHE_EXPIRATION_INTERVAL_MS, "1000");
     options.put(CatalogProperties.CACHE_CASE_SENSITIVE, Boolean.toString(caseSensitive));
     catalog.initialize("test", new CaseInsensitiveStringMap(options));
+  }
+
+  private SparkSessionCatalog<?> realSparkSessionCatalog(
+      SparkCatalog innerIcebergCatalog, TableCatalog delegateSessionCatalog) throws Exception {
+    SparkSessionCatalog<?> sessionCatalog = new SparkSessionCatalog<>();
+    org.apache.commons.lang3.reflect.FieldUtils.writeField(
+        sessionCatalog, "icebergCatalog", innerIcebergCatalog, true);
+    org.apache.commons.lang3.reflect.FieldUtils.writeField(
+        sessionCatalog, "sessionCatalog", delegateSessionCatalog, true);
+    return sessionCatalog;
   }
 
   private TableCatalog asCatalog(SparkCatalog catalog, boolean sessionCatalog) {

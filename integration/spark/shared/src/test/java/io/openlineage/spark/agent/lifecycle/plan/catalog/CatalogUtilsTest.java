@@ -6,6 +6,8 @@
 package io.openlineage.spark.agent.lifecycle.plan.catalog;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.mock;
@@ -204,6 +206,27 @@ class CatalogUtilsTest {
     verify(handler, times(1)).hasClasses();
     verify(handler, times(1)).isClass(catalog);
     verify(catalog, times(2)).loadTable(identifier);
+  }
+
+  @Test
+  void testOutOfOrderEventScopeCloseDoesNotClobberOrRestoreClosedScope() {
+    OpenLineageContext context = contextWithHandlers();
+
+    OpenLineageContext.EventScope first = context.openEventScope();
+    OpenLineageContext.Scope firstScope = context.getEventScope();
+    OpenLineageContext.EventScope second = context.openEventScope();
+    OpenLineageContext.Scope secondScope = context.getEventScope();
+
+    assertEquals(secondScope, context.getEventScope());
+
+    // Closing the superseded first scope must leave the newer second scope active.
+    first.close();
+    assertEquals(secondScope, context.getEventScope());
+
+    // Closing the second scope must clear eventScope, never restoring the closed first scope.
+    second.close();
+    assertNull(context.getEventScope());
+    assertNotEquals(firstScope, context.getEventScope());
   }
 
   @Test

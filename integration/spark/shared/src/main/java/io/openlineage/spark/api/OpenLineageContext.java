@@ -24,6 +24,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.Builder;
 import lombok.Builder.Default;
 import lombok.Getter;
@@ -354,20 +355,22 @@ public class OpenLineageContext {
   @Default @NonNull @Getter private final Scope runScope = new Scope();
 
   /** Event-scoped cache (active only during one {@code buildRun} call, e.g. loaded tables). */
-  private volatile Scope eventScope;
+  private final AtomicReference<Scope> eventScope = new AtomicReference<>();
 
   public Scope getEventScope() {
-    return eventScope;
+    return eventScope.get();
   }
 
   /**
-   * Starts a fresh event-scoped cache for one {@code RunEvent} build and clears it when closed so
-   * event-scoped objects (such as loaded catalog tables) are not retained across events.
+   * Starts a fresh event-scoped cache for one {@code RunEvent} build and clears it when closed if
+   * it is still the active scope, so event-scoped objects (such as loaded catalog tables) are not
+   * retained across events and out-of-order closes can neither clobber a newer scope nor restore a
+   * closed one.
    */
   public EventScope openEventScope() {
-    Scope previous = this.eventScope;
-    this.eventScope = new Scope();
-    return () -> this.eventScope = previous;
+    Scope scope = new Scope();
+    eventScope.set(scope);
+    return () -> eventScope.compareAndSet(scope, null);
   }
 
   @FunctionalInterface

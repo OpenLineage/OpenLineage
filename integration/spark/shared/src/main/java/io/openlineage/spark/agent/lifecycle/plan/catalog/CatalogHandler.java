@@ -43,6 +43,10 @@ public interface CatalogHandler {
 
   boolean isClass(TableCatalog tableCatalog);
 
+  /**
+   * @deprecated Prefer {@link #getDatasetIdentifier(DatasetIdentifierContext)}.
+   */
+  @Deprecated
   DatasetIdentifier getDatasetIdentifier(
       SparkSession session,
       TableCatalog tableCatalog,
@@ -69,7 +73,12 @@ public interface CatalogHandler {
     return Optional.empty();
   }
 
-  /** Try to find string that uniquely identifies version of a dataset. */
+  /**
+   * Try to find string that uniquely identifies version of a dataset.
+   *
+   * @deprecated Prefer {@link #getDatasetVersion(DatasetIdentifierContext)}.
+   */
+  @Deprecated
   default Optional<String> getDatasetVersion(
       TableCatalog catalog, Identifier identifier, Map<String, String> properties) {
     return Optional.empty();
