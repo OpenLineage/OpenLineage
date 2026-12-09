@@ -174,7 +174,7 @@ commands:
       - run:
           name: Install uv and Python << parameters.py_env >>
           command: |
-            curl --proto '=https' --tlsv1.2 -LsSf https://github.com/astral-sh/uv/releases/download/0.9.4/uv-installer.sh | sh
+            curl --proto '=https' --tlsv1.2 -LsSf https://github.com/astral-sh/uv/releases/download/0.13.13/uv-installer.sh | sh
             [ -f "$HOME/.local/bin/env" ] && source $HOME/.local/bin/env
             uv python install << parameters.py_env >>
 
