@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from dateutil import parser as _dateutil_parser
 
@@ -27,7 +27,7 @@ def parse_datasphere_timestamp(value: str | None) -> datetime | None:
         frac = (m.group("frac") or "")[:6].ljust(6, "0") if m.group("frac") else "000000"
         try:
             dt = datetime.strptime(f"{body}.{frac}", "%Y-%m-%d %H:%M:%S.%f")
-            return dt.replace(tzinfo=timezone.utc)
+            return dt.replace(tzinfo=UTC)
         except ValueError:
             pass
     return parse_iso_timestamp(value)
@@ -42,5 +42,5 @@ def parse_iso_timestamp(value: str | None) -> datetime | None:
     except (ValueError, OverflowError, TypeError):
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
