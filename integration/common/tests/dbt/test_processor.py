@@ -1191,6 +1191,17 @@ class TestModelRunStatus:
         assert len(events.fails) == 1
         assert not events.completes
 
+    def test_partial_success_model_emits_fail(self, processor):
+        """A microbatch model where only some batches worked is "partial success" in
+        run_results.json (dbt 1.9+). dbt exits 1 for it, so it is a FAIL, not a ValueError."""
+        context = self._ctx("partial success")
+        processor.manifest = context.manifest
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        assert len(events.starts) == 1
+        assert len(events.fails) == 1
+        assert not events.completes
+
 
 class TestFailedNodeErrorMessage:
     """FAIL events carry dbt's error text in an errorMessage run facet, as the structured-logs path does."""

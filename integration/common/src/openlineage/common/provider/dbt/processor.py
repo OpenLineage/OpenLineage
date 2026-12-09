@@ -355,7 +355,9 @@ class DbtArtifactProcessor:
             # dbt v2 reports a node that finished with a warning, such as an unchanged
             # dynamic table that was skipped, as "warn". It did not fail, so treat it
             # as a success rather than rejecting the status.
-            run_status = "success" if run["status"] == "warn" else run["status"]
+            # A microbatch model where only some batches worked is "partial success" (dbt 1.9+).
+            # dbt exits with 1 for it, so treat it as an error.
+            run_status = {"warn": "success", "partial success": "error"}.get(run["status"], run["status"])
 
             # (node_id, node) so exposures depending on an input can be looked up below.
             inputs: list[tuple[str, ModelNode]] = []
