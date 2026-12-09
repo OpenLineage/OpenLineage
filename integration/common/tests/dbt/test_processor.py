@@ -1295,8 +1295,8 @@ TESTED_NODE_CASES = [
     pytest.param(
         _generic_test(_on_source("raw", "customers"), attached_node="function.project.f"),
         [CUSTOMERS_SRC, ORDERS_SRC],
-        [CUSTOMERS_SRC],
-        id="attached_node that is not a testable resource is ignored",
+        [],
+        id="attached_node that is not a dataset checks none",
     ),
     pytest.param(
         _generic_test(_on_source("raw", "customers")),

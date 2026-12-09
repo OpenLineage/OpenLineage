@@ -763,8 +763,9 @@ class DbtArtifactProcessor:
         """The resources a data test checks.
 
         Generic tests name the one they check in ``attached_node`` (manifest v10+, dbt 1.5+), which also
-        picks the right one for tests with several parents such as ``relationships``. A singular test checks
-        every model, source, seed and snapshot it reads.
+        picks the right one for tests with several parents such as ``relationships``; one that names no
+        model, source, seed or snapshot checks no dataset. A singular test checks every model, source, seed
+        and snapshot it reads.
 
         dbt leaves ``attached_node`` empty for generic tests on a source, even in manifest v10+, so those
         find the source in the ``source()`` call dbt renders into the test's ``model`` argument. Other
@@ -775,8 +776,8 @@ class DbtArtifactProcessor:
         if test_node.get("test_metadata") is None:
             return parents
         attached = test_node.get("attached_node")
-        if attached and cls._tested_node_type(attached):
-            return [attached]
+        if attached:
+            return [attached] if cls._tested_node_type(attached) else []
         if source_id := cls._tested_source_id(test_node, parents):
             return [source_id]
         return parents[-1:]
