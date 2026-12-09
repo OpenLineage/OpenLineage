@@ -8,7 +8,7 @@
       "facets": {
         "test": {
           "_producer": "{{ any(result) }}",
-          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/TestRunFacet.json#/$defs/TestRunFacet",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json#/$defs/TestRunFacet",
           "tests": [
             {
               "name": "test.my_project.assert_positive_amounts",
@@ -106,7 +106,7 @@
       "facets": {
         "test": {
           "_producer": "{{ any(result) }}",
-          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/TestRunFacet.json#/$defs/TestRunFacet",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json#/$defs/TestRunFacet",
           "tests": [
             {
               "name": "test.my_project.assert_row_count_within_range",
@@ -204,7 +204,7 @@
       "facets": {
         "test": {
           "_producer": "{{ any(result) }}",
-          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/TestRunFacet.json#/$defs/TestRunFacet",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json#/$defs/TestRunFacet",
           "tests": [
             {
               "name": "test.my_project.assert_positive_amounts",
@@ -302,7 +302,7 @@
       "facets": {
         "test": {
           "_producer": "{{ any(result) }}",
-          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/TestRunFacet.json#/$defs/TestRunFacet",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json#/$defs/TestRunFacet",
           "tests": [
             {
               "name": "test.my_project.assert_row_count_within_range",

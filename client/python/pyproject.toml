@@ -24,6 +24,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
 ]
 dependencies = [
   "attrs>=20.0",
@@ -69,7 +70,7 @@ optional-dependencies.docs = [
 optional-dependencies.generator = [
   "ruff",
   "click",
-  "datamodel-code-generator==0.43.1"
+  "datamodel-code-generator[http]==0.86.0"
 ]
 optional-dependencies.dev = [
   "mypy",
@@ -159,7 +160,7 @@ legacy_tox_ini = """
 [tox]
 # tox 4.67.5 breaks under umask 002: https://github.com/tox-dev/tox/issues/4357
 requires = tox-uv, tox<4.67.5
-env_list = py310,py311,py312,py313,py314
+env_list = py310,py311,py312,py313,py314,py315
 skip_missing_interpreters = true
 
 [testenv]

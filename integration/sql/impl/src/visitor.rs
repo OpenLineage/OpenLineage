@@ -1,20 +1,25 @@
 // Copyright 2018-2026 contributors to the OpenLineage project
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::context::Context;
+use crate::context::{Context, ContextFrame};
+use crate::dialect::allows_implicit_recursive_cte;
 use crate::lineage::*;
 
 use anyhow::{anyhow, Result};
 use sqlparser::ast::{
     AccessExpr, AlterTableOperation, CopyIntoSnowflakeKind, CreateTableLikeKind, Expr, FromTable,
-    Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident, Join,
-    JoinConstraint, JoinOperator, ObjectName, ObjectNamePart, Query, RenameTableNameKind, Select,
-    SelectItem, SetExpr, Statement, Subscript, Table, TableFactor, TableFunctionArgs, TableObject,
-    UpdateTableFromKind, Use, Value, ValueWithSpan, WindowSpec, WindowType, With,
+    Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident,
+    InTarget, Join, JoinConstraint, JoinOperator, MergeAction, MergeInsertKind, MergeUpdateKind,
+    MultiTableInsertIntoClause, ObjectName, ObjectNamePart, Query, RenameTableNameKind, Select,
+    SelectItem, SetExpr, Statement, Subscript, Table, TableAlias, TableFactor, TableFunctionArgs,
+    TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan, WindowSpec,
+    WindowType, With,
 };
 use sqlparser::dialect::{
-    DatabricksDialect, MsSqlDialect, MySqlDialect, SQLiteDialect, SnowflakeDialect,
+    DatabricksDialect, Dialect, MsSqlDialect, MySqlDialect, SnowflakeDialect,
 };
+use sqlparser::parser::Parser;
+use sqlparser::tokenizer::Token;
 
 pub trait Visit {
     fn visit(&self, context: &mut Context) -> Result<()>;
@@ -22,36 +27,27 @@ pub trait Visit {
 
 impl Visit for With {
     fn visit(&self, context: &mut Context) -> Result<()> {
-        // Snowflake, SQL Server and SQLite let any CTE refer to itself, with or
-        // without RECURSIVE.
-        let dialect = context.dialect().as_base();
-        let recursive = self.recursive
-            || dialect.is::<SnowflakeDialect>()
-            || dialect.is::<MsSqlDialect>()
-            || dialect.is::<SQLiteDialect>();
-        for (i, cte) in self.cte_tables.iter().enumerate() {
+        let recursive =
+            self.recursive || allows_implicit_recursive_cte(context.dialect().as_base());
+        for cte in &self.cte_tables {
+            if recursive {
+                context.declare_recursive_cte(cte.alias.name.clone());
+            }
             context.add_table_alias(
                 DbTableMeta::new_default_dialect("".to_string()),
-                vec![cte.alias.name.clone()],
+                cte.alias.name.clone(),
             );
             context.push_frame();
             cte.query.visit(context)?;
-            let frame = context.pop_frame();
-            if let Some(f) = frame {
-                let table = DbTableMeta::new(
-                    vec![cte.alias.name.clone()],
-                    context.dialect(),
-                    context.default_schema().clone(),
-                    context.default_database().clone(),
-                );
-                context.collect_with_table(f, table);
+            if let Some(frame) = context.pop_frame() {
+                let table = context.table_meta(vec![cte.alias.name.clone()]);
+                context.collect_with_table(frame, table);
             }
-
-            if i == 0 {
-                context.collect_lower_nested_dependencies(cte.alias.name.clone().value);
-            }
-
-            context.adjust_cte_dependencies(cte.alias.name.clone().value, recursive);
+            let is_dml = matches!(
+                *cte.query.body,
+                SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_)
+            );
+            context.adjust_cte_dependencies(cte.alias.name.clone(), recursive, is_dml);
         }
         Ok(())
     }
@@ -60,54 +56,50 @@ impl Visit for With {
 impl Visit for TableFactor {
     fn visit(&self, context: &mut Context) -> Result<()> {
         match self {
-            TableFactor::Table {
-                name, alias, args, ..
-            } => {
+            TableFactor::Table { alias, .. } => {
                 // Check if table name is provided using IDENTIFIER function,
                 // use it if found and valid, otherwise keep the current name
-                let effective_name = match resolve_effective_table_name(name, args, context) {
-                    Some(table_name) => table_name,
-                    None => return Ok(()), // Exit if couldn't parse identifier function
+                let Some(effective_idents) = get_table_name_from_table_factor(self, context) else {
+                    return Ok(());
                 };
 
-                let table = DbTableMeta::new(
-                    convert_to_idents(&effective_name),
-                    context.dialect(),
-                    context.default_schema().clone(),
-                    context.default_database().clone(),
-                );
+                // A reference to a CTE in scope is replaced by the CTE's name
+                // as defined, which may differ in case (`orders` for CTE
+                // `Orders` in Snowflake).
+                let cte = context.cte_named_by(&effective_idents);
+                let idents = match &cte {
+                    Some(cte) => vec![cte.clone()],
+                    None => effective_idents.clone(),
+                };
+
+                let table = context.table_meta(idents);
                 if let Some(alias) = alias {
-                    context.add_table_alias(table, vec![alias.name.clone()]);
+                    context.add_table_alias(table.clone(), alias.name.clone());
                 }
 
-                if !context.is_main() {
-                    context.add_table_dependency(convert_to_idents(&effective_name));
-                }
-
-                if context.is_main() && !context.has_alias(effective_name.to_string()) {
-                    context.add_input(convert_to_idents(&effective_name));
-                }
-
-                if context.is_main() && context.has_alias(effective_name.to_string()) {
-                    context.mark_table_as_used(effective_name.to_string());
+                if context.is_main() {
+                    match cte {
+                        Some(cte) => context.mark_table_as_used(&cte),
+                        None => context.add_relation_input(table),
+                    }
+                } else {
+                    // A dependency keeps the name as written: `adjust_cte_dependencies`
+                    // matches it to a CTE by folded key, and the CTE's spelling would
+                    // make `ORDERS` and `public.orders` one table under a default
+                    // schema.
+                    context.add_table_dependency(effective_idents);
                 }
 
                 Ok(())
             }
-            TableFactor::Pivot { table, alias, .. } => {
+            TableFactor::Pivot { table, alias, .. } | TableFactor::Unpivot { table, alias, .. } => {
                 table.visit(context)?;
-                if let Some(ident) = get_table_name_from_table_factor(table, &*context) {
-                    if let Some(pivot_alias) = alias {
-                        context.add_table_alias(
-                            DbTableMeta::new(
-                                ident.clone(),
-                                context.dialect(),
-                                context.default_schema().clone(),
-                                context.default_database().clone(),
-                            ),
-                            vec![pivot_alias.clone().name],
-                        );
-                    }
+                if let (Some(alias), Some(ident)) =
+                    (alias, get_table_name_from_table_factor(table, context))
+                {
+                    let resolved = context.resolve_cte_reference(ident);
+                    let meta = context.table_meta(resolved);
+                    context.add_table_alias(meta, alias.name.clone());
                 }
                 Ok(())
             }
@@ -122,12 +114,7 @@ impl Visit for TableFactor {
                 let frame = context.pop_frame().unwrap();
 
                 if let Some(alias) = alias {
-                    let table = DbTableMeta::new(
-                        vec![alias.clone().name],
-                        context.dialect(),
-                        context.default_schema().clone(),
-                        context.default_database().clone(),
-                    );
+                    let table = context.table_meta(vec![alias.name.clone()]);
                     context.collect_with_table(frame, table);
                 } else {
                     context.collect(frame);
@@ -135,56 +122,22 @@ impl Visit for TableFactor {
 
                 Ok(())
             }
-            TableFactor::TableFunction { .. } => {
+            TableFactor::TableFunction { .. } | TableFactor::Function { .. } => {
                 // https://docs.snowflake.com/en/sql-reference/functions-table
-                // We can skip them as we don't support extracting lineage from functions
-                Ok(())
-            }
-            TableFactor::Function { .. } => {
                 // https://github.com/apache/datafusion-sqlparser-rs/pull/1026/files#r1373705587
-                // This variant provides distinct functionality from TableFunction but can be
-                // treated the same here
+                // Skip table functions as we don't support extracting lineage from functions
                 Ok(())
             }
             TableFactor::NestedJoin {
                 table_with_joins, ..
-            } => {
-                table_with_joins.relation.visit(context)?;
-                for join in &table_with_joins.joins {
-                    join.visit(context)?;
-                }
-                Ok(())
-            }
+            } => table_with_joins.visit(context),
             TableFactor::UNNEST { array_exprs, .. } => {
                 // https://cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unnest_operator
-                // BigQuery's `UNNEST(...)` (e.g. UNNEST(GENERATE_ARRAY(1, 1000)) AS n) is a
-                // row generator over an array expression, not a real table - so UNNEST itself
-                // contributes no input. But the array expression can still reference real
-                // tables (e.g. UNNEST(ARRAY(SELECT id FROM source_table))), so visit each one
-                // rather than discarding them outright.
+                // BigQuery's `UNNEST(...)` is a row generator over an array expression, not a
+                // real table, so UNNEST itself contributes no input; still visit array_exprs
+                // in case they contain subqueries referencing real tables.
                 for array_expr in array_exprs {
                     array_expr.visit(context)?;
-                }
-                Ok(())
-            }
-            TableFactor::Unpivot { table, alias, .. } => {
-                // https://cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unpivot_operator
-                // Same bug class as UNNEST above and #1358: this variant had no arm and fell
-                // through to the catch-all Err. Mirrors the Pivot arm above - the real table
-                // lineage lives in the wrapped `table`.
-                table.visit(context)?;
-                if let Some(ident) = get_table_name_from_table_factor(table, &*context) {
-                    if let Some(unpivot_alias) = alias {
-                        context.add_table_alias(
-                            DbTableMeta::new(
-                                ident.clone(),
-                                context.dialect(),
-                                context.default_schema().clone(),
-                                context.default_database().clone(),
-                            ),
-                            vec![unpivot_alias.clone().name],
-                        );
-                    }
                 }
                 Ok(())
             }
@@ -204,13 +157,23 @@ impl Visit for Expr {
             Expr::Subquery(query) => {
                 query.visit(context)?;
             }
-            Expr::InSubquery {
-                expr: _,
-                subquery,
-                negated: _,
-            } => {
-                subquery.visit(context)?;
-            }
+            Expr::In { expr, target, .. } => match target {
+                InTarget::Subquery(subquery) => {
+                    subquery.visit(context)?;
+                }
+                InTarget::List(list) => {
+                    expr.visit(context)?;
+                    for e in list {
+                        e.visit(context)?;
+                    }
+                }
+                InTarget::Unnest(array_expr) => {
+                    expr.visit(context)?;
+                    array_expr.visit(context)?;
+                }
+                // `x IN table_name` (SQLite) is not supported for lineage extraction.
+                InTarget::Table { .. } => {}
+            },
             Expr::BinaryOp { left, op: _, right } => {
                 left.visit(context)?;
                 right.visit(context)?;
@@ -238,9 +201,8 @@ impl Visit for Expr {
                 }
             }
             Expr::Identifier(id) => {
-                let context_set = context.column_context().is_some();
-                if context_set {
-                    let descendant = context.column_context().as_ref().unwrap().name.clone();
+                if let Some(column_ctx) = context.column_context() {
+                    let descendant = column_ctx.name.clone();
                     context.add_column_ancestors(
                         ColumnMeta::new(descendant, None),
                         vec![ColumnMeta::new(
@@ -251,19 +213,13 @@ impl Visit for Expr {
                 }
             }
             Expr::CompoundIdentifier(ids) => {
-                let context_set = context.column_context().is_some();
-                if context_set {
-                    let descendant = context.column_context().as_ref().unwrap().name.clone();
-                    let ancestor = ids.last().unwrap().value.clone();
-                    let table = DbTableMeta::new(
-                        ids.iter().take(ids.len() - 1).cloned().collect(),
-                        context.dialect(),
-                        context.default_schema().clone(),
-                        context.default_database().clone(),
-                    );
+                if let Some(column_ctx) = context.column_context() {
+                    let descendant = column_ctx.name.clone();
+                    let (ancestor_ident, qualifier) = ids.split_last().unwrap();
+                    let table = context.resolve_column_qualifier(qualifier.to_vec());
                     context.add_column_ancestors(
                         ColumnMeta::new(descendant, None),
-                        vec![ColumnMeta::new(ancestor, Some(table))],
+                        vec![ColumnMeta::new(ancestor_ident.value.clone(), Some(table))],
                     );
                 }
             }
@@ -292,12 +248,6 @@ impl Visit for Expr {
             } => {
                 left.visit(context)?;
                 right.visit(context)?;
-            }
-            Expr::InList { expr, list, .. } => {
-                expr.visit(context)?;
-                for e in list {
-                    e.visit(context)?;
-                }
             }
             Expr::Between {
                 expr,
@@ -450,12 +400,6 @@ impl Visit for Expr {
                 left.visit(context)?;
                 right.visit(context)?;
             }
-            Expr::InUnnest {
-                expr, array_expr, ..
-            } => {
-                expr.visit(context)?;
-                array_expr.visit(context)?;
-            }
             _ => {}
         }
         Ok(())
@@ -580,89 +524,43 @@ impl Visit for Join {
     }
 }
 
+impl Visit for TableWithJoins {
+    fn visit(&self, context: &mut Context) -> Result<()> {
+        self.relation.visit(context)?;
+        for join in &self.joins {
+            join.visit(context)?;
+        }
+        Ok(())
+    }
+}
+
+fn table_with_joins_relations(table: &TableWithJoins) -> impl Iterator<Item = &TableFactor> {
+    std::iter::once(&table.relation).chain(table.joins.iter().map(|join| &join.relation))
+}
+
 impl Visit for Select {
     fn visit(&self, context: &mut Context) -> Result<()> {
         // If we're selecting from a single table, that table becomes the default
-        if self.from.len() == 1 {
-            let t = self.from.first().unwrap();
-            if let TableFactor::Table { name, alias, .. } = &t.relation {
-                let table = DbTableMeta::new(
-                    convert_to_idents(name),
-                    context.dialect(),
-                    context.default_schema().clone(),
-                    context.default_database().clone(),
-                );
-                if let Some(alias) = alias {
-                    context.add_table_alias(table.clone(), vec![alias.clone().name]);
-                }
+        if let [t] = self.from.as_slice() {
+            if let Some(ident) = get_table_name_from_table_factor(&t.relation, context) {
+                let resolved = context.resolve_cte_reference(ident);
+                let table = context.table_meta(resolved);
                 context.set_table_context(Some(table));
             }
         }
 
-        context.push_frame();
-
-        for table in &self.from {
-            context.push_frame();
-            table.relation.visit(context)?;
-            let frame = context.pop_frame().unwrap();
-            context.collect_aliases(&frame);
-            context.collect(frame);
-
-            for join in &table.joins {
-                context.push_frame();
-                join.visit(context)?;
-                let frame = context.pop_frame().unwrap();
-                context.collect_aliases(&frame);
-                context.collect(frame);
-            }
+        // The names this SELECT's FROM clause introduces, in scope until the
+        // end of the SELECT, even when visiting it fails. A nested query
+        // opens its own scope, so it never binds to these.
+        let mut names = Vec::new();
+        for relation in self.from.iter().flat_map(table_with_joins_relations) {
+            collect_correlation_names(relation, context, &mut names);
         }
-
-        let tables_frame = context.pop_frame().unwrap();
-        context.collect_aliases(&tables_frame);
-
-        for projection in &self.projection {
-            match projection {
-                SelectItem::UnnamedExpr(expr) => {
-                    match expr {
-                        Expr::Identifier(id) => context
-                            .set_column_context(Some(ColumnMeta::new(id.value.clone(), None))),
-                        Expr::CompoundIdentifier(ids) => context.set_column_context(Some(
-                            ColumnMeta::new(ids.last().unwrap().value.clone(), None),
-                        )),
-                        _ => context.set_unnamed_column_context(),
-                    };
-                    expr.visit(context)?;
-                }
-                SelectItem::ExprWithAlias { expr, alias } => {
-                    context.set_column_context(Some(ColumnMeta::new(alias.value.clone(), None)));
-                    expr.visit(context)?;
-                }
-                _ => {}
-            }
-        }
-
-        context.set_column_context(None);
-
-        if let Some(selection) = &self.selection {
-            context.push_frame();
-            selection.visit(context)?;
-            let frame = context.pop_frame().unwrap();
-            context.collect_aliases(&frame);
-        }
-
-        if let Some(having) = &self.having {
-            context.push_frame();
-            having.visit(context)?;
-            let frame = context.pop_frame().unwrap();
-            context.collect_aliases(&frame);
-        }
-
-        if let Some(qualify) = &self.qualify {
-            context.push_frame();
-            qualify.visit(context)?;
-            let frame = context.pop_frame().unwrap();
-            context.collect_aliases(&frame);
-        }
+        let tables_frame = context.with_correlation_names(names, |context| {
+            let tables_frame = visit_from(&self.from, context)?;
+            visit_select_clauses(self, context)?;
+            Ok(tables_frame)
+        })?;
 
         if let Some(into) = &self.into {
             // MySQL SELECT INTO assigns variables rather than creating tables.
@@ -684,11 +582,126 @@ impl Visit for Select {
         }
 
         context.set_table_context(None);
-
         context.coalesce(tables_frame);
 
         Ok(())
     }
+}
+
+/// Visits the FROM items of a SELECT and returns the frame holding their
+/// tables.
+fn visit_from(from: &[TableWithJoins], context: &mut Context) -> Result<ContextFrame> {
+    fn visit_item(item: &impl Visit, context: &mut Context) -> Result<()> {
+        context.push_frame();
+        item.visit(context)?;
+        let frame = context.pop_frame().unwrap();
+        context.collect_aliases(&frame);
+        context.collect(frame);
+        Ok(())
+    }
+
+    context.push_frame();
+    for table in from {
+        visit_item(&table.relation, context)?;
+        for join in &table.joins {
+            visit_item(join, context)?;
+        }
+    }
+
+    let tables_frame = context.pop_frame().unwrap();
+    context.collect_aliases(&tables_frame);
+    Ok(tables_frame)
+}
+
+/// Appends the names a FROM item introduces for column qualifiers, each with
+/// the relation it stands for. An alias stands for itself and hides whatever
+/// it renames; an unaliased table stands for its full name (CTE references
+/// resolved) under its last name part; an unaliased parenthesized join
+/// introduces the names of its members, and an unaliased PIVOT or UNPIVOT
+/// those of the table it wraps.
+fn collect_correlation_names(
+    relation: &TableFactor,
+    context: &Context,
+    out: &mut Vec<(Ident, Vec<Ident>)>,
+) {
+    if let Some(alias) = table_factor_alias(relation) {
+        out.push((alias.name.clone(), vec![alias.name.clone()]));
+        return;
+    }
+    match relation {
+        TableFactor::Table { .. } => {
+            if let Some(ident) = get_table_name_from_table_factor(relation, context) {
+                let resolved = context.resolve_cte_reference(ident);
+                if let Some(last) = resolved.last().cloned() {
+                    out.push((last, resolved));
+                }
+            }
+        }
+        TableFactor::NestedJoin {
+            table_with_joins, ..
+        } => {
+            for member in table_with_joins_relations(table_with_joins) {
+                collect_correlation_names(member, context, out);
+            }
+        }
+        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+            collect_correlation_names(table, context, out);
+        }
+        _ => {}
+    }
+}
+
+fn table_factor_alias(relation: &TableFactor) -> Option<&TableAlias> {
+    match relation {
+        TableFactor::Table { alias, .. }
+        | TableFactor::Derived { alias, .. }
+        | TableFactor::TableFunction { alias, .. }
+        | TableFactor::Function { alias, .. }
+        | TableFactor::UNNEST { alias, .. }
+        | TableFactor::JsonTable { alias, .. }
+        | TableFactor::OpenJsonTable { alias, .. }
+        | TableFactor::NestedJoin { alias, .. }
+        | TableFactor::Pivot { alias, .. }
+        | TableFactor::Unpivot { alias, .. }
+        | TableFactor::MatchRecognize { alias, .. }
+        | TableFactor::XmlTable { alias, .. } => alias.as_ref(),
+        _ => None,
+    }
+}
+
+fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
+    for projection in &select.projection {
+        match projection {
+            SelectItem::UnnamedExpr(expr) => {
+                match expr {
+                    Expr::Identifier(id) => {
+                        context.set_column_context(Some(ColumnMeta::new(id.value.clone(), None)))
+                    }
+                    Expr::CompoundIdentifier(ids) => context.set_column_context(Some(
+                        ColumnMeta::new(ids.last().unwrap().value.clone(), None),
+                    )),
+                    _ => context.set_unnamed_column_context(),
+                };
+                expr.visit(context)?;
+            }
+            SelectItem::ExprWithAlias { expr, alias } => {
+                context.set_column_context(Some(ColumnMeta::new(alias.value.clone(), None)));
+                expr.visit(context)?;
+            }
+            _ => {}
+        }
+    }
+
+    context.set_column_context(None);
+
+    for clause in [&select.selection, &select.having, &select.qualify]
+        .into_iter()
+        .flatten()
+    {
+        visit_isolated(context, |ctx| clause.visit(ctx))?;
+    }
+
+    Ok(())
 }
 
 impl Visit for SetExpr {
@@ -711,8 +724,17 @@ impl Visit for SetExpr {
                 left,
                 right,
             } => {
-                left.visit(context)?;
-                right.visit(context)
+                // Visit each arm in its own frame so FROM aliases from one arm
+                // cannot mask physical tables in another arm; `collect` still
+                // unions column ancestry and merges dependencies from both.
+                for arm in [left.as_ref(), right.as_ref()] {
+                    context.push_frame();
+                    let result = arm.visit(context);
+                    let frame = context.pop_frame().unwrap();
+                    context.collect(frame);
+                    result?;
+                }
+                Ok(())
             }
             SetExpr::Table(table) => table.visit(context),
             SetExpr::Update(stmt) => stmt.visit(context),
@@ -728,34 +750,50 @@ impl Visit for Query {
             return Err(anyhow!("SQL pipe operators are not supported"));
         }
 
+        let Some(with) = &self.with else {
+            // Isolate the query body in its own frame so its FROM aliases do
+            // not leak into the enclosing statement (e.g. CTAS/CREATE VIEW
+            // targets or INSERT ALL WHEN predicates) or sibling set-op arms.
+            context.push_frame();
+            let result = self.body.visit(context);
+            let frame = context.pop_frame().unwrap();
+            context.collect(frame);
+            return result;
+        };
+
+        // Whether the region this query sits in is the main body -
+        // the body frame below may only be promoted back to main if
+        // it is. A query nested inside a CTE body keeps the enclosing
+        // region's flag: its direct table reads are dependencies of
+        // that CTE, not inputs of the statement.
+        let enclosing_is_main = context.is_main();
+
+        // Keep `with_frame` on the stack while visiting `self.body` so its
+        // CTE definitions and aliases are visible inside this query without
+        // ever leaking into the enclosing frame.
         context.push_frame();
-        if self.with.is_some() {
-            context.unset_frame_to_main_body();
+        context.unset_frame_to_main_body();
+        if let Err(err) = with.visit(context) {
+            context.pop_frame();
+            return Err(err);
         }
 
-        if let Some(with) = &self.with {
-            with.visit(context)?
-        }
-        let with_frame = context.pop_frame().unwrap();
-
-        context.collect_aliases(&with_frame);
-
         context.push_frame();
-        if self.with.is_some() {
+        if enclosing_is_main {
             context.set_frame_to_main_body();
         }
+        let body_result = self.body.visit(context);
 
-        self.body.visit(context)?;
+        let mut body_frame = context.pop_frame().unwrap();
+        let with_frame = context.pop_frame().unwrap();
 
-        if self.with.is_some() {
-            context.unset_frame_to_main_body();
-        }
+        body_result?;
 
-        let frame = context.pop_frame().unwrap();
-        context.collect(frame);
-
-        // Resolve CTEs
-        context.coalesce(with_frame);
+        // Resolve column lineage and CTE inputs/dependencies within this
+        // query's scope before merging `body_frame` into the enclosing frame.
+        body_frame.coalesce(&with_frame);
+        context.resolve_cte_scope(with_frame, &mut body_frame, with.recursive);
+        context.collect(body_frame);
 
         Ok(())
     }
@@ -770,9 +808,31 @@ impl Visit for Statement {
                 if let Some(src) = &insert.source {
                     src.visit(context)?;
                 }
+                // Multi-table inserts (Snowflake/Oracle INSERT ALL and
+                // INSERT FIRST) carry their targets in the multi-table
+                // clauses, and `insert.table` is empty for them. Collect
+                // every clause target as an output.
+                for clause in &insert.multi_table_into_clauses {
+                    add_multi_table_target(clause, context);
+                }
+                for when_clause in &insert.multi_table_when_clauses {
+                    visit_isolated(context, |ctx| when_clause.condition.visit(ctx))?;
+                    for clause in &when_clause.into_clauses {
+                        add_multi_table_target(clause, context);
+                    }
+                }
+                if let Some(else_clauses) = &insert.multi_table_else_clause {
+                    for clause in else_clauses {
+                        add_multi_table_target(clause, context);
+                    }
+                }
                 match &insert.table {
                     TableObject::TableName(name) => {
-                        context.add_output(convert_to_idents(name));
+                        if let Some(idents) =
+                            resolve_insert_target_name(name, &insert.columns, context)
+                        {
+                            context.add_insert_output(idents);
+                        }
                     }
                     TableObject::TableFunction(func) => {
                         func.visit(context)?;
@@ -781,12 +841,47 @@ impl Visit for Statement {
                 }
             }
             Statement::Merge(merge) => {
-                if let Some(table_name) = get_table_name_from_table_factor(&merge.table, &*context)
-                {
+                if let Some(table_name) = get_table_name_from_table_factor(&merge.table, context) {
                     context.add_output(table_name);
                 }
                 merge.source.visit(context)?;
-                merge.on.visit(context)?;
+                visit_isolated(context, |ctx| merge.on.visit(ctx))?;
+                for clause in &merge.clauses {
+                    visit_isolated(context, |ctx| {
+                        if let Some(predicate) = &clause.predicate {
+                            predicate.visit(ctx)?;
+                        }
+                        match &clause.action {
+                            MergeAction::Insert(insert) => {
+                                if let MergeInsertKind::Values(values) = &insert.kind {
+                                    for row in &values.rows {
+                                        for expr in &row.content {
+                                            expr.visit(ctx)?;
+                                        }
+                                    }
+                                }
+                                if let Some(predicate) = &insert.insert_predicate {
+                                    predicate.visit(ctx)?;
+                                }
+                            }
+                            MergeAction::Update(update) => {
+                                if let MergeUpdateKind::Set(assignments) = &update.kind {
+                                    for assignment in assignments {
+                                        assignment.value.visit(ctx)?;
+                                    }
+                                }
+                                if let Some(predicate) = &update.update_predicate {
+                                    predicate.visit(ctx)?;
+                                }
+                                if let Some(predicate) = &update.delete_predicate {
+                                    predicate.visit(ctx)?;
+                                }
+                            }
+                            MergeAction::Delete { .. } | MergeAction::DoNothing { .. } => {}
+                        }
+                        Ok(())
+                    })?;
+                }
             }
             Statement::CreateTable(ct) => {
                 if let Some(query) = &ct.query {
@@ -813,18 +908,14 @@ impl Visit for Statement {
             Statement::CreateStage {
                 name, stage_params, ..
             } => {
-                if stage_params.url.as_ref().is_some() {
-                    context.add_non_table_input(
-                        vec![Ident::new(stage_params.url.as_ref().unwrap().to_string())],
-                        true,
-                        true,
-                    );
+                if let Some(url) = &stage_params.url {
+                    context.add_non_table_input(vec![Ident::new(url.to_string())], true, true);
                 }
                 context.add_non_table_output(convert_to_idents(name), false, true);
             }
             Statement::Update(update) => {
                 if let Some(name) =
-                    get_table_name_from_table_factor(&update.table.relation, &*context)
+                    get_table_name_from_table_factor(&update.table.relation, context)
                 {
                     context.add_output(name);
                 }
@@ -833,24 +924,19 @@ impl Visit for Statement {
                     join.visit(context)?;
                 }
 
-                if let Some(from) = &update.from {
-                    match from {
-                        UpdateTableFromKind::BeforeSet(tables)
-                        | UpdateTableFromKind::AfterSet(tables) => {
-                            for table_with_joins in tables {
-                                table_with_joins.relation.visit(context)?;
-                                for join in &table_with_joins.joins {
-                                    join.visit(context)?;
-                                }
-                            }
-                        }
+                if let Some(
+                    UpdateTableFromKind::BeforeSet(tables) | UpdateTableFromKind::AfterSet(tables),
+                ) = &update.from
+                {
+                    for table in tables {
+                        table.visit(context)?;
                     }
                 }
                 for assignment in &update.assignments {
                     assignment.value.visit(context)?;
                 }
                 if let Some(expr) = &update.selection {
-                    expr.visit(context)?;
+                    visit_isolated(context, |ctx| expr.visit(ctx))?;
                 }
             }
             Statement::AlterTable(alter) => {
@@ -885,27 +971,15 @@ impl Visit for Statement {
                 };
 
                 if delete.tables.is_empty() {
-                    for table in tables {
-                        if let Some(output) =
-                            get_table_name_from_table_factor(&table.relation, &*context)
-                        {
+                    for relation in tables.iter().flat_map(table_with_joins_relations) {
+                        if let Some(output) = get_table_name_from_table_factor(relation, context) {
                             context.add_output(output);
-                        }
-                        for join in &table.joins {
-                            if let Some(output) =
-                                get_table_name_from_table_factor(&join.relation, &*context)
-                            {
-                                context.add_output(output);
-                            }
                         }
                     }
                 } else {
                     let existing_inputs = context.inputs.clone();
                     for table in tables {
-                        table.relation.visit(context)?;
-                        for join in &table.joins {
-                            join.visit(context)?;
-                        }
+                        table.visit(context)?;
                     }
                     for table in &delete.tables {
                         context.move_input_to_output(convert_to_idents(table));
@@ -915,15 +989,12 @@ impl Visit for Statement {
 
                 if let Some(using) = &delete.using {
                     for table in using {
-                        table.relation.visit(context)?;
-                        for join in &table.joins {
-                            join.visit(context)?;
-                        }
+                        table.visit(context)?;
                     }
                 }
 
                 if let Some(expr) = &delete.selection {
-                    expr.visit(context)?;
+                    visit_isolated(context, |ctx| expr.visit(ctx))?;
                 }
             }
             Statement::Truncate(truncate) => {
@@ -965,59 +1036,58 @@ impl Visit for Statement {
             },
             Statement::Use(use_enum) => {
                 // We expect either one id (USE [...] foo;) or two ids (USE [...] foo.bar;)
+                // No arm of this match may return early: the frame pushed
+                // for the statement is popped by the common tail below,
+                // and returning here would leave it on the stack for the
+                // rest of the script.
                 let (first_id, second_id) = match use_enum {
                     Use::Catalog(object_name)
                     | Use::Schema(object_name)
                     | Use::Database(object_name)
                     | Use::Object(object_name) => extract_up_to_two_ident_values(object_name),
-                    _ => return Ok(()),
+                    _ => (None, None),
                 };
-
-                if first_id.is_none() && second_id.is_none() {
-                    return Ok(()); // Should never happen
-                }
 
                 // Two ids are present, set db and schema
                 if first_id.is_some() && second_id.is_some() {
-                    context.set_default_database(first_id.clone());
-                    context.set_default_schema(second_id.clone());
-                    return Ok(());
-                }
-
-                // One id is present, each dialect can work differently
-                match use_enum {
-                    Use::Catalog(_) => {
-                        context.set_default_database(first_id); // Databricks specific
-                    }
-                    Use::Schema(_) => {
-                        context.set_default_schema(first_id.clone()); // Snowflake specific
-                    }
-                    Use::Database(_) => {
-                        if context.dialect().as_base().is::<DatabricksDialect>() {
-                            // Databricks treats DATABASE as alias for SCHEMA
-                            context.set_default_schema(first_id);
-                        } else {
-                            context.set_default_database(first_id); // Snowflake specific
+                    context.set_default_database(first_id);
+                    context.set_default_schema(second_id);
+                } else if first_id.is_some() {
+                    // One id is present, each dialect can work differently
+                    match use_enum {
+                        Use::Catalog(_) => {
+                            context.set_default_database(first_id); // Databricks specific
                         }
-                    }
-                    Use::Object(_) => {
-                        if context.dialect().as_base().is::<DatabricksDialect>() {
-                            // Databricks treats single id with no keyword as SCHEMA
-                            context.set_default_schema(first_id);
-                        } else {
-                            context.set_default_database(first_id);
+                        Use::Schema(_) => {
+                            context.set_default_schema(first_id); // Snowflake specific
                         }
+                        Use::Database(_) => {
+                            if context.dialect().as_base().is::<DatabricksDialect>() {
+                                // Databricks treats DATABASE as alias for SCHEMA
+                                context.set_default_schema(first_id);
+                            } else {
+                                context.set_default_database(first_id); // Snowflake specific
+                            }
+                        }
+                        Use::Object(_) => {
+                            if context.dialect().as_base().is::<DatabricksDialect>() {
+                                // Databricks treats single id with no keyword as SCHEMA
+                                context.set_default_schema(first_id);
+                            } else {
+                                context.set_default_database(first_id);
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
             _ => {}
         }
 
         let frame = context.pop_frame().unwrap();
-        let cte_deps = frame.cte_dependencies.clone();
-        let deps = frame.dependencies.clone();
-        context.collect_inputs(cte_deps, deps);
+        if context.is_main() {
+            context.collect_inputs(&frame);
+        }
         context.collect(frame);
 
         Ok(())
@@ -1035,10 +1105,89 @@ impl Visit for Table {
 
 // --- Utils ---
 
+/// Visits a predicate or action clause in a temporary frame so subqueries
+/// contribute table inputs/dependencies without leaking projected columns or
+/// local aliases into the enclosing frame.
+fn visit_isolated(context: &mut Context, f: impl FnOnce(&mut Context) -> Result<()>) -> Result<()> {
+    context.push_frame();
+    let result = f(context);
+    let frame = context.pop_frame().unwrap();
+    context.collect_dependencies(frame);
+    result
+}
+
+/// Register one multi-table insert clause target (an INTO clause of a
+/// Snowflake/Oracle INSERT ALL or INSERT FIRST) as an output.
+fn add_multi_table_target(clause: &MultiTableInsertIntoClause, context: &mut Context) {
+    if let Some(idents) = resolve_effective_table_name(&clause.table_name, &None, context) {
+        context.add_insert_output(idents);
+    }
+}
+
+/// Resolve the effective name of a regular INSERT target. Databricks and
+/// SQL Server also accept IDENTIFIER('db.schema.t') as the target, but
+/// sqlparser parses that as the bare name IDENTIFIER with the string
+/// landing in the statement's column list, so recover the real name from
+/// there when the shape matches exactly: a single-part `identifier` name
+/// and one single-quoted pseudo-column. A real table named `identifier`
+/// with a genuine column list has unquoted columns and is unaffected.
+fn resolve_insert_target_name(
+    name: &ObjectName,
+    columns: &[ObjectName],
+    context: &Context,
+) -> Option<Vec<Ident>> {
+    let dialect = context.dialect().as_base();
+    let is_mssql_or_databricks = dialect.is::<DatabricksDialect>() || dialect.is::<MsSqlDialect>();
+    let is_bare_identifier = is_mssql_or_databricks
+        && matches!(
+            name.0.as_slice(),
+            [ObjectNamePart::Identifier(part)] if part.value.eq_ignore_ascii_case("identifier")
+        );
+    if is_bare_identifier && !columns.is_empty() {
+        // The target carries something in its column list. For an
+        // IDENTIFIER(...) target that is the call's argument, spilled
+        // here by sqlparser; a single-quoted string is the one
+        // argument form that resolves to a table name.
+        let pseudo_column = match columns {
+            [column] => match column.0.as_slice() {
+                [ObjectNamePart::Identifier(part)] if part.quote_style == Some('\'') => {
+                    Some(part.value.as_str())
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(value) = pseudo_column {
+            let resolved = parse_identifier_string(value, dialect);
+            return (!is_blank_idents(&resolved)).then_some(resolved);
+        }
+        // Any other argument form - quoted parts, a variable, several
+        // values - cannot be resolved, and then the target is an
+        // IDENTIFIER(...) call, not a table called `identifier`: emit
+        // no output rather than a phantom IDENTIFIER one. A list of
+        // plain column names, on the other hand, belongs to a genuine
+        // table called `identifier` and falls through.
+        if !columns.iter().all(is_plain_column_name) {
+            return None;
+        }
+    }
+    resolve_effective_table_name(name, &None, context)
+}
+
+/// Whether an insert column is a plain column name, as opposed to an
+/// IDENTIFIER(...) argument that sqlparser spilled into the column
+/// list: one unquoted, bracket-quoted or backtick-quoted identifier.
+fn is_plain_column_name(column: &ObjectName) -> bool {
+    matches!(
+        column.0.as_slice(),
+        [ObjectNamePart::Identifier(part)]
+            if matches!(part.quote_style, None | Some('[') | Some('`'))
+    )
+}
+
 fn get_table_name_from_table_factor(table: &TableFactor, context: &Context) -> Option<Vec<Ident>> {
     if let TableFactor::Table { name, args, .. } = table {
         resolve_effective_table_name(name, args, context)
-            .map(|table_name| convert_to_idents(&table_name))
     } else {
         None
     }
@@ -1048,57 +1197,90 @@ fn resolve_effective_table_name(
     name: &ObjectName,
     args: &Option<TableFunctionArgs>,
     context: &Context,
-) -> Option<ObjectName> {
-    if context.dialect().as_base().is::<DatabricksDialect>()
-        || context.dialect().as_base().is::<MsSqlDialect>()
-    {
-        let is_identifier_function = name
-            .0
-            .first()
-            .map(|part| match part {
-                ObjectNamePart::Function(_) => false,
-                ObjectNamePart::Identifier(ident) => ident.value.to_lowercase() == "identifier",
-            })
-            .unwrap_or(false);
-
-        if !is_identifier_function {
-            return Some(name.clone());
-        }
-        let args = args.as_ref()?; // Return None if there are no args
-        if args.args.len() != 1 {
-            return None; // Return None if the length is not 1, we do not support it yet
-        }
-        get_table_name_from_identifier_function_args(&args.args)
-    } else if context.dialect().as_base().is::<SnowflakeDialect>() {
-        name.0.first().and_then(|part| match part {
-            ObjectNamePart::Function(f) => {
-                if f.name.value.to_lowercase() == "identifier" {
-                    get_table_name_from_identifier_function_args(&f.args)
-                } else {
-                    Some(name.clone())
+) -> Option<Vec<Ident>> {
+    let dialect = context.dialect().as_base();
+    let idents = if dialect.is::<DatabricksDialect>() || dialect.is::<MsSqlDialect>() {
+        let is_identifier_function = matches!(
+            name.0.as_slice(),
+            [ObjectNamePart::Identifier(ident)] if ident.value.eq_ignore_ascii_case("identifier")
+        );
+        if is_identifier_function {
+            if let Some(args) = args {
+                if args.args.len() != 1 {
+                    return None;
                 }
+                identifier_function_arg(&args.args, dialect)?
+            } else {
+                // With no arguments this is a plain table named `identifier`.
+                convert_to_idents(name)
             }
-            ObjectNamePart::Identifier(_) => Some(name.clone()),
-        })
+        } else {
+            convert_to_idents(name)
+        }
+    } else if dialect.is::<SnowflakeDialect>() {
+        match name.0.first()? {
+            ObjectNamePart::Function(f) if f.name.value.eq_ignore_ascii_case("identifier") => {
+                identifier_function_arg(&f.args, dialect)?
+            }
+            _ => convert_to_idents(name),
+        }
     } else {
-        Some(name.clone())
+        convert_to_idents(name)
+    };
+
+    // A zero-length name (e.g. `""` or the empty placeholder multi-table
+    // inserts leave on `insert.table`) names nothing; whitespace-only quoted
+    // identifiers such as `" "` remain valid table names (e.g. in PostgreSQL).
+    (!is_empty_idents(&idents)).then_some(idents)
+}
+
+fn is_empty_idents(idents: &[Ident]) -> bool {
+    idents.is_empty() || matches!(idents, [ident] if ident.value.is_empty())
+}
+
+fn is_blank_idents(idents: &[Ident]) -> bool {
+    idents.is_empty() || matches!(idents, [ident] if ident.value.trim().is_empty())
+}
+
+fn identifier_function_arg(args: &[FunctionArg], dialect: &dyn Dialect) -> Option<Vec<Ident>> {
+    let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = args.first()? else {
+        return None;
+    };
+    match expr {
+        Expr::Identifier(ident) => Some(vec![ident.clone()]),
+        Expr::Value(ValueWithSpan {
+            value: Value::SingleQuotedString(ident),
+            ..
+        }) => {
+            let resolved = parse_identifier_string(ident, dialect);
+            (!is_blank_idents(&resolved)).then_some(resolved)
+        }
+        _ => None,
     }
 }
 
-fn get_table_name_from_identifier_function_args(args: &[FunctionArg]) -> Option<ObjectName> {
-    let arg = args.first()?; // Return None if empty
-
-    match arg {
-        FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => match expr {
-            Expr::Identifier(ident) => Some(ObjectName::from(vec![ident.clone()])),
-            Expr::Value(ValueWithSpan {
-                value: Value::SingleQuotedString(ident),
-                span: _,
-            }) => Some(ObjectName::from(vec![Ident::new(ident.to_string())])),
-            _ => None,
-        },
-        _ => None,
-    }
+/// The string argument of IDENTIFIER(...) is itself an object name:
+/// IDENTIFIER('db.schema.t1') refers to table t1 in db.schema, not to a
+/// table literally named "db.schema.t1". Parse it with the statement's
+/// dialect so quoted components keep their quoting and case. A string that
+/// does not parse as one complete object name keeps the historical
+/// treatment of the whole string as a single identifier.
+fn parse_identifier_string(value: &str, dialect: &dyn Dialect) -> Vec<Ident> {
+    let parsed = (|| {
+        let mut parser = Parser::new(dialect).try_with_sql(value).ok()?;
+        let name = parser.parse_object_name(false).ok()?;
+        let fully_consumed = parser.peek_token().token == Token::EOF;
+        let all_identifiers = name
+            .0
+            .iter()
+            .all(|part| matches!(part, ObjectNamePart::Identifier(_)));
+        if fully_consumed && all_identifiers && !name.0.is_empty() {
+            Some(convert_to_idents(&name))
+        } else {
+            None
+        }
+    })();
+    parsed.unwrap_or_else(|| vec![Ident::new(value.to_string())])
 }
 
 fn convert_copy_location_to_idents(object_name: &ObjectName) -> Vec<Ident> {

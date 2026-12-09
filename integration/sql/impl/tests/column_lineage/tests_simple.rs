@@ -1,7 +1,7 @@
 // Copyright 2018-2026 contributors to the OpenLineage project
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::test_utils::{table, test_sql};
+use crate::test_utils::{table, test_sql, test_sql_dialect};
 use openlineage_sql::{ColumnLineage, ColumnMeta};
 
 #[test]
@@ -412,6 +412,133 @@ fn test_like_escape_expression() {
                     ColumnMeta::new("text_col".to_string(), Some(table("docs"))),
                 ],
             }],
+        );
+    }
+}
+
+#[test]
+fn test_insert_all_when_exists_subquery_projection_not_in_column_lineage() {
+    // A WHEN predicate only gates the insert: the columns its subquery
+    // projects are not inserted anywhere, so they must not appear in the
+    // statement's column lineage (the predicate's table is still an input,
+    // covered by the table-lineage tests).
+    let output = test_sql_dialect(
+        "INSERT ALL WHEN EXISTS (SELECT secret_col FROM ref) THEN INTO t1 VALUES (x) \
+         SELECT x FROM s",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta {
+                origin: None,
+                name: "x".to_string()
+            },
+            lineage: vec![ColumnMeta {
+                origin: Some(table("s")),
+                name: "x".to_string()
+            }]
+        }]
+    );
+}
+
+#[test]
+fn test_insert_first_when_scalar_subquery_projection_not_in_column_lineage() {
+    // Same isolation for a scalar-subquery WHEN predicate: MAX(m) is
+    // compared, never inserted.
+    let output = test_sql_dialect(
+        "INSERT FIRST WHEN x > (SELECT MAX(m) FROM limits) THEN INTO t1 VALUES (x) \
+         ELSE INTO t2 VALUES (x) SELECT x FROM s",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta {
+                origin: None,
+                name: "x".to_string()
+            },
+            lineage: vec![ColumnMeta {
+                origin: Some(table("s")),
+                name: "x".to_string()
+            }]
+        }]
+    );
+}
+
+#[test]
+fn test_insert_all_column_lineage() {
+    // Note: per-target column attribution is not supported yet. With
+    // several targets the descendants carry origin: None and nothing
+    // ties x to t1 or y to t2; with a column list, as in
+    // INTO t1 (c1) VALUES (x), the descendant would still be named x,
+    // not c1. This test documents the current behavior, not the final
+    // intended one.
+    let output = test_sql_dialect(
+        "INSERT ALL INTO t1 VALUES (x) INTO t2 VALUES (y) SELECT x, y FROM s",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "x".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("s")),
+                    name: "x".to_string()
+                }]
+            },
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "y".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("s")),
+                    name: "y".to_string()
+                }]
+            },
+        ]
+    );
+}
+
+#[test]
+fn test_dml_predicate_subquery_projections_not_in_column_lineage() {
+    for (sql, dialect) in [
+        (
+            "DELETE FROM tgt WHERE id IN (SELECT secret FROM ref)",
+            "postgres",
+        ),
+        (
+            "UPDATE tgt SET x = 1 WHERE id IN (SELECT secret FROM ref)",
+            "postgres",
+        ),
+        (
+            "MERGE INTO tgt USING src ON tgt.id = src.id AND EXISTS (SELECT secret FROM ref) \
+             WHEN MATCHED THEN DELETE",
+            "snowflake",
+        ),
+    ] {
+        let output = test_sql_dialect(sql, dialect).unwrap();
+        assert!(
+            output.column_lineage.is_empty(),
+            "expected empty column lineage for {sql}, got {:?}",
+            output.column_lineage
+        );
+        assert!(
+            output
+                .table_lineage
+                .in_tables
+                .iter()
+                .any(|t| t.name == "ref"),
+            "expected ref in inputs for {sql}, got {:?}",
+            output.table_lineage.in_tables
         );
     }
 }

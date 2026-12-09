@@ -48,6 +48,7 @@ from openlineage.common.provider.dbt.facets import (
     DbtVersionRunFacet,
     ParentRunMetadata,
 )
+from openlineage.common.provider.dbt.polars import PolarsCatalogs, parse_polars_profile
 from openlineage.common.provider.dbt.utils import __version__ as openlineage_version
 from openlineage.common.provider.fabric import canonical_fabric_endpoint
 from openlineage.common.provider.snowflake import fix_account_name
@@ -73,6 +74,7 @@ class Adapter(Enum):
     GLUE = "glue"
     CLICKHOUSE = "clickhouse"
     FABRIC = "fabric"
+    POLARS = "polars"
 
     @staticmethod
     def adapters() -> str:
@@ -107,6 +109,33 @@ def expected_from_test_config(config: dict | None, severity: str | None) -> str:
     if threshold is None or "".join(str(threshold).split()) == "!=0":
         return "0"
     return str(threshold)
+
+
+def dbt_test_content(test_node: dict, run: dict | None = None) -> str | None:
+    """The SQL a dbt test ran: compiled code from run results, then from the manifest, then raw code.
+
+    Manifests before v7 (dbt < 1.3) name them ``compiled_sql`` and ``raw_sql``.
+
+    A test dbt never compiled, e.g. one skipped because an upstream node failed, has no compiled code
+    anywhere, so its content is the uncompiled Jinja from ``raw_code``. That is expected, not a bug: it is
+    the only SQL there is for that test.
+    """
+    return (
+        (run or {}).get("compiled_code")
+        or test_node.get("compiled_code")
+        or test_node.get("compiled_sql")
+        or test_node.get("raw_code")
+        or test_node.get("raw_sql")
+    )
+
+
+def dbt_test_params(test_node: dict) -> dict[str, Any]:
+    """The arguments of a generic dbt test (``test_metadata.kwargs`` without the internal ``model`` one).
+
+    Singular tests have no arguments, so they get an empty dict.
+    """
+    kwargs = (test_node.get("test_metadata") or {}).get("kwargs") or {}
+    return {k: v for k, v in kwargs.items() if k != "model"}
 
 
 @attr.define
@@ -203,6 +232,9 @@ class DbtArtifactProcessor:
         # the primary dataset namespace. For Athena, this is populated from the supported
         # assume-role ARN or a best-effort STS lookup; lookup failures leave it unset.
         self.dataset_symlink_namespace: str | None = None
+        # dbt-polars relations live in catalogs named in the profile, so their namespace
+        # is resolved per dataset from the relation's database (the catalog name).
+        self.polars_catalogs: PolarsCatalogs | None = None
         # Populated by parse(); retained so manifest-declared exposures can be indexed
         # and attached to the datasets they depend on.
         self.manifest: dict[str, Any] = {}
@@ -401,7 +433,9 @@ class DbtArtifactProcessor:
 
             # Add column lineage if SQL is available
             if sql:
-                column_lineage = self.get_column_lineage(output_dataset.namespace, sql)
+                column_lineage = self.get_column_lineage(
+                    output_dataset.namespace, sql, [input_node for _, input_node in inputs]
+                )
                 if column_lineage:
                     output_dataset.facets["columnLineage"] = column_lineage  # type: ignore
 
@@ -441,11 +475,8 @@ class DbtArtifactProcessor:
         events = DbtEvents()
         manifest_nodes = {**context.manifest["nodes"], **context.manifest["sources"]}
         for unique_id, node in manifest_nodes.items():
-            if unique_id.startswith("model."):
-                node_type = "model"
-            elif unique_id.startswith("source."):
-                node_type = "source"
-            else:
+            node_type = self._tested_node_type(unique_id)
+            if node_type is None:
                 continue
             node_assertions = assertions[unique_id]
             if len(node_assertions) == 0:
@@ -455,18 +486,36 @@ class DbtArtifactProcessor:
                 assertions=node_assertions
             )
 
+            # The assertions belong in the dataset's facets. The inputFacets copy is only kept for
+            # compatibility and will be dropped soon (#4845), so fields added since are not repeated there.
+            input_assertion_facet = data_quality_assertions_dataset.DataQualityAssertionsDatasetFacet(
+                assertions=[
+                    data_quality_assertions_dataset.Assertion(
+                        assertion=a.assertion,
+                        success=a.success,
+                        column=a.column,
+                        severity=a.severity,
+                        name=a.name,
+                        expected=a.expected,
+                        actual=a.actual,
+                    )
+                    for a in node_assertions
+                ]
+            )
             namespace, name, dataset_facets, _ = self.extract_dataset_data(
                 ModelNode(type=node_type, metadata_node=node), assertion_facet, has_facets=False
             )
-            # Keep the assertion facet in both locations for compatibility, while
-            # retaining dataset facets such as the Athena Glue symlink.
+            # Retains dataset facets such as the Athena Glue symlink.
             dataset_facets["dataQualityAssertions"] = assertion_facet  # type: ignore[assignment]
 
-            job_name = self._format_dataset_name(
-                node["database"],
-                node["schema"],
-                self.removeprefix(node["unique_id"], "model."),
-            ) + (".build.test" if self.command == "build" else ".test")
+            # Sources keep their "source." prefix in the job name, as they always have. Only the node's own
+            # prefix is removed: a project can be named "seed" or "snapshot".
+            job_node_id = node["unique_id"]
+            if node_type != "source":
+                job_node_id = self.removeprefix(job_node_id, f"{node_type}.")
+            job_name = self._format_dataset_name(node["database"], node["schema"], job_node_id) + (
+                ".build.test" if self.command == "build" else ".test"
+            )
 
             job_facets: dict[str, JobFacet] = {
                 "jobType": job_type_job.JobTypeJobFacet(
@@ -508,8 +557,8 @@ class DbtArtifactProcessor:
                         InputDataset(
                             namespace=namespace,
                             name=name,
-                            inputFacets={"dataQualityAssertions": assertion_facet},
-                            # TODO: remove this next release
+                            # TODO: drop inputFacets, keep the assertions in facets only (#4845)
+                            inputFacets={"dataQualityAssertions": input_assertion_facet},
                             facets=dataset_facets,  # type: ignore
                         )
                     ],
@@ -580,14 +629,14 @@ class DbtArtifactProcessor:
     def _resolve_test_inputs(
         self, unique_id: str, parent_map: dict, manifest_nodes: dict
     ) -> list[InputDataset]:
-        """Return InputDatasets for the model/source/seed parents of a test node."""
+        """Return InputDatasets for the model/source/seed/snapshot parents of a test node."""
         inputs: list[InputDataset] = []
         for parent_id in parent_map.get(unique_id, []):
-            if not any(parent_id.startswith(p) for p in ["model.", "source.", "seed."]):
+            ptype = self._tested_node_type(parent_id)
+            if ptype is None:
                 continue
             parent_node = manifest_nodes.get(parent_id)
             if parent_node:
-                ptype = "source" if parent_id.startswith("source.") else "model"
                 ns, nm, facets, _ = self.extract_dataset_data(
                     ModelNode(type=ptype, metadata_node=parent_node), None, has_facets=False
                 )
@@ -599,10 +648,10 @@ class DbtArtifactProcessor:
     ) -> test_run.TestExecution:
         """Build a TestExecution from a run result and its manifest node.
 
-        When no input datasets could be resolved (e.g. singular tests), enriches
-        the object with type, SQL content, params, and description.
+        Type, SQL content, params and description are set whether or not the test
+        has parent datasets; ``inputs`` is kept for backwards compatibility.
         """
-        config = test_node.get("config", {})
+        config = test_node.get("config") or {}
         severity = (config.get("severity") or "error").lower()
         test_metadata = test_node.get("test_metadata")
 
@@ -610,7 +659,11 @@ class DbtArtifactProcessor:
             name=run["unique_id"],
             status="pass" if run["status"] == "pass" else "fail",
             severity=severity,
+            type=test_metadata["name"] if test_metadata else "singular",
+            content=dbt_test_content(test_node, run),
         )
+        if obj.content:
+            obj.contentType = "sql"
 
         # dbt reports the count of violating rows as `failures` in run_results.json.
         # `expected` mirrors the test's error_if/warn_if threshold (default "!= 0" → "0").
@@ -619,20 +672,42 @@ class DbtArtifactProcessor:
             obj.actual = str(failures)
             obj.expected = expected_from_test_config(config, severity)
 
-        if not inputs:
-            obj.type = test_metadata["name"] if test_metadata else "singular"
-            obj.content = (
-                run.get("compiled_code") or test_node.get("compiled_code") or test_node.get("raw_code")
-            )
-            obj.contentType = "sql"
-            if test_metadata:
-                params = {k: v for k, v in test_metadata.get("kwargs", {}).items() if k != "model"}
-                if params:
-                    obj.params = params
-            if desc := test_node.get("description"):
-                obj.description = desc
+        if params := dbt_test_params(test_node):
+            obj.params = params
+        if desc := test_node.get("description"):
+            obj.description = desc
 
         return obj
+
+    @staticmethod
+    def _tested_node_type(unique_id: str) -> str | None:
+        """The ModelNode type of a resource a data test can check, or None for other resources."""
+        for node_type in ("model", "source", "seed", "snapshot"):
+            if unique_id.startswith(f"{node_type}."):
+                return node_type
+        return None
+
+    @classmethod
+    def _tested_node_ids(cls, test_id: str, test_node: dict, parent_map: dict) -> list[str]:
+        """The resources a data test checks.
+
+        Generic tests name the one they check in ``attached_node`` (manifest v10+, dbt 1.5+), which also
+        picks the right one for tests with several parents such as ``relationships``; older manifests fall
+        back to the last model/source/seed/snapshot parent. A singular test checks every model, source, seed
+        and snapshot it reads, as in live mode.
+
+        dbt leaves ``attached_node`` empty for generic tests on a source, even in manifest v10+, so those use
+        the fallback too. ``parent_map`` lists parents sorted by id, so a ``relationships`` test from a source
+        to a model still lands on the source, but one between two sources may land on the referenced one.
+        Live mode attaches such a test to every parent.
+        """
+        parents = [p for p in parent_map.get(test_id, []) if cls._tested_node_type(p)]
+        if test_node.get("test_metadata") is None:
+            return parents
+        attached = test_node.get("attached_node")
+        if attached and cls._tested_node_type(attached):
+            return [attached]
+        return parents[-1:]
 
     def parse_assertions(
         self, context: DbtRunContext, nodes: dict
@@ -643,10 +718,15 @@ class DbtArtifactProcessor:
                 continue
             test_node = nodes[run["unique_id"]]
 
-            model_node = None
-            for node in context.manifest["parent_map"][run["unique_id"]]:
-                if any(node.startswith(prefix) for prefix in ["model.", "source.", "seed."]):
-                    model_node = node
+            tested_node_ids = self._tested_node_ids(
+                run["unique_id"], test_node, context.manifest["parent_map"]
+            )
+            if not tested_node_ids:
+                # e.g. a singular test that reads no model; its test facet still has the result
+                self.logger.warning(
+                    "Data test %s checks no model, source, seed or snapshot", run["unique_id"]
+                )
+                continue
 
             # test_metadata presence is the canonical dbt discriminator between generic tests
             # (always have test_metadata, regardless of manifest version) and singular tests
@@ -661,7 +741,7 @@ class DbtArtifactProcessor:
                 node_columns = test_node
 
             # Extract severity from config, normalize to lowercase
-            config = test_node.get("config", {})
+            config = test_node.get("config") or {}
             severity = config.get("severity")
             if severity:
                 severity = severity.lower()
@@ -670,21 +750,24 @@ class DbtArtifactProcessor:
             actual = str(failures) if failures is not None else None
             expected = expected_from_test_config(config, severity) if failures is not None else None
 
-            assertions[model_node].append(
-                data_quality_assertions_dataset.Assertion(
-                    assertion=name,
-                    name=test_node.get("name"),
-                    success=True if run["status"] == "pass" else False,
-                    column=get_from_nullable_chain(node_columns, ["kwargs", "column_name"])
-                    or test_node.get("column_name"),
-                    severity=severity,
-                    actual=actual,
-                    expected=expected,
-                )
+            assertion = data_quality_assertions_dataset.Assertion(
+                assertion=name,
+                name=test_node.get("name"),
+                success=True if run["status"] == "pass" else False,
+                column=get_from_nullable_chain(node_columns, ["kwargs", "column_name"])
+                or test_node.get("column_name"),
+                severity=severity,
+                actual=actual,
+                expected=expected,
+                description=test_node.get("description") or None,
+                content=dbt_test_content(test_node, run),
             )
-
-            if not model_node:
-                self.logger.warning(f"Model node connected to test {nodes[run['unique_id']]} not found")
+            if assertion.content:
+                assertion.contentType = "sql"
+            if params := dbt_test_params(test_node):
+                assertion.params = params
+            for tested_node_id in tested_node_ids:
+                assertions[tested_node_id].append(assertion)
         return assertions  # type: ignore
 
     def to_openlineage_events(self, *args, **kwargs) -> DbtRunResult | None:
@@ -829,14 +912,13 @@ class DbtArtifactProcessor:
         has_facets: bool = False,
     ) -> tuple[str, str, dict, dict]:
         """Resolve physical source identifiers or materialized aliases with dataset facets."""
+        namespace, name = self._node_identity(node)
         facets: dict[str, DatasetFacet] = {}
         input_facets: dict[str, InputDatasetFacet] = {}
         if symlink := self._create_dataset_symlink(node):
             facets["symlinks"] = symlink
         if has_facets:
-            facets["dataSource"] = datasource_dataset.DatasourceDatasetFacet(
-                name=self.dataset_namespace, uri=self.dataset_namespace
-            )
+            facets["dataSource"] = datasource_dataset.DatasourceDatasetFacet(name=namespace, uri=namespace)
 
             documentation = node.metadata_node.get("description", "")
             if documentation:
@@ -865,20 +947,64 @@ class DbtArtifactProcessor:
 
             if dbt_model_facet := self._create_dbt_model_dataset_facet(node):
                 facets["dbt_model"] = dbt_model_facet
+        return namespace, name, facets, input_facets
+
+    @staticmethod
+    def _node_table(node: ModelNode) -> str:
         if node.type == "source":
-            table = node.metadata_node.get("identifier") or node.metadata_node["name"]
-        else:
-            table = node.metadata_node["alias"]
-        return (
-            self.dataset_namespace,
-            self._format_dataset_name(
-                node.metadata_node["database"],
-                node.metadata_node["schema"],
-                table,
-            ),
-            facets,
-            input_facets,
-        )
+            return node.metadata_node.get("identifier") or node.metadata_node["name"]
+        return node.metadata_node["alias"]
+
+    def _node_identity(self, node: ModelNode) -> tuple[str, str]:
+        """The namespace and name of the table behind a dbt node."""
+        database = node.metadata_node["database"]
+        if self.adapter_type == Adapter.POLARS:
+            # dbt-polars stores a relation in its configured catalog, else in its database
+            database = (node.metadata_node.get("config") or {}).get("catalog") or database
+        return self._dataset_identity(database, node.metadata_node["schema"], self._node_table(node))
+
+    def _polars_input_identities(
+        self, inputs: Sequence[ModelNode]
+    ) -> dict[tuple[str | None, str | None, str], tuple[str, str] | None]:
+        """Identities of a model's inputs, keyed by how the compiled SQL names them.
+
+        dbt renders a relation with the database of its manifest node, which for dbt-polars can
+        differ from the catalog it is stored in, and the SQL may leave the database out. Looking
+        names up here keeps column lineage on the same datasets as the event's inputs. A name
+        that two inputs in different catalogs share maps to ``None``: it cannot be resolved.
+        """
+        known: dict[tuple[str | None, str | None, str], tuple[str, str] | None] = {}
+        for node in inputs:
+            identity = self._node_identity(node)
+            for database in (node.metadata_node["database"], None):
+                key = (database, node.metadata_node["schema"], self._node_table(node))
+                if known.setdefault(key, identity) != identity:
+                    known[key] = None
+        return known
+
+    def _polars_column_origin(
+        self,
+        known: dict[tuple[str | None, str | None, str], tuple[str, str] | None],
+        database: str | None,
+        schema: str | None,
+        table: str,
+    ) -> tuple[str, str]:
+        """The dataset a column of the compiled SQL comes from, preferring the model's inputs."""
+        key = (database, schema, table)
+        if key not in known:
+            return self._dataset_identity(database, schema, table)
+        identity = known[key]
+        if identity is None:
+            raise ValueError(
+                f"'{'.'.join(filter(None, key))}' names several inputs in different dbt-polars catalogs"
+            )
+        return identity
+
+    def _dataset_identity(self, database: str | None, schema: str | None, table: str) -> tuple[str, str]:
+        """The namespace and name of the table ``database.schema.table`` of a dbt relation."""
+        if self.adapter_type == Adapter.POLARS and self.polars_catalogs:
+            return self.polars_catalogs.dataset_identity(database, schema, table)
+        return self.dataset_namespace, self._format_dataset_name(database, schema, table)
 
     def _create_dataset_symlink(self, node: ModelNode) -> symlinks_dataset.SymlinksDatasetFacet | None:
         """Create an alternate catalog identifier for an Athena dataset.
@@ -1201,6 +1327,11 @@ class DbtArtifactProcessor:
                 return f"arn:aws:glue:{profile['region']}:{profile['role_arn'].split(':')[4]}"
         elif self.adapter_type == Adapter.DUCKDB:
             return f"duckdb://{profile['path']}"
+        elif self.adapter_type == Adapter.POLARS:
+            # Datasets get the namespace of their own catalog (see _dataset_identity);
+            # this is the default catalog's, empty when it is not supported.
+            self.polars_catalogs = parse_polars_profile(profile, getattr(self, "project_dir", None))
+            return self.polars_catalogs.default_namespace
         elif self.adapter_type == Adapter.SPARK:
             port = ""
 
@@ -1334,37 +1465,44 @@ class DbtArtifactProcessor:
             return string[:]
 
     def get_column_lineage(
-        self, namespace: str, compiled_sql: str
+        self, namespace: str, compiled_sql: str, inputs: Sequence[ModelNode] = ()
     ) -> column_lineage_dataset.ColumnLineageDatasetFacet | None:
         """Parse SQL and extract column-level lineage information
 
         Args:
             namespace: The namespace for the column lineage
             compiled_sql: The compiled SQL to parse
+            inputs: The model's inputs; dbt-polars datasets are resolved through them
 
         Returns:
             ColumnLineageDatasetFacet if lineage can be parsed, None otherwise
         """
         try:
             parsed = parse_sql([compiled_sql])
+            known = self._polars_input_identities(inputs) if self.adapter_type == Adapter.POLARS else {}
             fields = {}
             if parsed:
                 for cll_item in parsed.column_lineage:
-                    fields[cll_item.descendant.name] = column_lineage_dataset.Fields(
-                        inputFields=[
-                            column_lineage_dataset.InputField(
-                                namespace=namespace,
-                                name=self._format_dataset_name(
-                                    column_meta.origin.database,
-                                    column_meta.origin.schema,
-                                    column_meta.origin.name,
-                                ),
-                                field=column_meta.name,
+                    input_fields = []
+                    for column_meta in cll_item.lineage:
+                        if not column_meta.origin:
+                            continue
+                        origin = column_meta.origin
+                        if self.adapter_type == Adapter.POLARS:
+                            field_namespace, field_dataset = self._polars_column_origin(
+                                known, origin.database, origin.schema, origin.name
                             )
-                            for column_meta in cll_item.lineage
-                            if column_meta.origin
-                        ],
-                    )
+                        else:
+                            field_namespace = namespace
+                            field_dataset = self._format_dataset_name(
+                                origin.database, origin.schema, origin.name
+                            )
+                        input_fields.append(
+                            column_lineage_dataset.InputField(
+                                namespace=field_namespace, name=field_dataset, field=column_meta.name
+                            )
+                        )
+                    fields[cll_item.descendant.name] = column_lineage_dataset.Fields(inputFields=input_fields)
             if fields:
                 return column_lineage_dataset.ColumnLineageDatasetFacet(fields=fields)
         except Exception as e:
