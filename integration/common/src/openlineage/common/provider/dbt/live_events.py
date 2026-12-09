@@ -211,7 +211,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         the one dataset a generic test checks, or every model/source a singular test reads.
         """
         tested_node_ids = self._tested_node_ids(
-            test_node_id, self._manifest_entry(test_node_id), self.compiled_manifest["parent_map"]
+            test_node_id, self._manifest_entry(test_node_id), self.compiled_manifest.get("parent_map") or {}
         )
         return [
             self.node_to_dataset(node=model_node, has_facets=True)

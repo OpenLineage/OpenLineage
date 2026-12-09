@@ -1440,6 +1440,16 @@ class TestTestedNodes:
         assert (None if datasets is None else [d.name for d in datasets]) == expected
         assert list(live_processor._extraction_errors) == [missing]
 
+    def test_live_mode_manifest_without_parent_map(self, live_processor):
+        manifest, names = self._live_manifest(_generic_test("ref('orders')", ORDERS_MODEL), [ORDERS_MODEL])
+        del manifest["parent_map"]
+        live_processor._compiled_manifest = manifest
+
+        datasets = live_processor._get_attached_datasets(self.TEST_ID)
+
+        assert [d.name for d in datasets] == [names[ORDERS_MODEL]]
+        assert not live_processor._extraction_errors
+
 
 class TestDataTestFacetFields:
     """The dataQualityAssertions and test facets carry every field dbt has for a data test."""
