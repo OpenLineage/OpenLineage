@@ -1687,25 +1687,6 @@ class TestDataTestFacetFields:
         assertion = aggregate.inputs[0].facets["dataQualityAssertions"].assertions[0]
         assert assertion.name == "test.project.assert_positive_amounts"
 
-    def test_root_project_test_on_a_package_model_is_not_prefixed(self, processor):
-        tests = {
-            "test.pkg_a.is_even_events_n": {
-                "name": "is_even_events_n",
-                "package_name": "pkg_a",
-                "test_metadata": {"name": "is_even", "namespace": None, "kwargs": {"column_name": "n"}},
-                "depends_on": {"macros": ["macro.project.test_is_even"]},
-                "attached_node": "model.project.orders",
-                "config": {},
-            }
-        }
-        results = [{"unique_id": "test.pkg_a.is_even_events_n", "status": "pass"}]
-        ctx, nodes = self._context(tests, results, {"test.pkg_a.is_even_events_n": ["model.project.orders"]})
-        ctx.manifest["metadata"] = {"project_name": "project"}
-
-        assertion = processor.parse_assertions(ctx, nodes)["model.project.orders"][0]
-
-        assert assertion.assertion == "is_even"
-
 
 def _generic_test(name, namespace=None, macros=None, package_name="project", **node):
     test_node = {
@@ -1790,46 +1771,30 @@ def _generic_test(name, namespace=None, macros=None, package_name="project", **n
             "dbt_utils.accepted_range",
             id="malformed-macro-ids-are-ignored",
         ),
-        # The project's own tests
+        # The project's own tests carry its name, so they are not confused with dbt Core's.
         pytest.param(
-            _generic_test("is_even", macros=["macro.project.test_is_even"]), "is_even", id="project-own-test"
-        ),
-    ],
-)
-def test_dbt_test_type(test_node, expected):
-    assert dbt_test_type(test_node) == expected
-
-
-@pytest.mark.parametrize(
-    "test_node, root_project, expected",
-    [
-        pytest.param(
-            _generic_test("my_check", macros=["macro.pkg_a.test_my_check"], package_name="pkg_a"),
-            "project",
-            "pkg_a.my_check",
-            id="package-model-uses-its-package-test",
+            _generic_test("is_even", macros=["macro.project.test_is_even"]),
+            "project.is_even",
+            id="project-own-test",
         ),
         pytest.param(
             _generic_test("is_even", macros=["macro.project.test_is_even"], package_name="pkg_a"),
-            "project",
-            "is_even",
-            id="package-model-uses-root-project-test",
+            "project.is_even",
+            id="project-test-on-a-package-model",
         ),
         pytest.param(
-            _generic_test("my_check", macros=["macro.pkg_a.test_my_check"], package_name="pkg_a"),
-            None,
-            "my_check",
-            id="without-root-project-the-declaring-package-stands-in",
+            _generic_test("not_null", macros=["macro.project.test_not_null"]),
+            "project.not_null",
+            id="project-overrides-core-test",
         ),
-        # Several test_<name> macros: the one dbt resolves wins.
+        # Several test_<name> macros: the one dbt resolves first wins.
         pytest.param(
             _generic_test(
                 "accepted_range",
                 macros=["macro.dbt_utils.test_accepted_range", "macro.project.test_accepted_range"],
             ),
-            "project",
-            "accepted_range",
-            id="root-project-override-wins-over-the-package-it-calls",
+            "project.accepted_range",
+            id="declaring-package-override-wins-over-the-package-it-calls",
         ),
         pytest.param(
             _generic_test(
@@ -1837,57 +1802,18 @@ def test_dbt_test_type(test_node, expected):
                 "dbt_utils",
                 ["macro.project.test_accepted_range", "macro.dbt_utils.test_accepted_range"],
             ),
-            "project",
             "dbt_utils.accepted_range",
             id="written-prefix-wins",
         ),
         pytest.param(
             _generic_test("unique", macros=["macro.dbt.test_unique", "macro.my_pkg.test_unique"]),
-            "project",
             "my_pkg.unique",
-            id="installed-package-wins-over-dbt-core",
+            id="package-wins-over-dbt-core",
         ),
     ],
 )
-def test_dbt_test_type_with_root_project(test_node, root_project, expected):
-    assert dbt_test_type(test_node, root_project) == expected
-
-
-# What dbt writes: project_id is the md5 of the root project's name, here "project".
-_PROJECT_ID_MANIFEST = {
-    "metadata": {"project_id": "46f86faa6bbf9ac94a7e459509a20ed0"},
-    "nodes": {
-        "model.pkg_a.events": {"package_name": "pkg_a"},
-        "model.project.orders": {"package_name": "project"},
-    },
-    "macros": {"macro.dbt_utils.test_accepted_range": {"package_name": "dbt_utils"}},
-}
-
-
-@pytest.mark.parametrize(
-    "manifest, dbt_project_name, expected",
-    [
-        pytest.param(
-            {"metadata": {"project_name": "from_manifest"}}, "from_yml", "from_manifest", id="manifest"
-        ),
-        pytest.param({"metadata": {}}, "from_yml", "from_yml", id="dbt-project-yml"),
-        pytest.param({}, None, None, id="unknown"),
-        # dbt Cloud and other artifact-only runs before dbt 1.8: the package whose md5 is the project_id.
-        pytest.param(_PROJECT_ID_MANIFEST, None, "project", id="project-id"),
-        pytest.param(_PROJECT_ID_MANIFEST, "from_yml", "from_yml", id="dbt-project-yml-before-project-id"),
-        pytest.param(
-            {**_PROJECT_ID_MANIFEST, "metadata": {"project_id": "0" * 32}},
-            None,
-            None,
-            id="project-id-unmatched",
-        ),
-    ],
-)
-def test_root_project_name(manifest, dbt_project_name, expected):
-    processor = DbtArtifactProcessor(producer="p", job_namespace="ns")
-    processor.dbt_project_name = dbt_project_name
-
-    assert processor._root_project_name(manifest) == expected
+def test_dbt_test_type(test_node, expected):
+    assert dbt_test_type(test_node) == expected
 
 
 def test_dbt_test_content_is_none_when_empty():

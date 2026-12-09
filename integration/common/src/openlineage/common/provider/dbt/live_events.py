@@ -244,7 +244,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         expected = expected_from_test_config(config, severity) if num_failures is not None else None
 
         assertion = dq.Assertion(
-            assertion=dbt_test_type(manifest_test_node, self._root_project_name(self.compiled_manifest)),
+            assertion=dbt_test_type(manifest_test_node),
             # The unique_id stands in for a name, as in the test facet, so both facets join on it.
             name=manifest_test_node.get("name") or node_id,
             success=success,
@@ -299,7 +299,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
             name=test_node.get("name") or test_node_id,
             status="pass" if success else "fail",
             severity=severity,
-            type=dbt_test_type(test_node, self._root_project_name(self.compiled_manifest)),
+            type=dbt_test_type(test_node),
             content=compiled_sql or dbt_test_content(test_node),
         )
         if test_execution.content:

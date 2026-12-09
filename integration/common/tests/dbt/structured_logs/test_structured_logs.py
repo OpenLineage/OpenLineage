@@ -3150,26 +3150,6 @@ class TestLiveTestDescription:
 
         assert execution.name == assertion.name == self.SINGULAR_ID
 
-    @pytest.mark.parametrize(
-        "macro, expected",
-        [
-            # The root project's name comes from dbt_project.yml: jaffle_shop.
-            pytest.param("macro.jaffle_shop.test_is_even", "is_even", id="root-project-test"),
-            pytest.param("macro.pkg_a.test_is_even", "pkg_a.is_even", id="package-own-test"),
-        ],
-    )
-    def test_test_on_a_package_model_is_classified_against_the_root_project(self, processor, macro, expected):
-        self._add(
-            processor,
-            "test.pkg_a.t",
-            name="t",
-            package_name="pkg_a",
-            test_metadata={"name": "is_even", "namespace": None},
-            depends_on={"macros": [macro]},
-        )
-
-        assert processor._get_assertion("test.pkg_a.t", success=True).assertion == expected
-
     def test_generic_test_has_no_singular_test_facet(self, processor):
         self._add(processor, "test.project.t", name="t", test_metadata={"name": "not_null"}, config={})
 

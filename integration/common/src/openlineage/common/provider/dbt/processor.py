@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import collections
 import datetime
-import hashlib
 import json
 import logging
 from abc import abstractmethod
@@ -140,44 +139,39 @@ def dbt_test_params(test_node: dict) -> dict[str, Any]:
     return {k: v for k, v in kwargs.items() if k != "model"}
 
 
-def dbt_test_type(test_node: dict, root_project: str | None = None) -> str:
+def dbt_test_type(test_node: dict) -> str:
     """The classification of a dbt test, for ``Assertion.assertion`` and ``TestExecution.type``.
 
-    Generic tests use their test name, prefixed with the installed package that defines it
-    (``not_null``, ``dbt_utils.accepted_range``). dbt Core's tests and the root project's own are not
-    prefixed, whichever package declares the test. Without ``root_project`` the package that declares the
-    test stands in for it. Singular tests (plain SQL files) are ``singular``; their name is in ``name``.
+    Generic tests use their test name, prefixed with the package that defines it: an installed package
+    (``dbt_utils.accepted_range``) or the project itself (``jaffle_shop.is_even``). dbt Core's tests are not
+    prefixed (``not_null``). Singular tests (plain SQL files) are ``singular``; their name is in ``name``.
     """
     test_metadata = test_node.get("test_metadata")
     if not test_metadata:
         return "singular"
     name = test_metadata["name"]
-    namespace = test_metadata.get("namespace")
-    own_project = root_project or test_node.get("package_name")
-    package = _dbt_test_macro_package(test_node, name, namespace, own_project) or namespace
-    if package and package not in ("dbt", own_project):
+    package = _dbt_test_macro_package(test_node, name) or test_metadata.get("namespace")
+    if package and package != "dbt":
         return f"{package}.{name}"
     return name
 
 
-def _dbt_test_macro_package(
-    test_node: dict, test_name: str, namespace: str | None, root_project: str | None
-) -> str | None:
+def _dbt_test_macro_package(test_node: dict, test_name: str) -> str | None:
     """The package whose ``test_<name>`` macro a generic test runs, from the node's macro dependencies.
 
-    dbt finds an installed package's generic test whether or not the YAML writes its package prefix, so the
-    prefix (``test_metadata.namespace``) alone does not tell where the test comes from. The macro does.
+    dbt finds a generic test whether or not the YAML writes its package prefix, so the prefix
+    (``test_metadata.namespace``) alone does not tell where the test comes from. The macro does.
 
     When several packages' ``test_<name>`` macros are listed, e.g. a project's test that calls the package
-    test it overrides, the one dbt resolves wins: the written prefix, then the root project, then an
-    installed package before dbt Core.
+    test it overrides, the one dbt resolves first wins: the written prefix, then the package that declares
+    the test, then any other package before dbt Core.
     """
     packages = []
     for macro_id in (test_node.get("depends_on") or {}).get("macros") or []:
         parts = macro_id.split(".")
         if len(parts) == 3 and parts[0] == "macro" and parts[1] and parts[2] == f"test_{test_name}":
             packages.append(parts[1])
-    for preferred in (namespace, root_project):
+    for preferred in ((test_node.get("test_metadata") or {}).get("namespace"), test_node.get("package_name")):
         if preferred and preferred in packages:
             return preferred
     return next((p for p in packages if p != "dbt"), packages[0] if packages else None)
@@ -252,8 +246,6 @@ class DbtRunContext:
 
 class DbtArtifactProcessor:
     should_raise_on_unsupported_command = True
-    # The root dbt project's name from dbt_project.yml, when the processor reads it.
-    dbt_project_name: str | None = None
 
     def __init__(
         self,
@@ -290,33 +282,6 @@ class DbtArtifactProcessor:
         # Populated by parse(); retained so manifest-declared exposures can be indexed
         # and attached to the datasets they depend on.
         self.manifest: dict[str, Any] = {}
-
-    def _root_project_name(self, manifest: dict | None) -> str | None:
-        """The root dbt project's name, None when it can't be told.
-
-        From the manifest's ``project_name`` (dbt 1.8+), else ``dbt_project.yml`` when the processor reads
-        it, else the manifest's package whose md5 is the manifest's ``project_id``, as dbt computes it.
-        """
-        manifest = manifest or {}
-        metadata = manifest.get("metadata") or {}
-        if name := metadata.get("project_name") or self.dbt_project_name:
-            return name
-        project_id = metadata.get("project_id")
-        if not project_id:
-            return None
-        packages = {
-            node.get("package_name")
-            for resources in ("nodes", "sources", "macros")
-            for node in (manifest.get(resources) or {}).values()
-        }
-        return next(
-            (
-                p
-                for p in packages
-                if p and hashlib.md5(p.encode(), usedforsecurity=False).hexdigest() == project_id
-            ),
-            None,
-        )
 
     @property
     def dbt_run_metadata(self):
@@ -647,7 +612,6 @@ class DbtArtifactProcessor:
 
         # Emit per-test events with TestRunFacet
         parent_map = context.manifest.get("parent_map", {})
-        root_project = self._root_project_name(context.manifest)
         for run in context.run_results["results"]:
             if not run["unique_id"].startswith("test."):
                 continue
@@ -663,7 +627,7 @@ class DbtArtifactProcessor:
                 continue
 
             inputs = self._resolve_test_inputs(run["unique_id"], parent_map, manifest_nodes)
-            test_obj = self._build_test_execution(run, test_node, inputs, root_project)
+            test_obj = self._build_test_execution(run, test_node, inputs)
 
             # A test run "succeeds" (does not block the pipeline) when status is
             # "pass" or "warn". The warn/error severity distinction is captured in
@@ -728,7 +692,6 @@ class DbtArtifactProcessor:
         run: dict,
         test_node: dict,
         inputs: list[InputDataset],
-        root_project: str | None = None,
     ) -> test_run.TestExecution:
         """Build a TestExecution from a run result and its manifest node.
 
@@ -743,7 +706,7 @@ class DbtArtifactProcessor:
             name=test_node.get("name") or run["unique_id"],
             status="pass" if run["status"] == "pass" else "fail",
             severity=severity,
-            type=dbt_test_type(test_node, root_project),
+            type=dbt_test_type(test_node),
             content=dbt_test_content(test_node, run),
         )
         if obj.content:
@@ -797,7 +760,6 @@ class DbtArtifactProcessor:
         self, context: DbtRunContext, nodes: dict
     ) -> dict[str, list[data_quality_assertions_dataset.Assertion]]:
         assertions = collections.defaultdict(list)
-        root_project = self._root_project_name(context.manifest)
         for run in context.run_results["results"]:
             if not run["unique_id"].startswith("test."):
                 continue
@@ -821,7 +783,7 @@ class DbtArtifactProcessor:
             expected = expected_from_test_config(config, severity) if failures is not None else None
 
             assertion = data_quality_assertions_dataset.Assertion(
-                assertion=dbt_test_type(test_node, root_project),
+                assertion=dbt_test_type(test_node),
                 # The unique_id stands in for a name, as in the test facet, so both facets join on it.
                 name=test_node.get("name") or run["unique_id"],
                 success=True if run["status"] == "pass" else False,

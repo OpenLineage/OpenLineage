@@ -126,7 +126,7 @@ Both facets describe a test the same way:
 
 | Assertion field | `TestExecution` field | Value |
 |---|---|---|
-| `assertion` | `type` | The generic test's name, prefixed with the installed package that defines it (`dbt_utils.accepted_range`) whether or not the YAML writes the prefix; dbt Core's tests and the root project's own are not prefixed (`not_null`), even on a package's models. `singular` for singular tests. |
+| `assertion` | `type` | `<package>.<test>` for a generic test, where `<package>` defines it: an installed package (`dbt_utils.accepted_range`) or the project itself (`jaffle_shop.is_even`), whether or not the YAML writes the prefix. dbt Core's tests have no prefix (`not_null`). Package and test names can't contain dots, so the value splits on its first dot. `singular` for singular tests. |
 | `name` | `name` | The test's name in dbt, e.g. `not_null_orders_id` or `assert_positive_amounts`. A singular test's `unique_id` is the job name of its run; generic tests have no run of their own in the Artifact Processor. |
 | `success` | `status` | `true` / `pass` only when dbt reports the test as passed. |
 | `severity` | `severity` | The configured severity in lower case, `error` when not set. |
@@ -134,7 +134,7 @@ Both facets describe a test the same way:
 | `description`, `content` (`contentType: sql`), `params` | same | The test's description, its compiled SQL, and the generic test's arguments. |
 
 :::info Changed in 1.56.0
-Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, package tests had no package prefix, and `dataQualityAssertions` left `severity` empty when it was not configured. Use `name` to identify a test.
+Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, generic tests from installed packages or the project had no package prefix, and `dataQualityAssertions` left `severity` empty when it was not configured. Use `name` to identify a test.
 :::
 
 ## Passing Parent Context from External Orchestrators
