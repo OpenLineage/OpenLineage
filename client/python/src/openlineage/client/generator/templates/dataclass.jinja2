@@ -54,7 +54,7 @@ class {{ class_name }}:
     pass
 {%- endif %}
 {#- schemaURL & producer are special cases for fields -#}
-{%- for field in fields if field.name not in [private_prefix+'schemaURL', private_prefix+'producer'] -%}
+{%- for field in fields | sort(attribute="required", reverse=True) if field.name not in [private_prefix+'schemaURL', private_prefix+'producer'] -%}
     {#-
         in main generation script we don't translate these types into string
         so we can use original types for generating validators
