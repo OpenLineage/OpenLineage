@@ -121,7 +121,7 @@ export const Producers: Array<Partner> = [
     org: "Prefect",
     full_name: "Prefect",
     description:
-      "OpenLineage-Prefect leverages the OpenLineage Python Client to collect, adapt and emit standard run-level information plus deployment, version, parent-run, and dataset information.",
+      "OpenLineage-Prefect leverages the OpenLineage Python Client to collect, adapt and emit standard run-level information plus deployment, version, parent-run, and dataset information. Note: experimental and in active development.",
     docs_url: "https://openlineage.io/docs/integrations/prefect/",
     org_url: "https://github.com/PrefectHQ/prefect",
   },
