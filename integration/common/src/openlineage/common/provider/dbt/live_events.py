@@ -237,7 +237,6 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
     ) -> dq.Assertion | None:
         """The assertion of a data test; ``compiled_sql`` is the SQL it ran, when captured during the run."""
         manifest_test_node = self.compiled_manifest["nodes"][node_id]
-        node_columns = manifest_test_node.get("test_metadata") or manifest_test_node
         config = manifest_test_node.get("config") or {}
         severity = dbt_test_severity(manifest_test_node)
 
@@ -245,10 +244,11 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         expected = expected_from_test_config(config, severity) if num_failures is not None else None
 
         assertion = dq.Assertion(
-            assertion=dbt_test_type(manifest_test_node),
-            name=manifest_test_node.get("name"),
+            assertion=dbt_test_type(manifest_test_node, self._root_project_name(self.compiled_manifest)),
+            # The unique_id stands in for a name, as in the test facet, so both facets join on it.
+            name=manifest_test_node.get("name") or node_id,
             success=success,
-            column=get_from_nullable_chain(node_columns, ["kwargs", "column_name"])
+            column=get_from_nullable_chain(manifest_test_node, ["test_metadata", "kwargs", "column_name"])
             or manifest_test_node.get("column_name"),
             severity=severity,
             actual=actual,
@@ -299,7 +299,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
             name=test_node.get("name") or test_node_id,
             status="pass" if success else "fail",
             severity=severity,
-            type=dbt_test_type(test_node),
+            type=dbt_test_type(test_node, self._root_project_name(self.compiled_manifest)),
             content=compiled_sql or dbt_test_content(test_node),
         )
         if test_execution.content:

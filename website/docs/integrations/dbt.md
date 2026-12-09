@@ -126,7 +126,7 @@ Both facets describe a test the same way:
 
 | Assertion field | `TestExecution` field | Value |
 |---|---|---|
-| `assertion` | `type` | The generic test's name, prefixed with the installed package that defines it (`dbt_utils.accepted_range`) whether or not the YAML writes the prefix; dbt Core's tests and the project's own are not prefixed (`not_null`). `singular` for singular tests. |
+| `assertion` | `type` | The generic test's name, prefixed with the installed package that defines it (`dbt_utils.accepted_range`) whether or not the YAML writes the prefix; dbt Core's tests and the root project's own are not prefixed (`not_null`), even on a package's models. `singular` for singular tests. |
 | `name` | `name` | The test's name in dbt, e.g. `not_null_orders_id` or `assert_positive_amounts`. A singular test's `unique_id` is the job name of its run; generic tests have no run of their own in the Artifact Processor. |
 | `success` | `status` | `true` / `pass` only when dbt reports the test as passed. |
 | `severity` | `severity` | The configured severity in lower case, `error` when not set. |

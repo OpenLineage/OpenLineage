@@ -16,6 +16,7 @@ from openlineage.common.provider.dbt.processor import (
     DbtArtifactProcessor,
     DbtRunContext,
     ModelNode,
+    dbt_test_content,
     dbt_test_severity,
     dbt_test_type,
 )
@@ -1677,9 +1678,33 @@ class TestDataTestFacetFields:
             tests, results, {"test.project.assert_positive_amounts": ["model.project.orders"]}
         )
 
-        per_test = [e for e in processor.parse_test(ctx, nodes).completes if e.job.name.startswith("test.")]
+        events = processor.parse_test(ctx, nodes)
 
-        assert per_test[0].run.facets["test"].tests[0].name == "test.project.assert_positive_amounts"
+        # Both facets fall back to the unique_id, so they still join on name.
+        per_test = next(e for e in events.completes if e.job.name.startswith("test."))
+        aggregate = next(e for e in events.completes if not e.job.name.startswith("test."))
+        assert per_test.run.facets["test"].tests[0].name == "test.project.assert_positive_amounts"
+        assertion = aggregate.inputs[0].facets["dataQualityAssertions"].assertions[0]
+        assert assertion.name == "test.project.assert_positive_amounts"
+
+    def test_root_project_test_on_a_package_model_is_not_prefixed(self, processor):
+        tests = {
+            "test.pkg_a.is_even_events_n": {
+                "name": "is_even_events_n",
+                "package_name": "pkg_a",
+                "test_metadata": {"name": "is_even", "namespace": None, "kwargs": {"column_name": "n"}},
+                "depends_on": {"macros": ["macro.project.test_is_even"]},
+                "attached_node": "model.project.orders",
+                "config": {},
+            }
+        }
+        results = [{"unique_id": "test.pkg_a.is_even_events_n", "status": "pass"}]
+        ctx, nodes = self._context(tests, results, {"test.pkg_a.is_even_events_n": ["model.project.orders"]})
+        ctx.manifest["metadata"] = {"project_name": "project"}
+
+        assertion = processor.parse_assertions(ctx, nodes)["model.project.orders"][0]
+
+        assert assertion.assertion == "is_even"
 
 
 def _generic_test(name, namespace=None, macros=None, package_name="project", **node):
@@ -1753,7 +1778,14 @@ def _generic_test(name, namespace=None, macros=None, package_name="project", **n
         ),
         pytest.param(
             _generic_test(
-                "accepted_range", "dbt_utils", ["dbt_utils.test_accepted_range", "test_accepted_range"]
+                "accepted_range",
+                "dbt_utils",
+                [
+                    "dbt_utils.test_accepted_range",
+                    "test_accepted_range",
+                    "foo.other_pkg.test_accepted_range",
+                    "macro..test_accepted_range",
+                ],
             ),
             "dbt_utils.accepted_range",
             id="malformed-macro-ids-are-ignored",
@@ -1766,6 +1798,82 @@ def _generic_test(name, namespace=None, macros=None, package_name="project", **n
 )
 def test_dbt_test_type(test_node, expected):
     assert dbt_test_type(test_node) == expected
+
+
+@pytest.mark.parametrize(
+    "test_node, root_project, expected",
+    [
+        pytest.param(
+            _generic_test("my_check", macros=["macro.pkg_a.test_my_check"], package_name="pkg_a"),
+            "project",
+            "pkg_a.my_check",
+            id="package-model-uses-its-package-test",
+        ),
+        pytest.param(
+            _generic_test("is_even", macros=["macro.project.test_is_even"], package_name="pkg_a"),
+            "project",
+            "is_even",
+            id="package-model-uses-root-project-test",
+        ),
+        pytest.param(
+            _generic_test("my_check", macros=["macro.pkg_a.test_my_check"], package_name="pkg_a"),
+            None,
+            "my_check",
+            id="without-root-project-the-declaring-package-stands-in",
+        ),
+        # Several test_<name> macros: the one dbt resolves wins.
+        pytest.param(
+            _generic_test(
+                "accepted_range",
+                macros=["macro.dbt_utils.test_accepted_range", "macro.project.test_accepted_range"],
+            ),
+            "project",
+            "accepted_range",
+            id="root-project-override-wins-over-the-package-it-calls",
+        ),
+        pytest.param(
+            _generic_test(
+                "accepted_range",
+                "dbt_utils",
+                ["macro.project.test_accepted_range", "macro.dbt_utils.test_accepted_range"],
+            ),
+            "project",
+            "dbt_utils.accepted_range",
+            id="written-prefix-wins",
+        ),
+        pytest.param(
+            _generic_test("unique", macros=["macro.dbt.test_unique", "macro.my_pkg.test_unique"]),
+            "project",
+            "my_pkg.unique",
+            id="installed-package-wins-over-dbt-core",
+        ),
+    ],
+)
+def test_dbt_test_type_with_root_project(test_node, root_project, expected):
+    assert dbt_test_type(test_node, root_project) == expected
+
+
+@pytest.mark.parametrize(
+    "manifest, dbt_project_name, expected",
+    [
+        pytest.param(
+            {"metadata": {"project_name": "from_manifest"}}, "from_yml", "from_manifest", id="manifest"
+        ),
+        pytest.param({"metadata": {}}, "from_yml", "from_yml", id="dbt-project-yml"),
+        pytest.param({}, None, None, id="unknown"),
+    ],
+)
+def test_root_project_name(manifest, dbt_project_name, expected):
+    processor = DbtArtifactProcessor(producer="p", job_namespace="ns")
+    processor.dbt_project_name = dbt_project_name
+
+    assert processor._root_project_name(manifest) == expected
+
+
+def test_dbt_test_content_is_none_when_empty():
+    assert (
+        dbt_test_content({"compiled_code": "", "raw_code": "", "raw_sql": ""}, {"compiled_code": ""}) is None
+    )
 
 
 @pytest.mark.parametrize(
