@@ -1853,6 +1853,17 @@ def test_dbt_test_type_with_root_project(test_node, root_project, expected):
     assert dbt_test_type(test_node, root_project) == expected
 
 
+# What dbt writes: project_id is the md5 of the root project's name, here "project".
+_PROJECT_ID_MANIFEST = {
+    "metadata": {"project_id": "46f86faa6bbf9ac94a7e459509a20ed0"},
+    "nodes": {
+        "model.pkg_a.events": {"package_name": "pkg_a"},
+        "model.project.orders": {"package_name": "project"},
+    },
+    "macros": {"macro.dbt_utils.test_accepted_range": {"package_name": "dbt_utils"}},
+}
+
+
 @pytest.mark.parametrize(
     "manifest, dbt_project_name, expected",
     [
@@ -1861,6 +1872,15 @@ def test_dbt_test_type_with_root_project(test_node, root_project, expected):
         ),
         pytest.param({"metadata": {}}, "from_yml", "from_yml", id="dbt-project-yml"),
         pytest.param({}, None, None, id="unknown"),
+        # dbt Cloud and other artifact-only runs before dbt 1.8: the package whose md5 is the project_id.
+        pytest.param(_PROJECT_ID_MANIFEST, None, "project", id="project-id"),
+        pytest.param(_PROJECT_ID_MANIFEST, "from_yml", "from_yml", id="dbt-project-yml-before-project-id"),
+        pytest.param(
+            {**_PROJECT_ID_MANIFEST, "metadata": {"project_id": "0" * 32}},
+            None,
+            None,
+            id="project-id-unmatched",
+        ),
     ],
 )
 def test_root_project_name(manifest, dbt_project_name, expected):

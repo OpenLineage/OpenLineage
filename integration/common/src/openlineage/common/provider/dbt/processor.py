@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import hashlib
 import json
 import logging
 from abc import abstractmethod
@@ -291,8 +292,31 @@ class DbtArtifactProcessor:
         self.manifest: dict[str, Any] = {}
 
     def _root_project_name(self, manifest: dict | None) -> str | None:
-        """The root dbt project's name: the manifest's (dbt 1.8+), else the one from dbt_project.yml."""
-        return ((manifest or {}).get("metadata") or {}).get("project_name") or self.dbt_project_name
+        """The root dbt project's name, None when it can't be told.
+
+        From the manifest's ``project_name`` (dbt 1.8+), else ``dbt_project.yml`` when the processor reads
+        it, else the manifest's package whose md5 is the manifest's ``project_id``, as dbt computes it.
+        """
+        manifest = manifest or {}
+        metadata = manifest.get("metadata") or {}
+        if name := metadata.get("project_name") or self.dbt_project_name:
+            return name
+        project_id = metadata.get("project_id")
+        if not project_id:
+            return None
+        packages = {
+            node.get("package_name")
+            for resources in ("nodes", "sources", "macros")
+            for node in (manifest.get(resources) or {}).values()
+        }
+        return next(
+            (
+                p
+                for p in packages
+                if p and hashlib.md5(p.encode(), usedforsecurity=False).hexdigest() == project_id
+            ),
+            None,
+        )
 
     @property
     def dbt_run_metadata(self):
@@ -623,6 +647,7 @@ class DbtArtifactProcessor:
 
         # Emit per-test events with TestRunFacet
         parent_map = context.manifest.get("parent_map", {})
+        root_project = self._root_project_name(context.manifest)
         for run in context.run_results["results"]:
             if not run["unique_id"].startswith("test."):
                 continue
@@ -638,9 +663,7 @@ class DbtArtifactProcessor:
                 continue
 
             inputs = self._resolve_test_inputs(run["unique_id"], parent_map, manifest_nodes)
-            test_obj = self._build_test_execution(
-                run, test_node, inputs, self._root_project_name(context.manifest)
-            )
+            test_obj = self._build_test_execution(run, test_node, inputs, root_project)
 
             # A test run "succeeds" (does not block the pipeline) when status is
             # "pass" or "warn". The warn/error severity distinction is captured in
