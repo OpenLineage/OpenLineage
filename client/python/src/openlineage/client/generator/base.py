@@ -130,6 +130,25 @@ def load_specs(base_spec_location: pathlib.Path, facets_spec_location: pathlib.P
     return locations
 
 
+def _rewrite_base_spec_refs(obj: Any, base_id: str, base_filename: str) -> Any:
+    """Rewrite remote $ref links pointing at the base spec to local file references."""
+    if isinstance(obj, dict):
+        rewritten = {}
+        for key, value in obj.items():
+            if (
+                key == "$ref"
+                and isinstance(value, str)
+                and (value == base_id or value.startswith(f"{base_id}#"))
+            ):
+                rewritten[key] = base_filename + value[len(base_id) :]
+            else:
+                rewritten[key] = _rewrite_base_spec_refs(value, base_id, base_filename)
+        return rewritten
+    if isinstance(obj, list):
+        return [_rewrite_base_spec_refs(item, base_id, base_filename) for item in obj]
+    return obj
+
+
 def parse_and_generate(
     locations: list[pathlib.Path], extra_template_data: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -145,80 +164,75 @@ def parse_and_generate(
         dependent_required_template_data,
     )
 
+    base_filename = locations[0].name if locations else None
+    base_id = BASE_IDS.get(base_filename) if base_filename else None
+
     current_dir = pathlib.Path.cwd()
     with tempfile.TemporaryDirectory() as tmp:
         tmp_directory = pathlib.Path(tmp).resolve()
-        for location in locations:
+        for index, location in enumerate(locations):
             tmp_location = (tmp_directory / location.name).resolve()
-            tmp_location.write_text(location.read_text())
+            text = location.read_text()
+            if index > 0 and base_id and base_filename:
+                spec = json.loads(text)
+                text = json.dumps(_rewrite_base_spec_refs(spec, base_id, base_filename))
+            tmp_location.write_text(text)
             temporary_locations.append(tmp_location)
 
         os.chdir(tmp_directory)
-        # first parse OpenLineage.json
-        parser = JsonSchemaParser(
-            source=temporary_locations[:1],
-            data_model_type=NEW_MODEL,
-            data_model_root_type=DATA_MODELS_TYPES.root_model,
-            data_model_field_type=DATA_MODELS_TYPES.field_model,
-            data_type_manager_type=DATA_MODELS_TYPES.data_type_manager,
-            dump_resolve_reference_action=DATA_MODELS_TYPES.dump_resolve_reference_action,
-            special_field_name_prefix="",
-            use_schema_description=True,
-            field_constraints=True,
-            enum_field_as_literal=LiteralType.One,
-            keyword_only=True,
-            use_one_literal_as_default=True,
-            allow_remote_refs=True,
-            use_union_operator=True,
-            use_standard_collections=True,
-            base_class="openlineage.client.utils.RedactMixin",
-            class_name="ClassToBeSkipped",
-            use_field_description=True,
-            field_extra_keys={"example"},
-            use_double_quotes=True,
-            keep_model_order=True,
-            custom_template_dir=TEMPLATES_LOCATION,
-            extra_template_data=extra_template_data,
-            additional_imports=[
-                "typing.ClassVar",
-                "typing.Any",
-                "typing.cast",
-                "openlineage.client.constants.DEFAULT_PRODUCER",
-                "openlineage.client.utils.add_additional_properties",
-                "openlineage.client.utils.reduce_with_additional_properties",
-            ],
-        )
+        try:
+            parser = JsonSchemaParser(
+                source=temporary_locations,
+                data_model_type=NEW_MODEL,
+                data_model_root_type=DATA_MODELS_TYPES.root_model,
+                data_model_field_type=DATA_MODELS_TYPES.field_model,
+                data_type_manager_type=DATA_MODELS_TYPES.data_type_manager,
+                dump_resolve_reference_action=DATA_MODELS_TYPES.dump_resolve_reference_action,
+                special_field_name_prefix="",
+                use_schema_description=True,
+                field_constraints=True,
+                enum_field_as_literal=LiteralType.One,
+                keyword_only=True,
+                use_one_literal_as_default=True,
+                allow_remote_refs=True,
+                use_union_operator=True,
+                use_standard_collections=True,
+                base_class="openlineage.client.utils.RedactMixin",
+                class_name="ClassToBeSkipped",
+                use_field_description=True,
+                field_extra_keys={"example"},
+                use_double_quotes=True,
+                keep_model_order=True,
+                custom_template_dir=TEMPLATES_LOCATION,
+                extra_template_data=extra_template_data,
+                additional_imports=[
+                    "typing.ClassVar",
+                    "typing.Any",
+                    "typing.cast",
+                    "openlineage.client.constants.DEFAULT_PRODUCER",
+                    "openlineage.client.utils.add_additional_properties",
+                    "openlineage.client.utils.reduce_with_additional_properties",
+                ],
+            )
 
-        # keep information about uuid and date-time formats
-        # this is going to be changed back to str type hint in jinja template
-        data_type_manager = parser.data_type_manager
-        uuid_type = copy.deepcopy(data_type_manager.type_map[Types.uuid])
-        uuid_type.type = "uuid"
-        data_type_manager.type_map[Types.uuid] = uuid_type
+            # keep information about uuid and date-time formats
+            # this is going to be changed back to str type hint in jinja template
+            data_type_manager = parser.data_type_manager
+            uuid_type = copy.deepcopy(data_type_manager.type_map[Types.uuid])
+            uuid_type.type = "uuid"
+            data_type_manager.type_map[Types.uuid] = uuid_type
 
-        date_time_type = copy.deepcopy(data_type_manager.type_map[Types.date_time])
-        date_time_type.type = "date-time"
-        data_type_manager.type_map[Types.date_time] = date_time_type
+            date_time_type = copy.deepcopy(data_type_manager.type_map[Types.date_time])
+            date_time_type.type = "date-time"
+            data_type_manager.type_map[Types.date_time] = date_time_type
 
-        uri_type = copy.deepcopy(data_type_manager.type_map[Types.date_time])
-        uri_type.type = "uri"
-        data_type_manager.type_map[Types.uri] = uri_type
+            uri_type = copy.deepcopy(data_type_manager.type_map[Types.date_time])
+            uri_type.type = "uri"
+            data_type_manager.type_map[Types.uri] = uri_type
 
-        parser.parse(format_=False)
-
-        # parse rest of spec
-        parser.source = temporary_locations[1:]
-
-        # change paths so that parser sees base objects as local
-        parser.model_resolver.references = {
-            k.replace("OpenLineage.json", BASE_IDS["OpenLineage.json"]): v
-            for k, v in parser.model_resolver.references.items()
-        }
-
-        output = parser.parse(format_=False)
-
-    # go back to original directory
-    os.chdir(current_dir)
+            output = parser.parse(format_=False)
+        finally:
+            os.chdir(current_dir)
 
     return output  # type: ignore[no-any-return]
 
