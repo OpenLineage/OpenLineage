@@ -9,7 +9,6 @@ import sys
 import time
 from collections import defaultdict
 from collections.abc import Generator
-from datetime import timezone
 from functools import cached_property
 from typing import NamedTuple, TextIO
 
@@ -38,6 +37,7 @@ from openlineage.common.provider.dbt.utils import (
     DBT_LOG_FILE_MAX_BYTES,
     HANDLED_COMMANDS,
     generate_run_event,
+    get_current_event_timestamp,
     get_dbt_log_path,
     get_dbt_profiles_dir,
     get_event_timestamp,
@@ -375,7 +375,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
                 run_facets["parent"] = parent
             yield generate_run_event(
                 event_type=event_type,
-                event_time=datetime.datetime.now(timezone.utc).isoformat(),
+                event_time=get_current_event_timestamp(),
                 run_id=run_id,
                 job_name=start_event.job.name,
                 job_namespace=start_event.job.namespace,
@@ -406,7 +406,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             return None
         return generate_run_event(
             event_type=RunState.ABORT,
-            event_time=datetime.datetime.now(timezone.utc).isoformat(),  # Current time - no other data source
+            event_time=get_current_event_timestamp(),  # Current time - no other data source
             run_id=self.dbt_run_metadata.run_id,
             job_name=self.dbt_run_metadata.job_name,
             job_namespace=self.dbt_run_metadata.job_namespace,

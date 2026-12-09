@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 import sys
+import time
 from enum import Enum
 from pathlib import Path
 from unittest import mock
@@ -19,7 +20,13 @@ from openlineage.common.provider.dbt.structured_logs import (
     DbtStructuredLogsProcessor,
     ManifestIntegrityResult,
 )
-from openlineage.common.provider.dbt.utils import DBT_LOG_FILE_MAX_BYTES, get_job_type
+from openlineage.common.provider.dbt.utils import (
+    DBT_LOG_FILE_MAX_BYTES,
+    EVENT_TIMESTAMP_FORMAT,
+    get_current_event_timestamp,
+    get_event_timestamp,
+    get_job_type,
+)
 from openlineage.common.test import match
 from openlineage.common.utils import get_from_nullable_chain
 
@@ -1126,13 +1133,13 @@ def test_parent_run_metadata(dbt_log_events, expected_ol_events, parent_id_env_v
     assert match(expected=expected_ol_events, result=actual_ol_events, ordered_list=True)
 
 
-@mock.patch("datetime.datetime", wraps=datetime.datetime)
+@mock.patch("openlineage.common.provider.dbt.utils.datetime", wraps=datetime.datetime)
 def test_missing_command_completed(mock_dt, monkeypatch):
     missing_command_completed = CURRENT_DIR + "/postgres/events/logs/missing_command_completed.yaml"
     missing_command_completed_ol_events = (
         CURRENT_DIR + "/postgres/events/results/missing_command_completed_OL.yaml"
     )
-    mock_dt.now.return_value = datetime.datetime(2024, 1, 1, 0, 0, 0, 1)
+    mock_dt.now.return_value = datetime.datetime(2024, 1, 1, 0, 0, 0, 1, tzinfo=datetime.timezone.utc)
     monkeypatch.setattr(
         "openlineage.common.provider.dbt.structured_logs.DbtStructuredLogsProcessor._run_dbt_command",
         lambda self: [json.dumps(dbt_event) for dbt_event in yaml.safe_load(open(missing_command_completed))],
@@ -1263,7 +1270,7 @@ def test_parse_waits_for_dbt_after_event_parsing_error(
         error = end.run.facets["extractionError"].errors[0]
         assert error.errorMessage.startswith("Failed to parse a dbt log event")
         assert "KeyError" in error.errorMessage
-        assert datetime.datetime.fromisoformat(end.eventTime).utcoffset() == datetime.timedelta(0)
+        assert end.eventTime.endswith("Z")
 
 
 def test_dbt_command_abort_event_time_is_utc():
@@ -1272,7 +1279,24 @@ def test_dbt_command_abort_event_time_is_utc():
     event = processor._get_dbt_command_abort_event()
 
     assert event.eventType.value == "ABORT"
-    assert datetime.datetime.fromisoformat(event.eventTime).utcoffset() == datetime.timedelta(0)
+    assert event.eventTime.endswith("Z")
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="the time zone can't be changed on this platform")
+def test_get_current_event_timestamp_is_utc(monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+    time.tzset()
+    try:
+        timestamp = get_current_event_timestamp()
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+    parsed = datetime.datetime.strptime(timestamp, EVENT_TIMESTAMP_FORMAT).replace(
+        tzinfo=datetime.timezone.utc
+    )
+    assert abs(datetime.datetime.now(datetime.timezone.utc) - parsed) < datetime.timedelta(minutes=1)
+    assert get_event_timestamp(timestamp) == timestamp
 
 
 @pytest.mark.parametrize(
