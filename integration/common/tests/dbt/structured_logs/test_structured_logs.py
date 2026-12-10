@@ -519,6 +519,69 @@ def test_test_node_finished_assertion_carries_test_name():
     assert assertions[0]["name"] == "not_null_orders_id"
 
 
+@pytest.mark.parametrize(
+    "node_status, event_type, status",
+    [
+        ("pass", "COMPLETE", "pass"),
+        ("fail", "FAIL", "fail"),
+        ("error", "FAIL", "error"),
+        ("skipped", "ABORT", "skip"),
+    ],
+)
+def test_test_node_finished_reports_status_in_both_facets(node_status, event_type, status):
+    processor = node_finished_processor()
+
+    event = processor.parse_node_finished_event(
+        node_finished_event(
+            unique_id="test.jaffle_shop.not_null_orders_id", resource_type="test", node_status=node_status
+        ),
+    )
+
+    assert event.eventType.name == event_type
+    (assertion,) = event.inputs[0].facets["dataQualityAssertions"].assertions
+    assert (assertion.status, assertion.success) == (status, status == "pass")
+    # dbt logs `num_failures: 0` for a test that never ran; only a test that ran has a count.
+    ran = status in ("pass", "fail")
+    assert (assertion.actual, assertion.expected) == (("0", "0") if ran else (None, None))
+
+
+@pytest.mark.parametrize(
+    "node_status, message, severity, expected",
+    [
+        ("warn", "Got 5 results, configured to warn if >0", "warn", ">0"),
+        ("fail", "Got 50 results, configured to fail if >10", "error", ">10"),
+        # --warn-error on warn_if alone
+        ("fail", "Got 5 results, configured to fail if > 0", "error", ">0"),
+    ],
+)
+def test_test_node_finished_reports_the_severity_dbt_applied(node_status, message, severity, expected):
+    processor = node_finished_processor()
+    test_node = processor._compiled_manifest["nodes"]["test.jaffle_shop.not_null_orders_id"]
+    test_node["config"] = {"severity": "ERROR", "warn_if": ">0", "error_if": ">10"}
+    event_data = node_finished_event(
+        unique_id="test.jaffle_shop.not_null_orders_id", resource_type="test", node_status=node_status
+    )
+    event_data["data"]["run_result"].update(num_failures=5, message=message)
+
+    event = processor.parse_node_finished_event(event_data)
+
+    (assertion,) = event.inputs[0].facets["dataQualityAssertions"].assertions
+    assert (assertion.status, assertion.severity, assertion.expected) == ("fail", severity, expected)
+
+
+def test_test_node_finished_with_unknown_status_has_no_test_facets():
+    processor = node_finished_processor()
+
+    event = processor.parse_node_finished_event(
+        node_finished_event(
+            unique_id="test.jaffle_shop.not_null_orders_id", resource_type="test", node_status="canceled"
+        ),
+    )
+
+    assert event.eventType.name == "OTHER"
+    assert "dataQualityAssertions" not in event.inputs[0].facets
+
+
 def test_test_node_finished_has_no_external_query():
     processor = node_finished_processor(
         adapter_type=Adapter.SNOWFLAKE,
@@ -2322,7 +2385,7 @@ class TestGetAssertionSeverity:
             "sources": {},
         }
 
-        assertion = processor._get_assertion("test.project.test_unique_model_id", success=True)
+        assertion = processor._get_assertion("test.project.test_unique_model_id", dbt_status="pass")
 
         assert assertion is not None
         assert assertion.assertion == "unique"
@@ -2345,7 +2408,8 @@ class TestGetAssertionSeverity:
             "sources": {},
         }
 
-        assertion = processor._get_assertion("test.project.test_not_null_model_id", success=False)
+        # dbt reports a failing severity: warn test as "warn"
+        assertion = processor._get_assertion("test.project.test_not_null_model_id", dbt_status="warn")
 
         assert assertion is not None
         assert assertion.assertion == "not_null"
@@ -2366,7 +2430,7 @@ class TestGetAssertionSeverity:
             "sources": {},
         }
 
-        assertion = processor._get_assertion("test.project.test_unique_model_id", success=True)
+        assertion = processor._get_assertion("test.project.test_unique_model_id", dbt_status="pass")
 
         assert assertion is not None
         assert assertion.severity == "error"
@@ -2399,7 +2463,7 @@ class TestGetAssertionSingularTests:
             "sources": {},
         }
 
-        assertion = processor._get_assertion("test.project.assert_no_future_dates", success=True)
+        assertion = processor._get_assertion("test.project.assert_no_future_dates", dbt_status="pass")
 
         assert assertion is not None
         # The classification of a singular test is "singular"; its name is in `name`.
@@ -2972,7 +3036,7 @@ class TestGetAssertionFields:
             "sources": {},
         }
 
-        assertion = processor._get_assertion("test.project.accepted_values_orders_status", success=True)
+        assertion = processor._get_assertion("test.project.accepted_values_orders_status", dbt_status="pass")
 
         assert assertion.description == "Only known order statuses."
         assert assertion.content == "select status from orders where status not in ('placed')"
@@ -3051,7 +3115,7 @@ class TestCompiledTestSql:
 
         assert processor._compiled_test_sql(self.GENERIC_ID) == "select id from orders where id is null"
         assertion = processor._get_assertion(
-            self.GENERIC_ID, True, compiled_sql=processor._compiled_test_sql(self.GENERIC_ID)
+            self.GENERIC_ID, dbt_status="pass", compiled_sql=processor._compiled_test_sql(self.GENERIC_ID)
         )
         assert assertion.content == "select id from orders where id is null"
 
@@ -3115,12 +3179,12 @@ class TestCompiledTestSql:
         # e.g. the manifest was rejected: a generic test must not be reported as a singular one
         processor._compiled_manifest = {}
 
-        assert processor._singular_test_facet(self.GENERIC_ID, success=True, num_failures=0) is None
+        assert processor._singular_test_facet(self.GENERIC_ID, dbt_status="pass", num_failures=0) is None
 
     def test_singular_test_facet_without_sql_has_no_content_type(self, processor):
         processor._compiled_manifest["nodes"][self.SINGULAR_ID]["raw_code"] = None
 
-        facet = processor._singular_test_facet(self.SINGULAR_ID, success=True, num_failures=0)
+        facet = processor._singular_test_facet(self.SINGULAR_ID, dbt_status="pass", num_failures=0)
 
         assert facet is not None
         assert facet.tests[0].content is None
@@ -3171,7 +3235,7 @@ class TestLiveTestDescription:
             node["depends_on"] = {"macros": macros}
         self._add(processor, "test.project.t", **node)
 
-        assertion = processor._get_assertion("test.project.t", success=True)
+        assertion = processor._get_assertion("test.project.t", dbt_status="pass")
 
         assert (assertion.assertion, assertion.name) == (expected, "t")
 
@@ -3186,7 +3250,7 @@ class TestLiveTestDescription:
     def test_column(self, processor, test_metadata, column_name, expected):
         self._add(processor, "test.project.t", name="t", test_metadata=test_metadata, column_name=column_name)
 
-        assert processor._get_assertion("test.project.t", success=True).column == expected
+        assert processor._get_assertion("test.project.t", dbt_status="pass").column == expected
 
     @pytest.mark.parametrize(
         "config, expected",
@@ -3200,8 +3264,12 @@ class TestLiveTestDescription:
             processor, self.SINGULAR_ID, name="assert_positive_amounts", test_metadata=None, config=config
         )
 
-        (execution,) = processor._singular_test_facet(self.SINGULAR_ID, success=False, num_failures=4).tests
-        assertion = processor._get_assertion(self.SINGULAR_ID, success=False, num_failures=4)
+        # dbt reports a failing test as "warn" when its severity is warn, "fail" otherwise
+        dbt_status = "warn" if expected == "warn" else "fail"
+        (execution,) = processor._singular_test_facet(
+            self.SINGULAR_ID, dbt_status=dbt_status, num_failures=4
+        ).tests
+        assertion = processor._get_assertion(self.SINGULAR_ID, dbt_status=dbt_status, num_failures=4)
 
         assert (execution.type, execution.name, execution.severity) == (
             "singular",
@@ -3218,12 +3286,14 @@ class TestLiveTestDescription:
     def test_singular_test_facet_name_falls_back_to_unique_id(self, processor):
         self._add(processor, self.SINGULAR_ID, test_metadata=None, config={})
 
-        (execution,) = processor._singular_test_facet(self.SINGULAR_ID, success=True, num_failures=0).tests
-        assertion = processor._get_assertion(self.SINGULAR_ID, success=True)
+        (execution,) = processor._singular_test_facet(
+            self.SINGULAR_ID, dbt_status="pass", num_failures=0
+        ).tests
+        assertion = processor._get_assertion(self.SINGULAR_ID, dbt_status="pass")
 
         assert execution.name == assertion.name == self.SINGULAR_ID
 
     def test_generic_test_has_no_singular_test_facet(self, processor):
         self._add(processor, "test.project.t", name="t", test_metadata={"name": "not_null"}, config={})
 
-        assert processor._singular_test_facet("test.project.t", success=True, num_failures=0) is None
+        assert processor._singular_test_facet("test.project.t", dbt_status="pass", num_failures=0) is None

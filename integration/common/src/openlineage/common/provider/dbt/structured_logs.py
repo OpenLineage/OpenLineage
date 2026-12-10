@@ -557,19 +557,20 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
                 node_unique_id, self._get_output_node(node_unique_id), event_type
             )
 
-        if resource_type == "test":
-            success = node_status == "pass"
-            # Structured-log NodeFinished events name the count `num_failures`
-            # (run_results.json calls the same value `failures`).
-            num_failures = (event["data"].get("run_result") or {}).get("num_failures")
-            compiled_sql = self._compiled_test_sql(node_unique_id)
-            if (
-                test_inputs := self._test_datasets_with_assertion(
-                    node_unique_id, success, num_failures, compiled_sql
-                )
-            ) is not None:
+        # An unknown status has no test result, as in the OTEL processor.
+        if resource_type == "test" and event_type != RunState.OTHER:
+            run_result = event["data"].get("run_result") or {}
+            test_result = {
+                "dbt_status": node_status,
+                # Structured-log NodeFinished events name the count `num_failures`
+                # (run_results.json calls the same value `failures`).
+                "num_failures": run_result.get("num_failures"),
+                "compiled_sql": self._compiled_test_sql(node_unique_id),
+                "message": run_result.get("message"),
+            }
+            if (test_inputs := self._test_datasets_with_assertion(node_unique_id, **test_result)) is not None:
                 inputs = test_inputs
-            if test_facet := self._singular_test_facet(node_unique_id, success, num_failures, compiled_sql):
+            if test_facet := self._singular_test_facet(node_unique_id, **test_result):
                 run_facets["test"] = test_facet
 
         if extraction_error := self._get_extraction_error_facet(node_unique_id):

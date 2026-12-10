@@ -30,7 +30,7 @@
             "compiled_code": "select * from my_schema.orders where amount < 0"
         },
         {
-            "status": "fail",
+            "status": "warn",
             "timing": [
                 {
                     "name": "compile",
