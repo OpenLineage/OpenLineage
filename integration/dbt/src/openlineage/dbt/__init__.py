@@ -325,7 +325,7 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
     emitted_events = 0
     events = processor.parse()
     try:
-        for event in events:  # type: ignore
+        for event in events:
             try:
                 client.emit(event)
                 emitted_events += 1
@@ -349,7 +349,7 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
     finally:
         try:
             # Runs the processor's cleanup now, also when an interrupt arrives while an event is being sent.
-            events.close()  # type: ignore
+            events.close()
         finally:
             # Will wait for async events to be sent if async config is enabled
             logger.debug("Waiting for events to be sent.")

@@ -167,7 +167,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
 
     # ---------------------------------------------------------------- run
 
-    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore
+    def parse(self) -> Generator[RunEvent, None, None]:
         """Run dbt and yield OpenLineage events while it runs.
 
         dbt always runs: when preparing fails, it runs untouched. Only a Ctrl-C or SIGTERM during the
@@ -683,10 +683,10 @@ class DbtOtelProcessor(DbtLiveProcessor):
             },
         )
 
-    def _node_inputs(self, unique_id: str) -> list[ModelNode]:  # type: ignore
-        if not self._has_manifest_entry(unique_id):
+    def _node_inputs(self, node_id: str) -> list[ModelNode]:
+        if not self._has_manifest_entry(node_id):
             return []
-        return self._get_model_inputs(unique_id)
+        return self._get_model_inputs(node_id)
 
     def _node_start_event(self, record: OtelRecord) -> RunEvent:
         unique_id = record.unique_id

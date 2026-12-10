@@ -190,7 +190,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         except OSError:
             return None
 
-    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore
+    def parse(self) -> Generator[RunEvent, None, None]:
         """
         This executes the dbt command and parses the structured log events emitted.
         OL events are generated and yielded when relevant.

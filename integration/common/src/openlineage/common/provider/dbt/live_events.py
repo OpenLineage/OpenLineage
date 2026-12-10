@@ -8,9 +8,10 @@ output. Both resolve nodes, inputs and test assertions from the manifest in the 
 
 import os
 from collections import defaultdict
+from collections.abc import Generator
 from functools import cached_property, wraps
 
-from openlineage.client.event_v2 import Dataset, InputDataset, OutputDataset, RunState
+from openlineage.client.event_v2 import Dataset, InputDataset, OutputDataset, RunEvent, RunState
 from openlineage.client.facet_v2 import (
     data_quality_assertions_dataset as dq,
 )
@@ -79,6 +80,10 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
     """
 
     should_raise_on_unsupported_command = True
+
+    # Live processors yield events while dbt runs instead of returning DbtEvents after it ends.
+    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore
+        raise NotImplementedError
 
     def __init__(
         self,

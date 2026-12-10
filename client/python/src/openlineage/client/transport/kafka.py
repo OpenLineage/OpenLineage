@@ -198,7 +198,7 @@ class KafkaTransport(Transport):
         self.producer = None
         return all_processed
 
-    def _setup_producer(self, config: dict) -> None:  # type: ignore
+    def _setup_producer(self, config: dict[str, Any]) -> None:
         try:
             import confluent_kafka as kafka
 
