@@ -697,7 +697,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
         outputs: list[OutputDataset] = []
         # A unit test runs against mocked rows in a temporary relation: it reads and writes no dataset.
         if not unique_id.startswith("unit_test."):
-            inputs = [self.node_to_dataset(node=n, has_facets=True) for n in self._node_inputs(unique_id)]  # type: ignore
+            inputs = [self.node_to_dataset(node=n, has_facets=True) for n in self._node_inputs(unique_id)]
             if output_node := self._output_node(node):
                 outputs = [self.node_to_output_dataset(node=output_node, has_facets=True)]
         run_facets = self._node_run_facets(unique_id)

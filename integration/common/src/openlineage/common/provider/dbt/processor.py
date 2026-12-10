@@ -873,9 +873,10 @@ class DbtArtifactProcessor:
         self,
         node: ModelNode,
         has_facets: bool = False,
-    ) -> Dataset:
+    ) -> InputDataset:
         namespace, name, facets, _ = self.extract_dataset_data(node, None, has_facets)
-        return Dataset(name=name, namespace=namespace, facets=facets)
+        # inputFacets=None keeps the emitted JSON as before (no empty "inputFacets")
+        return InputDataset(name=name, namespace=namespace, facets=facets, inputFacets=None)
 
     def node_to_output_dataset(
         self,

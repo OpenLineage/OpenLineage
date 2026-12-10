@@ -10,8 +10,9 @@ import os
 from collections import defaultdict
 from collections.abc import Generator
 from functools import cached_property, wraps
+from typing import TYPE_CHECKING, cast
 
-from openlineage.client.event_v2 import Dataset, InputDataset, OutputDataset, RunEvent, RunState
+from openlineage.client.event_v2 import InputDataset, OutputDataset, RunEvent, RunState
 from openlineage.client.facet_v2 import (
     data_quality_assertions_dataset as dq,
 )
@@ -44,6 +45,9 @@ from openlineage.common.provider.dbt.utils import (
     get_parent_run_metadata,
 )
 from openlineage.common.utils import get_from_nullable_chain
+
+if TYPE_CHECKING:
+    from openlineage.client.facet_v2 import DatasetFacet
 
 
 def handle_keyerror(func):
@@ -81,8 +85,9 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
 
     should_raise_on_unsupported_command = True
 
-    # Live processors yield events while dbt runs instead of returning DbtEvents after it ends.
-    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore
+    # Live processors yield events while dbt runs instead of returning DbtEvents after it ends,
+    # so this override is intentionally incompatible with DbtArtifactProcessor.parse.
+    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore  # see comment above
         raise NotImplementedError
 
     def __init__(
@@ -210,7 +215,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         return self.compiled_manifest
 
     @handle_keyerror
-    def _get_attached_datasets(self, test_node_id: str) -> list[Dataset]:
+    def _get_attached_datasets(self, test_node_id: str) -> list[InputDataset]:
         """
         Gets the input datasets the data test is attached to.
 
@@ -274,15 +279,18 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         assertion = self._get_assertion(test_node_id, success, num_failures, compiled_sql)
         if assertion is None:
             return None
-        assertion_facet = dq.DataQualityAssertionsDatasetFacet(assertions=[assertion])
+        # The facet is generated as an input facet, but dbt emits it in the dataset's facets (see #4845)
+        assertion_facet = cast("DatasetFacet", dq.DataQualityAssertionsDatasetFacet(assertions=[assertion]))
         return [
-            Dataset(
+            InputDataset(
                 name=attached.name,
                 namespace=attached.namespace,
-                facets={**attached.facets, "dataQualityAssertions": assertion_facet},  # type: ignore
+                facets={**(attached.facets or {}), "dataQualityAssertions": assertion_facet},
+                inputFacets=None,
             )
+            # handle_keyerror returns None when the node is missing from the manifest
             for attached in self._get_attached_datasets(test_node_id) or []
-        ]  # type: ignore
+        ]
 
     def _singular_test_facet(
         self, test_node_id: str, success: bool, num_failures: int | None, compiled_sql: str | None = None
@@ -465,7 +473,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         lineage from ``compiled_sql``, or else from the compiled code in its output node's manifest entry.
         """
         succeeded = event_type == RunState.COMPLETE
-        inputs = []
+        inputs: list[InputDataset] = []
         model_inputs = self._node_inputs(node_id)
         for model_input in model_inputs:
             input_dataset = self.node_to_dataset(node=model_input, has_facets=True)
@@ -477,7 +485,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
                 )
             inputs.append(input_dataset)
         if output_node is None:
-            return inputs, []  # type: ignore
+            return inputs, []
         output_dataset = self.node_to_output_dataset(node=output_node, has_facets=True)
         if output_dataset.facets is None:
             output_dataset.facets = {}
@@ -496,7 +504,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
                     output_dataset.facets["columnLineage"] = column_lineage
             if succeeded:
                 output_dataset.facets.update(self._exposures_facets(node_id))
-        return inputs, [output_dataset]  # type: ignore
+        return inputs, [output_dataset]
 
     def _get_model_inputs(self, node_id) -> list[ModelNode]:
         """
