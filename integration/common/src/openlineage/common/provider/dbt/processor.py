@@ -270,7 +270,7 @@ class DbtArtifactProcessor:
         self.full_refresh: bool | None = None
         self.models = models or []
         self.selector = selector
-        self.manifest_version = None
+        self.manifest_version: int | None = None
         self.adapter_type: Adapter | None = None
         # Set for adapters that can provide a stable catalog identifier in addition to
         # the primary dataset namespace. For Athena, this is populated from the supported
@@ -335,9 +335,12 @@ class DbtArtifactProcessor:
         return events
 
     @classmethod
-    def get_schema_version(cls, metadata):
+    def get_schema_version(cls, metadata) -> int:
         str_schema_version = get_from_nullable_chain(metadata, ["metadata", "dbt_schema_version"])
-        return cls.get_version_number(str_schema_version)  # type: ignore
+        if not isinstance(str_schema_version, str):
+            msg = "dbt artifact metadata has no dbt_schema_version"
+            raise ValueError(msg)
+        return cls.get_version_number(str_schema_version)
 
     def get_query_id(self, run_result: dict[str, Any]) -> str | None:
         # Validate that there is an adapter_response in the run_result
@@ -438,7 +441,7 @@ class DbtArtifactProcessor:
                     self.removeprefix(run["unique_id"], "model."),
                 ) + (".build.run" if self.command == "build" else "")
 
-            if self.manifest_version >= 7:  # type: ignore
+            if self.manifest_version is not None and self.manifest_version >= 7:
                 sql = output_node.get("compiled_code", None)
             else:
                 sql = output_node["compiled_sql"]

@@ -42,8 +42,6 @@ class AmazonDataZoneTransport(Transport):
 
     def __init__(self, config: AmazonDataZoneConfig) -> None:
         self.config = config
-        self.datazone = None
-
         self._setup_datazone(self.config.region, self.config.endpoint_override)
         log.debug(
             "Constructing OpenLineage transport that will send events to Amazon DataZone domain `%s`.",
@@ -56,7 +54,7 @@ class AmazonDataZoneTransport(Transport):
             log.warning("DataZone only supports RunEvent")
             return
         try:
-            response = self.datazone.post_lineage_event(  # type: ignore
+            response = self.datazone.post_lineage_event(
                 domainIdentifier=self.config.domain_id, event=Serde.to_json(event).encode("utf-8")
             )
             log.info(
@@ -69,7 +67,7 @@ class AmazonDataZoneTransport(Transport):
     def close(self, timeout: float = -1) -> bool:
         if timeout >= 0:
             log.warning("AmazonDataZoneTransport does not support timeout")
-        self.datazone.close()  # type: ignore
+        self.datazone.close()
         return True
 
     def _setup_datazone(self, region: str | None = None, endpoint_url: str | None = None) -> None:

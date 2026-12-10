@@ -91,9 +91,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
     ):
         """Load the selected project and configure artifact paths and connection details."""
         super().__init__(*args, **kwargs)
-        self.dbt_command_line = dbt_command_line
-        if self.dbt_command_line is None:
-            self.dbt_command_line = []
+        self.dbt_command_line: list[str] = dbt_command_line if dbt_command_line is not None else []
         self.jinja_environment: Environment | None = None
 
         absolute_dir = os.path.abspath(project_dir)
@@ -275,7 +273,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
                 "Falling back to default profiles.yml location."
             )
             profile = self.load_yaml_with_jinja(
-                os.path.join(self.get_dbt_profiles_dir(self.dbt_command_line), "profiles.yml")  # type: ignore
+                os.path.join(self.get_dbt_profiles_dir(self.dbt_command_line), "profiles.yml")
             )[self.profile_name]
 
         if not self.target:

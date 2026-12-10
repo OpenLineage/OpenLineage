@@ -518,7 +518,7 @@ class AsyncHttpTransport(Transport):
         event_type = None
 
         if isinstance(event, (RunEvent, RunEventV2)):
-            event_type = str(event.eventType.value)  # type: ignore
+            event_type = str(event.eventType.value) if event.eventType is not None else "None"
             event_id = event.run.runId + "-" + event_type
             run_id = event.run.runId
 

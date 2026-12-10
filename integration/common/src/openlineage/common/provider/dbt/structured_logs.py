@@ -773,10 +773,10 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             dbt_command_line, option="--write-json", replace_option="--no-write-json"
         )
 
-        self._open_dbt_log_file()
+        dbt_log_file = self._open_dbt_log_file()
         self.logger.debug("Opened log file %s", self.dbt_log_file_path)
 
-        incremental_reader = IncrementalFileReader(self._dbt_log_file)  # type: ignore
+        incremental_reader = IncrementalFileReader(dbt_log_file)
         last_size = os.stat(self.dbt_log_file_path).st_size
         self.logger.debug("Running dbt command: %s", " ".join(dbt_command_line))
 
@@ -843,14 +843,14 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
                             self.dbt_log_dirname,
                         )
 
-    def _open_dbt_log_file(self):
+    def _open_dbt_log_file(self) -> TextIO:
         """
         If the log file already exists when the dbt command is executed logs are appended.
         This reads all the lines on first (and only) open to get rid of those previous lines.
         If the file doesn't exist it creates an empty one
         """
         if self._dbt_log_file is not None:
-            return
+            return self._dbt_log_file
 
         if not os.path.exists(self.dbt_log_file_path):
             logs_directory = os.path.dirname(self.dbt_log_file_path)
@@ -861,6 +861,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         self._dbt_log_file = open(self.dbt_log_file_path, encoding="utf-8")
         while self._dbt_log_file.readlines():
             pass
+        return self._dbt_log_file
 
     def _validate_manifest_integrity(self) -> ManifestIntegrityResult:
         """

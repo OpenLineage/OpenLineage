@@ -304,11 +304,10 @@ class BigQueryDatasetsProvider:
             for i in range(len(fields))
         ]
 
+        table_reference = table_prop["tableReference"]
         return DbTableSchema(
-            schema_name=table_prop.get("tableReference").get("projectId")  # type: ignore
-            + "."
-            + table_prop.get("tableReference").get("datasetId"),  # type: ignore
-            table_name=DbTableMeta(table_prop.get("tableReference").get("tableId")),  # type: ignore
+            schema_name=table_reference.get("projectId") + "." + table_reference.get("datasetId"),
+            table_name=DbTableMeta(table_reference.get("tableId")),
             columns=columns,
         )
 
