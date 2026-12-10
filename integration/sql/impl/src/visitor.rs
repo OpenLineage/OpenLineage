@@ -1,8 +1,8 @@
 // Copyright 2018-2026 contributors to the OpenLineage project
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::context::{Context, ContextFrame};
-use crate::dialect::allows_implicit_recursive_cte;
+use crate::context::{Context, ContextFrame, OutputColumn};
+use crate::dialect::{allows_implicit_recursive_cte, fold_ident, ident_key};
 use crate::lineage::*;
 
 use anyhow::{anyhow, Result};
@@ -11,15 +11,16 @@ use sqlparser::ast::{
     Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident,
     InTarget, Join, JoinConstraint, JoinOperator, MergeAction, MergeInsertKind, MergeUpdateKind,
     MultiTableInsertIntoClause, ObjectName, ObjectNamePart, Query, RenameTableNameKind, Select,
-    SelectItem, SetExpr, Statement, Subscript, Table, TableAlias, TableFactor, TableFunctionArgs,
-    TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan, WindowSpec,
-    WindowType, With,
+    SelectItem, SetExpr, SetQuantifier, Statement, Subscript, Table, TableAlias, TableFactor,
+    TableFunctionArgs, TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan,
+    WindowSpec, WindowType, With,
 };
 use sqlparser::dialect::{
     DatabricksDialect, Dialect, MsSqlDialect, MySqlDialect, SnowflakeDialect,
 };
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Token;
+use std::collections::HashSet;
 
 pub trait Visit {
     fn visit(&self, context: &mut Context) -> Result<()>;
@@ -670,29 +671,56 @@ fn table_factor_alias(relation: &TableFactor) -> Option<&TableAlias> {
 }
 
 fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
+    // The output columns in order, or `None` when a wildcard makes them
+    // unknown.
+    let mut output_columns = Some(Vec::with_capacity(select.projection.len()));
     for projection in &select.projection {
         match projection {
             SelectItem::UnnamedExpr(expr) => {
-                match expr {
-                    Expr::Identifier(id) => {
+                let ident = match expr {
+                    Expr::Identifier(id) => Some(id),
+                    Expr::CompoundIdentifier(ids) => ids.last(),
+                    _ => None,
+                };
+                match ident {
+                    Some(id) => {
                         context.set_column_context(Some(ColumnMeta::new(id.value.clone(), None)))
                     }
-                    Expr::CompoundIdentifier(ids) => context.set_column_context(Some(
-                        ColumnMeta::new(ids.last().unwrap().value.clone(), None),
-                    )),
-                    _ => context.set_unnamed_column_context(),
+                    None => context.set_unnamed_column_context(),
                 };
+                if let (Some(columns), Some(name)) = (&mut output_columns, context.column_name()) {
+                    let key = match ident {
+                        Some(id) => ident_key(id, context.dialect().as_base()),
+                        None => fold_ident(&name, false, context.dialect().as_base()),
+                    };
+                    columns.push(OutputColumn { name, key });
+                }
                 expr.visit(context)?;
             }
             SelectItem::ExprWithAlias { expr, alias } => {
                 context.set_column_context(Some(ColumnMeta::new(alias.value.clone(), None)));
+                if let Some(columns) = &mut output_columns {
+                    columns.push(OutputColumn {
+                        name: alias.value.clone(),
+                        key: ident_key(alias, context.dialect().as_base()),
+                    });
+                }
                 expr.visit(context)?;
             }
-            _ => {}
+            _ => output_columns = None,
         }
     }
 
     context.set_column_context(None);
+    // Columns that share a name share their lineage, so they can't be matched
+    // by position either.
+    if let Some(columns) = &output_columns {
+        let unique: HashSet<&String> = columns.iter().map(|column| &column.name).collect();
+        if unique.len() != columns.len() {
+            output_columns = None;
+        }
+    }
+    context.set_output_columns(output_columns);
 
     for clause in [&select.selection, &select.having, &select.qualify]
         .into_iter()
@@ -702,6 +730,36 @@ fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Renames the output columns of `frame` (the columns without an origin) from
+/// `from` to the name at the same position in `to`.
+fn rename_output_columns(frame: &mut ContextFrame, from: &[OutputColumn], to: &[OutputColumn]) {
+    let ancestry = std::mem::take(&mut frame.column_ancestry);
+    for (column, ancestors) in ancestry {
+        let positions: Vec<usize> = if column.origin.is_none() {
+            (0..from.len())
+                .filter(|&i| from[i].name == column.name)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if positions.is_empty() {
+            frame
+                .column_ancestry
+                .entry(column)
+                .or_default()
+                .extend(ancestors);
+            continue;
+        }
+        for i in positions {
+            frame
+                .column_ancestry
+                .entry(ColumnMeta::new(to[i].name.clone(), None))
+                .or_default()
+                .extend(ancestors.iter().cloned());
+        }
+    }
 }
 
 impl Visit for SetExpr {
@@ -720,21 +778,69 @@ impl Visit for SetExpr {
             SetExpr::Query(q) => q.visit(context),
             SetExpr::SetOperation {
                 op: _,
-                set_quantifier: _,
+                set_quantifier,
                 left,
                 right,
             } => {
+                // `BY NAME` matches the columns of the arms by name, which the
+                // merge below already does.
+                let by_position = !matches!(
+                    set_quantifier,
+                    SetQuantifier::ByName
+                        | SetQuantifier::AllByName
+                        | SetQuantifier::DistinctByName
+                );
                 // Visit each arm in its own frame so FROM aliases from one arm
                 // cannot mask physical tables in another arm; `collect` still
                 // unions column ancestry and merges dependencies from both.
-                for arm in [left.as_ref(), right.as_ref()] {
-                    context.push_frame();
-                    let result = arm.visit(context);
-                    let frame = context.pop_frame().unwrap();
-                    context.collect(frame);
-                    result?;
-                }
-                Ok(())
+                context.push_frame();
+                let result = left.visit(context);
+                let frame = context.pop_frame().unwrap();
+                let output_columns = frame.output_columns.clone();
+                context.collect(frame);
+                result?;
+
+                context.push_frame();
+                let result = right.visit(context);
+                let mut frame = context.pop_frame().unwrap();
+                let right_columns = frame.output_columns.take();
+                let output_columns = if by_position {
+                    // The output columns take the names of the first arm, so
+                    // the lineage of the right arm's columns goes to those
+                    // names.
+                    if let (Some(names), Some(right_names)) = (&output_columns, &right_columns) {
+                        if names.len() == right_names.len() {
+                            rename_output_columns(&mut frame, right_names, names);
+                        }
+                    }
+                    output_columns
+                } else {
+                    // The output columns of `BY NAME` are the columns of the
+                    // first arm, then the columns only the right arm has. The
+                    // arms match their columns as the dialect compares
+                    // identifiers, and a column of the right arm that matches
+                    // one of the first arm takes the first arm's spelling.
+                    output_columns
+                        .zip(right_columns)
+                        .map(|(mut names, right_names)| {
+                            let (mut from, mut to) = (Vec::new(), Vec::new());
+                            for column in right_names {
+                                match names.iter().find(|left| left.key == column.key) {
+                                    Some(left) if left.name != column.name => {
+                                        to.push(left.clone());
+                                        from.push(column);
+                                    }
+                                    Some(_) => {}
+                                    None => names.push(column),
+                                }
+                            }
+                            rename_output_columns(&mut frame, &from, &to);
+                            names
+                        })
+                };
+                context.collect(frame);
+                context.set_output_columns(output_columns);
+                result
             }
             SetExpr::Table(table) => table.visit(context),
             SetExpr::Update(stmt) => stmt.visit(context),
