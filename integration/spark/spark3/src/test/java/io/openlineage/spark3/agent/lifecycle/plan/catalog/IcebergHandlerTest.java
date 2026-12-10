@@ -1388,6 +1388,97 @@ class IcebergHandlerTest {
         .allSatisfy(symlink -> assertThat(symlink.getNamespace()).doesNotContain("arn:aws:glue"));
   }
 
+  /** type=glue plus federation glue.id resolves via S3 Tables and omits Glue symlinks. */
+  @Test
+  @SneakyThrows
+  @SetEnvironmentVariable(key = "AWS_DEFAULT_REGION", value = "eu-central-1")
+  void testGetDatasetIdentifierForS3TablesTypeGlueFederation_DropsGlueSymlink() {
+    when(sparkSession.conf()).thenReturn(runtimeConfig);
+    when(sparkContext.getConf()).thenReturn(sparkConf);
+    sparkConf.set("spark.glue.accountId", "557690578487");
+    hadoopConf.set(
+        "hive.metastore.client.factory.class",
+        "com.amazonaws.glue.catalog.metastore.AWSGlueDataCatalogHiveClientFactory");
+    when(sparkContext.hadoopConfiguration()).thenReturn(hadoopConf);
+    when(sparkSession.sparkContext()).thenReturn(sparkContext);
+    when(runtimeConfig.getAll())
+        .thenReturn(
+            new Map.Map2<>(
+                "spark.sql.catalog.s3tablescatalog.type",
+                "glue",
+                "spark.sql.catalog.s3tablescatalog.glue.id",
+                "557690578487:s3tablescatalog/my-bucket"));
+
+    SparkCatalog sparkCatalog = mock(SparkCatalog.class);
+    SparkTable sparkTable = mock(SparkTable.class, RETURNS_DEEP_STUBS);
+    Identifier identifier = Identifier.of(new String[] {"it_al_prod"}, "tbpiani");
+
+    when(sparkCatalog.name()).thenReturn("s3tablescatalog");
+    when(sparkCatalog.loadTable(identifier)).thenReturn(sparkTable);
+    when(sparkTable.table().location()).thenReturn("s3://abcd1234ef56--table-s3");
+
+    DatasetIdentifier datasetIdentifier =
+        icebergHandler.getDatasetIdentifier(
+            sparkSession, sparkCatalog, identifier, new HashMap<>());
+
+    assertThat(datasetIdentifier.getNamespace()).doesNotContain("arn:aws:glue");
+    assertThat(datasetIdentifier)
+        .hasFieldOrPropertyWithValue(
+            "namespace", "arn:aws:s3tables:eu-central-1:557690578487:bucket/my-bucket")
+        .hasFieldOrPropertyWithValue("name", "s3tablescatalog.it_al_prod.tbpiani");
+
+    assertThat(datasetIdentifier.getSymlinks())
+        .singleElement()
+        .hasFieldOrPropertyWithValue("name", "/")
+        .hasFieldOrPropertyWithValue("namespace", "s3://abcd1234ef56--table-s3")
+        .hasFieldOrPropertyWithValue("type", DatasetIdentifier.SymlinkType.LOCATION);
+  }
+
+  /** Catalog facet for type=glue with federation glue.id reports type s3tables. */
+  @Test
+  void testGetS3TablesCatalogData_TypeGlueFederation() {
+    SparkCatalog sparkCatalog = setupCatalogFacetMocks("s3tablescatalog");
+    when(runtimeConfig.getAll())
+        .thenReturn(
+            new Map.Map2<>(
+                "spark.sql.catalog.s3tablescatalog.type",
+                "glue",
+                "spark.sql.catalog.s3tablescatalog.glue.id",
+                "557690578487:s3tablescatalog/my-bucket"));
+
+    Optional<CatalogHandler.CatalogWithAdditionalFacets> catalogDatasetFacet =
+        icebergHandler.getCatalogDatasetFacet(sparkCatalog, new HashMap<>());
+    assertTrue(catalogDatasetFacet.isPresent());
+
+    OpenLineage.CatalogDatasetFacet facet = catalogDatasetFacet.get().getCatalogDatasetFacet();
+    assertEquals("s3tablescatalog", facet.getName());
+    assertEquals("s3tables", facet.getType());
+    assertEquals("iceberg", facet.getFramework());
+  }
+
+  /** Explicit non-Glue catalog-impl wins over type=glue and is not claimed as s3tables. */
+  @Test
+  void testGetS3TablesCatalogData_TypeGlueWithNonGlueImplDoesNotMatchS3Tables() {
+    SparkCatalog sparkCatalog = setupCatalogFacetMocks("hadoopcatalog");
+    when(runtimeConfig.getAll())
+        .thenReturn(
+            new Map.Map3<>(
+                "spark.sql.catalog.hadoopcatalog.type",
+                "glue",
+                "spark.sql.catalog.hadoopcatalog.catalog-impl",
+                "org.apache.iceberg.hadoop.HadoopCatalog",
+                "spark.sql.catalog.hadoopcatalog.glue.id",
+                "557690578487:s3tablescatalog/my-bucket"));
+
+    Optional<CatalogHandler.CatalogWithAdditionalFacets> catalogDatasetFacet =
+        icebergHandler.getCatalogDatasetFacet(sparkCatalog, new HashMap<>());
+    assertTrue(catalogDatasetFacet.isPresent());
+
+    OpenLineage.CatalogDatasetFacet facet = catalogDatasetFacet.get().getCatalogDatasetFacet();
+    assertEquals("hadoopcatalog", facet.getName());
+    assertThat(facet.getType()).isNotEqualTo("s3tables");
+  }
+
   @Test
   @SneakyThrows
   @SetEnvironmentVariable(key = "AWS_DEFAULT_REGION", value = "eu-central-1")
