@@ -137,7 +137,11 @@ Both facets describe a test the same way:
 A skipped test's run ends with an **ABORT** event: in the Artifact Processor a skipped singular test's, in live mode (structured logs and OTEL) any skipped test's, generic ones included. A `<model>.test` job whose tests were all skipped ends with ABORT too. Skipped tests don't make a `<model>.test` job FAIL. A `<model>.test` job fails when one of its tests errored or has `severity: error` and status `fail`, which is when dbt fails the build. An errored or skipped test has no `actual` / `expected`, as it found no failing rows to count.
 
 :::info Changed in 1.56.0
-Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, generic tests from installed packages or the project had no package prefix, and `dataQualityAssertions` left `severity` empty when it was not configured. Use `name` to identify a test. Skipped tests were reported as failed, and errored tests as failed with no `status`. `severity` was always the configured one and `expected` always followed it, so a `<model>.test` job failed on a warning from a `severity: error` test and completed when `--warn-error` failed a `severity: warn` test.
+Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, generic tests from installed packages or the project had no package prefix, and `dataQualityAssertions` left `severity` empty when it was not configured. Use `name` to identify a test.
+:::
+
+:::info Changed in 1.57.0
+Before 1.57.0, skipped tests were reported as failed, with a FAIL event in the Artifact Processor, and errored tests as failed with no `status`; live mode gave errored and skipped tests an `actual` and `expected` of `0`. `severity` was always the configured one and `expected` always followed it, so a `<model>.test` job failed on a warning from a `severity: error` test and completed when `--warn-error` failed a `severity: warn` test.
 :::
 
 ## Passing Parent Context from External Orchestrators
