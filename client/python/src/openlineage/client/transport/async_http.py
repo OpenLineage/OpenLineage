@@ -518,7 +518,7 @@ class AsyncHttpTransport(Transport):
         event_type = None
 
         if isinstance(event, (RunEvent, RunEventV2)):
-            event_type = str(event.eventType.value)  # type: ignore[union-attr]
+            event_type = str(event.eventType.value)  # type: ignore
             event_id = event.run.runId + "-" + event_type
             run_id = event.run.runId
 
@@ -622,7 +622,7 @@ class AsyncHttpTransport(Transport):
 
         return event, headers
 
-    def _auth_headers(self, token_provider: TokenProvider) -> dict:  # type: ignore[type-arg]
+    def _auth_headers(self, token_provider: TokenProvider) -> dict:  # type: ignore
         bearer = token_provider.get_bearer()
         if bearer:
             return {"Authorization": bearer}

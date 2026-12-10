@@ -190,7 +190,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         except OSError:
             return None
 
-    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore[override]
+    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore
         """
         This executes the dbt command and parses the structured log events emitted.
         OL events are generated and yielded when relevant.
@@ -478,7 +478,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             job_name=job_name,
             job_namespace=self.job_namespace,
             job_facets=job_facets,
-            inputs=inputs,  # type: ignore[arg-type]
+            inputs=inputs,  # type: ignore
             outputs=outputs,
         )
 
@@ -583,7 +583,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             job_name=job_name,
             job_namespace=self.job_namespace,
             job_facets=job_facets,
-            inputs=inputs,  # type: ignore[arg-type]
+            inputs=inputs,
             outputs=outputs,
         )
 
@@ -661,14 +661,14 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             run_state = RunState.FAIL
             error_message = event["data"]["exc"]
             stacktrace = event["data"]["exc_info"]
-            run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
+            run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(  # type: ignore
                 message=error_message, programmingLanguage="sql", stackTrace=stacktrace
             )
         elif dbt_node_type == "SQLQueryStatus":
             run_state = RunState.COMPLETE
 
             if query_id := get_from_nullable_chain(event, ["data", "query_id"]):
-                run_facets["externalQuery"] = external_query_run.ExternalQueryRunFacet(
+                run_facets["externalQuery"] = external_query_run.ExternalQueryRunFacet(  # type: ignore
                     externalQueryId=query_id, source=self.dataset_namespace
                 )
 
@@ -774,7 +774,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         self._open_dbt_log_file()
         self.logger.debug("Opened log file %s", self.dbt_log_file_path)
 
-        incremental_reader = IncrementalFileReader(self._dbt_log_file)  # type: ignore[arg-type]
+        incremental_reader = IncrementalFileReader(self._dbt_log_file)  # type: ignore
         last_size = os.stat(self.dbt_log_file_path).st_size
         self.logger.debug("Running dbt command: %s", " ".join(dbt_command_line))
 

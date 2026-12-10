@@ -185,7 +185,7 @@ class DatasetReducer:
             return dataset
 
         dataset = copy.copy(dataset)
-        dataset.facets = dict(dataset.facets)  # type: ignore[arg-type]
+        dataset.facets = dict(dataset.facets)  # type: ignore
         cll = copy.copy(cll)
 
         if cll.fields:

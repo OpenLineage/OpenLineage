@@ -586,6 +586,26 @@ def test_emit_live_events_cleans_up_when_interrupted_while_sending(monkeypatch):
     client.close.assert_called_once_with(timeout=30)
 
 
+def test_emit_live_events_logs_failed_emit_of_event_without_event_type(monkeypatch):
+    event = mock.MagicMock(eventType=None)
+
+    def parse():
+        yield event
+
+    processor = mock.MagicMock(parse=parse, dbt_command_return_code=0)
+    client = mock.MagicMock()
+    client.emit.side_effect = RuntimeError("backend down")
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock(return_value=client))
+    logger = mock.MagicMock()
+
+    assert emit_live_events(processor, logger) == 0
+    message, event_type, run_id, error = logger.warning.call_args.args
+    assert message.startswith("OpenLineage client failed to emit event")
+    assert event_type is None
+    assert run_id is event.run.runId
+    assert str(error) == "backend down"
+
+
 @pytest.mark.parametrize("mode", ["artifacts", "structured", "otel"])
 def test_main_passes_environment_project_to_each_mode(monkeypatch, tmp_path, mode):
     """Every processing mode receives the project selected through the environment."""

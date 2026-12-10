@@ -12,12 +12,12 @@ import subprocess
 import tempfile
 from typing import Any
 
-from datamodel_code_generator import DataModelType, PythonVersion  # type: ignore[import-not-found]
-from datamodel_code_generator.imports import Import  # type: ignore[import-not-found]
-from datamodel_code_generator.model import get_data_model_types  # type: ignore[import-not-found]
-from datamodel_code_generator.parser import LiteralType  # type: ignore[import-not-found]
-from datamodel_code_generator.parser.jsonschema import JsonSchemaParser  # type: ignore[import-not-found]
-from datamodel_code_generator.types import Types  # type: ignore[import-not-found]
+from datamodel_code_generator import DataModelType, PythonVersion
+from datamodel_code_generator.imports import Import
+from datamodel_code_generator.model import get_data_model_types
+from datamodel_code_generator.parser import LiteralType
+from datamodel_code_generator.parser.jsonschema import JsonSchemaParser
+from datamodel_code_generator.types import Types
 
 log = logging.getLogger(__name__)
 
@@ -220,7 +220,7 @@ def parse_and_generate(
     # go back to original directory
     os.chdir(current_dir)
 
-    return output  # type: ignore[no-any-return]
+    return output
 
 
 def separate_imports(code: str) -> tuple[str, str]:

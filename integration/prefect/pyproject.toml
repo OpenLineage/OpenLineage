@@ -29,7 +29,6 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "jsonschema",
-    "mypy",
     "pillow",
     "pre-commit",
     "pytest>=8.3",

@@ -15,7 +15,7 @@ log = logging.getLogger(__name__)
 
 def _detect_running_region() -> None | str:
     """Dynamically determine the region."""
-    import boto3  # type: ignore[import-not-found]
+    import boto3
 
     checks = [
         # check if set through ENV vars
@@ -24,7 +24,6 @@ def _detect_running_region() -> None | str:
         boto3.DEFAULT_SESSION.region_name if boto3.DEFAULT_SESSION else None,
         boto3.Session().region_name,
     ]
-    region: str
     for region in checks:
         if region:
             return region
@@ -44,7 +43,7 @@ class MSKIAMConfig(KafkaConfig):
 
 
 def _oauth_cb(config: MSKIAMConfig, *_: Any) -> tuple[str, float]:
-    from aws_msk_iam_sasl_signer import MSKAuthTokenProvider  # type: ignore[import-not-found]
+    from aws_msk_iam_sasl_signer import MSKAuthTokenProvider
 
     region = config.region
     if config.aws_profile:
@@ -76,7 +75,7 @@ class MSKIAMTransport(KafkaTransport):
         self.msk_config = config
         super().__init__(config)
 
-    def _setup_producer(self, config: dict) -> None:  # type: ignore[type-arg]
+    def _setup_producer(self, config: dict) -> None:  # type: ignore
         try:
             log.debug("Use MSK producer with the following config: %s", self.msk_config)
 

@@ -94,7 +94,7 @@ class {{ class_name }}:
         {#- if other classes inherit from this class make field kw_only -#}
         {%- if field.parent.reference.children | map(attribute='name') | join -%}, kw_only=True{%- endif -%}
         )
-        {#- mypy complains when field is optional and may be dict or list -#}
+        {#- type checkers complain when field is optional and may be dict or list -#}
         {%- if 'factory' in default_value and "None" in type_hint %} {%- endif -%}
     {%- endif -%}
     {%- endif %}

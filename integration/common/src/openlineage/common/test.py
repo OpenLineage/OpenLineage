@@ -67,11 +67,11 @@ def url_path(url) -> str:
 
 def setup_jinja() -> Environment:
     env = Environment()
-    env.globals["any"] = any
-    env.globals["is_datetime"] = is_datetime
-    env.globals["is_uuid"] = is_uuid
-    env.globals["env_var"] = env_var
-    env.globals["not_match"] = not_match
+    env.globals["any"] = any  # type: ignore
+    env.globals["is_datetime"] = is_datetime  # type: ignore
+    env.globals["is_uuid"] = is_uuid  # type: ignore
+    env.globals["env_var"] = env_var  # type: ignore
+    env.globals["not_match"] = not_match  # type: ignore
     env.filters["url_scheme_authority"] = url_scheme_authority
     env.filters["url_path"] = url_path
     return env

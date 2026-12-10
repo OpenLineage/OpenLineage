@@ -9,7 +9,7 @@ from openlineage.client.facet_v2 import (
     JobFacet,
     parent_run,
 )
-from openlineage.common.schema import GITHUB_LOCATION  # type: ignore[attr-defined]
+from openlineage.common.schema import GITHUB_LOCATION
 
 
 @attr.define

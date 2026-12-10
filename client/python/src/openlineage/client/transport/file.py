@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 
 # Try to import fsspec for file-like transport support
 try:
-    import fsspec  # type: ignore[import-not-found]
+    import fsspec
 
     FSSPEC_AVAILABLE = True
 except ImportError:
@@ -238,10 +238,10 @@ class FileTransport(Transport):
         # Extract event type if present (only RunEvent has it)
         event_type = "unknown_event_type"
         if hasattr(event, "eventType"):
-            event_type = event.eventType.value if hasattr(event.eventType, "value") else str(event.eventType)  # type: ignore[union-attr]
+            event_type = event.eventType.value if hasattr(event.eventType, "value") else str(event.eventType)
 
         # Sanitize names for filesystem (replace problematic characters)
-        job_name_safe = "".join(c if c.isalnum() or c in ("_", ".", "-") else "__" for c in job_name)
+        job_name_safe = "".join(c if c.isalnum() or c in ("_", ".", "-") else "__" for c in job_name)  # type: ignore
 
         return f"{self.config.log_file_path}-{time_str}-{job_name_safe}-{event_type}.json"
 

@@ -12,7 +12,7 @@ import attr
 from openlineage.client.facet_v2 import BaseFacet, external_query_run, output_statistics_output_dataset
 from openlineage.common.dataset import Dataset, Source
 from openlineage.common.models import DbColumn, DbTableSchema
-from openlineage.common.schema import GITHUB_LOCATION  # type: ignore[attr-defined]
+from openlineage.common.schema import GITHUB_LOCATION
 from openlineage.common.sql import DbTableMeta
 from openlineage.common.utils import get_from_nullable_chain
 
@@ -129,7 +129,7 @@ class BigQueryDatasetsProvider:
         self.logger.debug("Extracting data from bigquery job: `%s`", job_id)
         try:
             try:
-                job = self.client.get_job(job_id=job_id)  # type: ignore
+                job = self.client.get_job(job_id=job_id)
                 props = job._properties
 
                 if get_from_nullable_chain(props, ["status", "state"]) != "DONE":
@@ -142,7 +142,7 @@ class BigQueryDatasetsProvider:
                     # SCRIPT job type has no input / output information but spawns child jobs that have one
                     # https://cloud.google.com/bigquery/docs/information-schema-jobs#multi-statement_query_job
                     for child_job_id in self.client.list_jobs(parent_job=job_id):
-                        child_job = self.client.get_job(job_id=child_job_id)  # type: ignore
+                        child_job = self.client.get_job(job_id=child_job_id)
                         child_inputs, child_output = self._get_input_output(child_job._properties)
                         inputs.extend(child_inputs)
                         if child_output:
@@ -305,10 +305,10 @@ class BigQueryDatasetsProvider:
         ]
 
         return DbTableSchema(
-            schema_name=table_prop.get("tableReference").get("projectId")
+            schema_name=table_prop.get("tableReference").get("projectId")  # type: ignore
             + "."
-            + table_prop.get("tableReference").get("datasetId"),
-            table_name=DbTableMeta(table_prop.get("tableReference").get("tableId")),
+            + table_prop.get("tableReference").get("datasetId"),  # type: ignore
+            table_name=DbTableMeta(table_prop.get("tableReference").get("tableId")),  # type: ignore
             columns=columns,
         )
 

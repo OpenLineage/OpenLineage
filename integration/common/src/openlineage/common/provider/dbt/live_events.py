@@ -271,13 +271,13 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
             return None
         assertion_facet = dq.DataQualityAssertionsDatasetFacet(assertions=[assertion])
         return [
-            Dataset(  # type: ignore[misc]
+            Dataset(
                 name=attached.name,
                 namespace=attached.namespace,
-                facets={**attached.facets, "dataQualityAssertions": assertion_facet},  # type: ignore[dict-item]
+                facets={**attached.facets, "dataQualityAssertions": assertion_facet},  # type: ignore
             )
             for attached in self._get_attached_datasets(test_node_id) or []
-        ]
+        ]  # type: ignore
 
     def _singular_test_facet(
         self, test_node_id: str, success: bool, num_failures: int | None, compiled_sql: str | None = None
@@ -465,12 +465,12 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         for model_input in model_inputs:
             input_dataset = self.node_to_dataset(node=model_input, has_facets=True)
             if succeeded:
-                input_dataset.facets.update(  # type: ignore[union-attr]
+                input_dataset.facets.update(  # type: ignore
                     self._exposures_facets(model_input.metadata_node.get("unique_id"))
                 )
             inputs.append(input_dataset)
         if output_node is None:
-            return inputs, []  # type: ignore[return-value]
+            return inputs, []  # type: ignore
         output_dataset = self.node_to_output_dataset(node=output_node, has_facets=True)
         if node_id.startswith(("model.", "snapshot.")):
             if event_type in (RunState.COMPLETE, RunState.FAIL):
@@ -484,10 +484,10 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
                         output_dataset.namespace, compiled_sql, model_inputs
                     )
                 ):
-                    output_dataset.facets["columnLineage"] = column_lineage  # type: ignore[index]
+                    output_dataset.facets["columnLineage"] = column_lineage  # type: ignore
             if succeeded:
-                output_dataset.facets.update(self._exposures_facets(node_id))  # type: ignore[union-attr]
-        return inputs, [output_dataset]  # type: ignore[return-value]
+                output_dataset.facets.update(self._exposures_facets(node_id))  # type: ignore
+        return inputs, [output_dataset]  # type: ignore
 
     def _get_model_inputs(self, node_id) -> list[ModelNode]:
         """

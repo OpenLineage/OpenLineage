@@ -13,11 +13,11 @@ from great_expectations.core.batch import BatchMarkers
 
 try:
     from great_expectations.core.batch import (
-        LegacyBatchDefinition as BatchDefinition,  # type: ignore[attr-defined]
+        LegacyBatchDefinition as BatchDefinition,
     )
 except ImportError:
     # For great-expectations < 0.18.x
-    from great_expectations.core.batch import BatchDefinition  # type: ignore[no-redef, attr-defined]
+    from great_expectations.core.batch import BatchDefinition
 
 from great_expectations.core.id_dict import BatchKwargs, BatchSpec
 
@@ -30,7 +30,7 @@ class GreatExpectationsRunFacet(BaseFacet):
 
     great_expectations_version = attr.field()
     expectation_suite_name: str = attr.field()
-    run_id: dict = attr.field()  # type: ignore
+    run_id: dict = attr.field()
     expectation_suite_meta: dict = attr.field()
     validation_time: str = attr.field()
     batch_spec: BatchSpec | None = attr.field(default=None)

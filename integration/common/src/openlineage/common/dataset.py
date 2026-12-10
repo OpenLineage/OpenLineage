@@ -145,7 +145,7 @@ class Dataset(RedactMixin):
                 "symlinks": symlinks_dataset.SymlinksDatasetFacet(
                     identifiers=[
                         symlinks_dataset.Identifier(
-                            namespace=f"{parsed_path.scheme}://{parsed_path.netloc}",  # type: ignore
+                            namespace=f"{parsed_path.scheme}://{parsed_path.netloc}",
                             name=str(parsed_path.path),
                             type="TABLE",
                         )
