@@ -272,6 +272,17 @@ def test_warning_test_completes_with_failed_assertion(build_jobs):
     assert _assertion(events)["success"] is False
 
 
+def test_test_whose_tested_node_is_not_in_the_manifest_gets_no_inputs():
+    test_id = "test.otel_jaffle.unique_stg_customers_customer_id.c7614daada"
+    manifest = load_manifest("parse_manifest.json")
+    manifest["nodes"][test_id]["attached_node"] = "model.otel_jaffle.removed"
+
+    events = by_job(replay(make_processor(), fixture_lines(), manifest=manifest))[test_id]
+
+    assert events[-1]["eventType"] == "COMPLETE"
+    assert events[-1]["inputs"] == []
+
+
 def test_singular_test(build_jobs):
     events = build_jobs["test.otel_jaffle.assert_positive_amounts"]
     tests = events[-1]["run"]["facets"]["test"]["tests"]

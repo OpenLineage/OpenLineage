@@ -6,6 +6,7 @@ import collections
 import datetime
 import json
 import logging
+import re
 from abc import abstractmethod
 from collections.abc import Sequence
 from enum import Enum
@@ -734,26 +735,38 @@ class DbtArtifactProcessor:
                 return node_type
         return None
 
+    @staticmethod
+    def _tested_source_id(test_node: dict, parents: list[str]) -> str | None:
+        """The parent source named by the ``source()`` call dbt renders into a generic test's ``model``
+        argument; None unless exactly one parent matches. Table names may contain dots."""
+        model = get_from_nullable_chain(test_node, ["test_metadata", "kwargs", "model"])
+        if not isinstance(model, str):
+            return None
+        call = re.search(r"""\bsource\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)""", model)
+        if not call:
+            return None
+        source_and_table = "{}.{}".format(*call.groups())
+        matches = [
+            p for p in parents if p.startswith("source.") and p.split(".", 2)[2:] == [source_and_table]
+        ]
+        return matches[0] if len(matches) == 1 else None
+
     @classmethod
     def _tested_node_ids(cls, test_id: str, test_node: dict, parent_map: dict) -> list[str]:
-        """The resources a data test checks.
+        """The models, sources, seeds and snapshots a data test checks; shared by artifact and live mode.
 
-        Generic tests name the one they check in ``attached_node`` (manifest v10+, dbt 1.5+), which also
-        picks the right one for tests with several parents such as ``relationships``; older manifests fall
-        back to the last model/source/seed/snapshot parent. A singular test checks every model, source, seed
-        and snapshot it reads, as in live mode.
-
-        dbt leaves ``attached_node`` empty for generic tests on a source, even in manifest v10+, so those use
-        the fallback too. ``parent_map`` lists parents sorted by id, so a ``relationships`` test from a source
-        to a model still lands on the source, but one between two sources may land on the referenced one.
-        Live mode attaches such a test to every parent.
+        Singular tests check every such parent. Generic tests check ``attached_node`` (none if it is not a
+        dataset); dbt leaves it empty for tests on a source, so those use the ``source()`` call, and older
+        manifests fall back to the last parent by id.
         """
         parents = [p for p in parent_map.get(test_id, []) if cls._tested_node_type(p)]
         if test_node.get("test_metadata") is None:
             return parents
         attached = test_node.get("attached_node")
-        if attached and cls._tested_node_type(attached):
-            return [attached]
+        if attached:
+            return [attached] if cls._tested_node_type(attached) else []
+        if source_id := cls._tested_source_id(test_node, parents):
+            return [source_id]
         return parents[-1:]
 
     def parse_assertions(
