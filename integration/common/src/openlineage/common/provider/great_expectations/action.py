@@ -6,7 +6,7 @@ import logging
 import os
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlparse
 
 from openlineage.client import OpenLineageClient, OpenLineageClientOptions
@@ -37,7 +37,6 @@ from openlineage.common.provider.snowflake import fix_snowflake_sqlalchemy_uri
 from openlineage.common.sql import parse
 
 from great_expectations.checkpoint import ValidationAction
-from great_expectations.compatibility.pydantic import validator
 from great_expectations.core import ExpectationSuiteValidationResult
 from great_expectations.data_context.types.resource_identifiers import (
     ValidationResultIdentifier,
@@ -55,6 +54,13 @@ from great_expectations.validator.validator import Validator
 # Especially, it could be used only with Pandas datasets, in which case
 # we shouldn't try to import it.
 # Great Expectations itself tries hard to not import SqlAlchemy if not needed.
+# GE's compatibility layer picks pydantic.v1 at runtime when pydantic 2 is installed, through a
+# version check type checkers cannot follow, so they are pointed at the pydantic.v1 validator.
+if TYPE_CHECKING:
+    from pydantic.v1 import validator
+else:
+    from great_expectations.compatibility.pydantic import validator
+
 # These names are only used for SqlAlchemyExecutionEngine, which itself requires SqlAlchemy.
 try:
     from sqlalchemy import MetaData, Table
@@ -114,12 +120,11 @@ class OpenLineageValidationAction(ValidationAction):
     openlineage_run_id: str | None = None
     do_publish: bool = True
 
-    # GE's pydantic compatibility layer supports pydantic v1 and v2, so v1-style validators are kept
-    @validator("openlineage_namespace", pre=True, always=True)  # type: ignore  # see comment above
+    @validator("openlineage_namespace", pre=True, always=True)
     def set_namespace(cls, v):
         return v or os.getenv("OPENLINEAGE_NAMESPACE", "default")
 
-    @validator("openlineage_run_id", pre=True, always=True)  # type: ignore  # see comment above
+    @validator("openlineage_run_id", pre=True, always=True)
     def set_run_id(cls, v):
         return v or str(generate_new_uuid())
 
