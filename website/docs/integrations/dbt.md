@@ -61,7 +61,7 @@ The Artifact Processor enriches OpenLineage events with rich dbt-specific and st
 
 * **Always Present (Core Facets)**:
   * **Job Facet — `jobType`**: Identifies the job type (`jobType="JOB"`, `processingType="BATCH"`, `integration="DBT"`).
-  * **Job Facet — `dbt_node_metadata`**: Contains node details including `unique_id`, `resource_type`, `materialization`, `original_file_path`, and `tags`.
+  * **Job Facet — `dbt_node`**: Contains node details: `unique_id`, `database`, `schema`, `alias` and `original_file_path`, plus `test_type` (`generic` or `singular`) for data tests and `tested_node_unique_id` for unit tests.
   * **Run Facet — `dbt_version`**: Contains the dbt core version and active database adapter name.
   * **Run Facet — `dbt_run`**: Contains run-wide execution metadata (e.g. `invocation_id`, `project_name`, `profile_name`, `full_refresh`).
   * **Dataset Facet — `symlink_identifiers`**: Contains the database, schema, and table/view names for input and output datasets.
@@ -186,13 +186,13 @@ processor = DbtLocalArtifactProcessor(
 
 OpenLineage defines custom facets specifically for dbt metadata. Below are the custom facets attached to OpenLineage jobs, runs, and datasets:
 
-### 1. `dbt_node_metadata` (`DbtNodeJobFacet`)
+### 1. `dbt_node` (`DbtNodeJobFacet`)
 Attached to node jobs (models, tests, seeds, snapshots) to capture node properties defined in the dbt manifest.
 
 ```json
 {
-  "dbt_node_metadata": {
-    "_schemaURL": "https://openlineage.io/spec/facets/1-0-0/dbt-node-job-facet.json",
+  "dbt_node": {
+    "_schemaURL": "https://github.com/OpenLineage/OpenLineage/tree/main/integration/common/openlineage/schema/dbt-node-job-facet.json",
     "unique_id": "model.jaffle_shop.stg_customers",
     "database": "analytics",
     "schema": "staging",
