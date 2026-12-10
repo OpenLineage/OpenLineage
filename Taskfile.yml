@@ -62,7 +62,7 @@ tasks:
       - uv tool run ruff format --check .
 
   python:typecheck:
-    desc: Run mypy type checking across all Python packages
+    desc: Run ty type checking across all Python packages
     cmds:
       - task: clients:python:typecheck
       - task: integrations:common:typecheck

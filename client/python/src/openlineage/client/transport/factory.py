@@ -79,7 +79,7 @@ class DefaultTransportFactory(TransportFactory):
             msg = f"Config {config_class} has to be class, and subclass of Config"
             raise TypeError(msg)
 
-        transport: Transport = transport_class(config_class.from_dict(config))  # type: ignore[call-arg]
+        transport: Transport = transport_class(config_class.from_dict(config))  # type: ignore
         if transport_name and not transport.name:
             transport.name = transport_name
         if transport_priority and transport.priority == 0:

@@ -73,7 +73,7 @@ optional-dependencies.generator = [
   "datamodel-code-generator[http]==0.86.0"
 ]
 optional-dependencies.dev = [
-  "mypy",
+  "ty==1.0.0",
   "types-PyYAML",
   "types-python-dateutil",
   "types-requests"
@@ -99,25 +99,34 @@ run.omit = [
     "*_test.py"
 ]
 
-[tool.mypy]
-disable_error_code = "no-redef"
-warn_redundant_casts = true
-show_error_codes = true
-overrides = [
-  { ignore_missing_imports = true, module = [
-  "confluent_kafka.*",
-  "google.cloud.*",
-  "google.oauth2.*",
-] } ]
-strict = true
-pretty = true
-namespace_packages = true
-explicit_package_bases = true
-mypy_path = "src"
-exclude = [
-  "tests/.*",
-  ".*/tests/.*",
+[tool.ty.src]
+include = ["src"]
+
+[tool.ty.environment]
+root = ["src"]
+
+[tool.ty.analysis]
+# optional transport dependencies are not installed in the type-check environment
+allowed-unresolved-imports = [
+  "airflow.**",
+  "aws_msk_iam_sasl_signer.**",
+  "boto3.**",
+  "confluent_kafka.**",
+  "fsspec.**",
+  "google.cloud.**",
+  "google.oauth2.**",
 ]
+
+[tool.ty.rules]
+# counterparts of mypy `strict` checks that ty does not enable by default
+missing-type-argument = "error"  # disallow_any_generics
+redundant-cast = "error"  # warn_redundant_casts
+# suppressions use plain `# type: ignore` (PEP 484) so mypy, pyright and IDEs understand them too
+unused-type-ignore-comment = "error"  # warn_unused_ignores
+# not enabled yet: warn_return_any -> `unsound-return` (needs code changes, done in a follow-up)
+# not available in ty yet:
+# - no_implicit_reexport: https://github.com/astral-sh/ty/issues/200
+# - strict_equality (only partially covered by `redundant-condition-strict`): https://github.com/astral-sh/ty/issues/576
 
 [project.scripts]
 ol-generate-code = "openlineage.client.generator.cli:main"
@@ -132,8 +141,11 @@ lint.select = [
     "F",
     "E",
     "W",
-    "I001"
+    "I001",
+    "ANN",  # require annotations (ty has no equivalent of mypy's disallow-untyped-defs)
 ]
+lint.ignore = ["ANN401"]
+lint.per-file-ignores = { "!src/**" = ["ANN"] }  # mypy only checked src/
 target-version = "py310"
 src = ["openlineage", "tests"]
 namespace-packages = ["openlineage/client"]

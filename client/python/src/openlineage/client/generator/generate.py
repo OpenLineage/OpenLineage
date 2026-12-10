@@ -9,9 +9,9 @@ from collections import defaultdict
 from typing import Any
 
 import click
-import jinja2  # type: ignore[import-not-found]
+import jinja2
 import yaml
-from base import (  # type: ignore[import-not-found]
+from base import (  # type: ignore
     SCHEMA_URLS,
     camel_to_snake,
     deep_merge_dicts,

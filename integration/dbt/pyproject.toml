@@ -23,11 +23,10 @@ dev = [
     "pytest-xdist>=2.5.0",
     "mock",
     "ruff",
-    "mypy>=0.9.6",
     "python-dateutil",
     "requests>=2.25.0",
     "docker>=6.0.0",
-    "mypy"
+    "ty==1.0.0",
 ]
 
 [project.scripts]
@@ -61,8 +60,16 @@ target-version = "py310"
 src = ["openlineage", "tests"]
 namespace-packages = ["openlineage/common"]
 
-[tool.mypy]
-ignore_missing_imports = true
+[tool.ty.src]
+include = ["src"]
+
+[tool.ty.analysis]
+# equivalent of mypy's `ignore_missing_imports = true`
+allowed-unresolved-imports = ["**"]
+
+[tool.ty.rules]
+# suppressions use plain `# type: ignore` (PEP 484) so mypy, pyright and IDEs understand them too
+unused-type-ignore-comment = "error"
 
 [tool.bumpversion]
 current_version = "1.56.0"

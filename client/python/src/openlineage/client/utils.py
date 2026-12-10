@@ -55,7 +55,7 @@ class EnvFloat(float):
         number.text = text
         return number
 
-    def __getnewargs__(self) -> tuple[float, str]:  # type: ignore[override]
+    def __getnewargs__(self) -> tuple[float, str]:  # type: ignore
         return float(self), self.text
 
     def __str__(self) -> str:
@@ -75,7 +75,7 @@ class EnvInt(int):
         number.text = text
         return number
 
-    def __getnewargs__(self) -> tuple[int, str]:  # type: ignore[override]
+    def __getnewargs__(self) -> tuple[int, str]:  # type: ignore
         return int(self), self.text
 
     def __str__(self) -> str:
@@ -235,7 +235,7 @@ def _rebuild_with_additional_properties(
     base_cls: type, kwargs: dict[str, Any], levels: tuple[frozenset[str], ...]
 ) -> Any:
     """Reconstruct an instance built by ``with_additional_properties``, used when unpickling."""
-    base_field_aliases = {a.alias for a in attr.fields(base_cls) if a.init}
+    base_field_aliases = {a.alias for a in attr.fields(base_cls) if a.init}  # type: ignore
     instance = base_cls(**{k: v for k, v in kwargs.items() if k in base_field_aliases})
     for level_names in levels:
         instance = instance.with_additional_properties(**{k: kwargs[k] for k in level_names})

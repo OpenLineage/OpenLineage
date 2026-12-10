@@ -166,7 +166,7 @@ class KafkaTransport(Transport):
 
         key = self.message_key or self._get_message_key(event)
 
-        self.producer.produce(  # type: ignore[union-attr]
+        self.producer.produce(  # type: ignore
             topic=self.topic,
             key=key,
             value=Serde.to_json(event).encode("utf-8"),
@@ -198,7 +198,7 @@ class KafkaTransport(Transport):
         self.producer = None
         return all_processed
 
-    def _setup_producer(self, config: dict) -> None:  # type: ignore[type-arg]
+    def _setup_producer(self, config: dict) -> None:  # type: ignore
         try:
             import confluent_kafka as kafka
 
@@ -221,7 +221,7 @@ class KafkaTransport(Transport):
 
 def _check_if_airflow_sqlalchemy_context() -> bool:
     try:
-        from airflow.version import version  # type: ignore[import-not-found]
+        from airflow.version import version
 
         parsed_version = Version(version)
         if Version("2.3.0") <= parsed_version < Version("2.6.0"):

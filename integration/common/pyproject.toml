@@ -63,7 +63,7 @@ dev = [
     "pandas",
     "jinja2",
     "python-dateutil",
-    "mypy>=0.960",
+    "ty==1.0.0",
     "types-python-dateutil",
     "types-PyYAML",
     "ruff"
@@ -84,7 +84,7 @@ dev_no_parser = [
     "pandas",
     "jinja2",
     "python-dateutil",
-    "mypy>=0.960",
+    "ty==1.0.0",
     "types-python-dateutil",
     "types-PyYAML",
 ]
@@ -101,11 +101,19 @@ openlineage_sql = { path = "../sql/iface-py", editable = true }
 module-name = "openlineage"
 namespace = true
 
-[tool.mypy]
-ignore_missing_imports = true
-namespace_packages = true
-explicit_package_bases = true
-mypy_path = "src"
+[tool.ty.src]
+include = ["src"]
+
+[tool.ty.environment]
+root = ["src"]
+
+[tool.ty.analysis]
+# equivalent of mypy's `ignore_missing_imports = true`
+allowed-unresolved-imports = ["**"]
+
+[tool.ty.rules]
+# suppressions use plain `# type: ignore` (PEP 484) so mypy, pyright and IDEs understand them too
+unused-type-ignore-comment = "error"
 
 [tool.ruff]
 line-length = 110

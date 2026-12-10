@@ -574,12 +574,12 @@ class OpenLineageClient:
         if isinstance(event, run_and_job_event_types) and self._job_tags:
             event.job.facets = {} if not event.job.facets else event.job.facets  # Ensure facets exists
             tags_facet = event.job.facets.get("tags", tags_job.TagsJobFacet())
-            event.job.facets["tags"] = self._update_tag_facet(tags_facet, self._job_tags)  # type: ignore [arg-type, assignment]
+            event.job.facets["tags"] = self._update_tag_facet(tags_facet, self._job_tags)  # type: ignore
 
         if isinstance(event, run_event_types) and self._run_tags:
             event.run.facets = {} if not event.run.facets else event.run.facets  # Ensure facets exists
             tags_facet = event.run.facets.get("tags", tags_run.TagsRunFacet())
-            event.run.facets["tags"] = self._update_tag_facet(tags_facet, self._run_tags)  # type: ignore [arg-type, assignment]
+            event.run.facets["tags"] = self._update_tag_facet(tags_facet, self._run_tags)  # type: ignore
 
         return event
 
@@ -612,7 +612,7 @@ class OpenLineageClient:
                 user_tag.key = facet_tag_key
 
         all_tags = keep_tags + user_tags
-        tags_facet.tags = all_tags  # type: ignore [assignment]
+        tags_facet.tags = all_tags  # type: ignore
         return tags_facet
 
     @cached_property
