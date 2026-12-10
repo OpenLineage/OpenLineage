@@ -25,6 +25,7 @@ import java.util.stream.Collectors;
 import org.apache.spark.sql.catalyst.expressions.Add;
 import org.apache.spark.sql.catalyst.expressions.Alias;
 import org.apache.spark.sql.catalyst.expressions.And;
+import org.apache.spark.sql.catalyst.expressions.Attribute;
 import org.apache.spark.sql.catalyst.expressions.AttributeReference;
 import org.apache.spark.sql.catalyst.expressions.BinaryExpression;
 import org.apache.spark.sql.catalyst.expressions.CaseWhen;
@@ -43,6 +44,8 @@ import org.apache.spark.sql.catalyst.expressions.SortOrder;
 import org.apache.spark.sql.catalyst.expressions.aggregate.AggregateExpression;
 import org.apache.spark.sql.catalyst.expressions.aggregate.AggregateFunction;
 import org.apache.spark.sql.catalyst.plans.JoinType;
+import org.apache.spark.sql.catalyst.plans.logical.CTERelationDef;
+import org.apache.spark.sql.catalyst.plans.logical.CTERelationRef;
 import org.apache.spark.sql.catalyst.plans.logical.CreateTableAsSelect;
 import org.apache.spark.sql.catalyst.plans.logical.Filter;
 import org.apache.spark.sql.catalyst.plans.logical.Join;
@@ -50,6 +53,7 @@ import org.apache.spark.sql.catalyst.plans.logical.JoinHint;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.catalyst.plans.logical.Project;
 import org.apache.spark.sql.catalyst.plans.logical.Sort;
+import org.apache.spark.sql.catalyst.plans.logical.WithCTE;
 import org.apache.spark.sql.types.IntegerType$;
 import org.apache.spark.sql.types.Metadata$;
 import org.jetbrains.annotations.NotNull;
@@ -166,6 +170,108 @@ class ExpressionDependencyCollectorTest {
 
       utilities.verify(NamedExpression::newExprId, times(3));
     }
+  }
+
+  @Test
+  void testCollectFromCteReferencedMoreThanOnce() {
+    // WITH o AS (...) SELECT ... FROM o JOIN o: one CTERelationDef, two CTERelationRefs.
+    // The first reference keeps the definition's expression ids, the second gets fresh ones.
+    // Checks that CteVisitor is registered; its own cases are in CteVisitorTest.
+    AttributeReference defOrderId = field(NAME1, exprId1);
+    AttributeReference defUserId = field(NAME2, exprId2);
+    AttributeReference secondRefOrderId = field(NAME1, exprId3);
+    AttributeReference secondRefUserId = field(NAME2, exprId4);
+
+    long cteId = 7L;
+    CTERelationDef cteDef = mock(CTERelationDef.class, Mockito.CALLS_REAL_METHODS);
+    doReturn(mock(LogicalPlan.class)).when(cteDef).child();
+    doReturn(cteId).when(cteDef).id();
+    doReturn(attributeSeq(defOrderId, defUserId)).when(cteDef).output();
+
+    LogicalPlan firstRef = cteRef(cteId, defOrderId, defUserId);
+    LogicalPlan secondRef = cteRef(cteId, secondRefOrderId, secondRefUserId);
+    LogicalPlan plan =
+        new WithCTE(
+            new Join(firstRef, secondRef, JoinType.apply("inner"), Option.empty(), JoinHint.NONE()),
+            ScalaConversionUtils.fromList(Collections.singletonList(cteDef)));
+
+    ExpressionDependencyCollector.collect(context, plan);
+
+    verify(builder, times(1)).addDependency(exprId3, exprId1, NAME1, TransformationInfo.identity());
+    verify(builder, times(1)).addDependency(exprId4, exprId2, NAME2, TransformationInfo.identity());
+  }
+
+  @Test
+  void testCollectFromNestedWithCte() {
+    // Spark puts all CTE definitions under one top-level WithCTE, but the lineage must not rely
+    // on that. This plan keeps a WithCTE inside a CTE body, three levels deep, and references X
+    // from the two inner levels:
+    //
+    // WithCTE W1 [X, A]
+    //   A = WithCTE W2 [B]
+    //         B = WithCTE W3 [C]
+    //               Join(ref C, ref X)
+    //         Join(ref B, ref X)
+    //   Join(ref A, ref A)
+    AttributeReference x = field("x", ExprId.apply(20));
+    AttributeReference a = field("a", ExprId.apply(21));
+    AttributeReference b = field("b", ExprId.apply(22));
+    AttributeReference c = field("c", ExprId.apply(23));
+    AttributeReference aRef = field("a", ExprId.apply(31));
+    AttributeReference bRef = field("b", ExprId.apply(32));
+    AttributeReference cRef = field("c", ExprId.apply(33));
+    AttributeReference xRefLevel2 = field("x", ExprId.apply(41));
+    AttributeReference xRefLevel3 = field("x", ExprId.apply(51));
+
+    LogicalPlan w3 =
+        withCte(
+            join(cteRef(3, cRef), cteRef(0, xRefLevel3)), cteDef(3, mock(LogicalPlan.class), c));
+    LogicalPlan w2 = withCte(join(cteRef(2, bRef), cteRef(0, xRefLevel2)), cteDef(2, w3, b));
+    LogicalPlan w1 =
+        withCte(
+            join(cteRef(1, aRef), cteRef(1, a)),
+            cteDef(0, mock(LogicalPlan.class), x),
+            cteDef(1, w2, a));
+
+    ExpressionDependencyCollector.collect(context, w1);
+
+    verify(builder, times(1))
+        .addDependency(aRef.exprId(), a.exprId(), "a", TransformationInfo.identity());
+    verify(builder, times(1))
+        .addDependency(bRef.exprId(), b.exprId(), "b", TransformationInfo.identity());
+    verify(builder, times(1))
+        .addDependency(cRef.exprId(), c.exprId(), "c", TransformationInfo.identity());
+    verify(builder, times(1))
+        .addDependency(xRefLevel2.exprId(), x.exprId(), "x", TransformationInfo.identity());
+    verify(builder, times(1))
+        .addDependency(xRefLevel3.exprId(), x.exprId(), "x", TransformationInfo.identity());
+  }
+
+  private static LogicalPlan withCte(LogicalPlan plan, CTERelationDef... definitions) {
+    return new WithCTE(plan, ScalaConversionUtils.fromList(Arrays.asList(definitions)));
+  }
+
+  private static LogicalPlan join(LogicalPlan left, LogicalPlan right) {
+    return new Join(left, right, JoinType.apply("inner"), Option.empty(), JoinHint.NONE());
+  }
+
+  private static CTERelationDef cteDef(long id, LogicalPlan body, AttributeReference... output) {
+    CTERelationDef definition = mock(CTERelationDef.class, Mockito.CALLS_REAL_METHODS);
+    doReturn(body).when(definition).child();
+    doReturn(id).when(definition).id();
+    doReturn(attributeSeq(output)).when(definition).output();
+    return definition;
+  }
+
+  private static LogicalPlan cteRef(long cteId, AttributeReference... output) {
+    CTERelationRef ref = mock(CTERelationRef.class, Mockito.CALLS_REAL_METHODS);
+    doReturn(cteId).when(ref).cteId();
+    doReturn(attributeSeq(output)).when(ref).output();
+    return ref;
+  }
+
+  private static Seq<Attribute> attributeSeq(Attribute... attributes) {
+    return ScalaConversionUtils.fromList(Arrays.asList(attributes));
   }
 
   @Test
