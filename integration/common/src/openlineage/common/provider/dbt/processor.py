@@ -24,6 +24,7 @@ from openlineage.client.facet_v2 import (
     data_quality_assertions_dataset,
     datasource_dataset,
     documentation_dataset,
+    error_message_run,
     external_query_run,
     job_type_job,
     output_statistics_output_dataset,
@@ -49,6 +50,11 @@ from openlineage.common.provider.dbt.facets import (
     ParentRunMetadata,
 )
 from openlineage.common.provider.dbt.polars import PolarsCatalogs, parse_polars_profile
+from openlineage.common.provider.dbt.utils import (
+    FRESHNESS_JOB_TYPE,
+    source_freshness_message,
+    source_freshness_test,
+)
 from openlineage.common.provider.dbt.utils import __version__ as openlineage_version
 from openlineage.common.provider.fabric import canonical_fabric_endpoint
 from openlineage.common.provider.snowflake import fix_account_name
@@ -303,11 +309,13 @@ class DbtArtifactProcessor:
         self.manifest_version = self.get_schema_version(manifest)
 
         self.run_metadata = run_result["metadata"]
-        self.command = run_result["args"]["which"]
-        self.full_refresh = self._full_refresh_from_args(run_result["args"])
-
         self.extract_adapter_type(profile)
         self.extract_dataset_namespace(profile)
+        if "/dbt/sources/" in (self.run_metadata.get("dbt_schema_version") or ""):
+            return self.parse_source_freshness(DbtRunContext(manifest, run_result, catalog))
+
+        self.command = run_result["args"]["which"]
+        self.full_refresh = self._full_refresh_from_args(run_result["args"])
 
         nodes = {}
         # Filter nodes
@@ -507,6 +515,85 @@ class DbtArtifactProcessor:
                     output_dataset,
                 )
             )
+        return events
+
+    def parse_source_freshness(self, context: DbtRunContext) -> DbtEvents:
+        """Build START and COMPLETE/FAIL events for each source in sources.json.
+
+        A source whose freshness query failed isn't in sources.json, so it gets no events.
+        """
+        events = DbtEvents()
+        for result in context.run_results["results"]:
+            unique_id = result["unique_id"]
+            source = context.manifest["sources"].get(unique_id)
+            if source is None:
+                continue
+            started_at, completed_at = self.get_timings(result.get("timing") or [])
+            status = result.get("status")
+            source_dataset = self.node_to_dataset(
+                ModelNode(
+                    type="source",
+                    metadata_node=source,
+                    catalog_node=get_from_nullable_chain(context.catalog, ["sources", unique_id]),
+                ),
+                has_facets=True,
+            )
+            job = Job(
+                namespace=self.job_namespace,
+                name=unique_id,
+                facets={
+                    "jobType": job_type_job.JobTypeJobFacet(
+                        jobType=FRESHNESS_JOB_TYPE,
+                        integration="DBT",
+                        processingType="BATCH",
+                        producer=self.producer,
+                    ),
+                    "dbt_node": DbtNodeJobFacet(
+                        original_file_path=source.get("original_file_path"),
+                        database=source.get("database"),
+                        schema=source.get("schema"),
+                        alias=source.get("alias"),
+                        unique_id=unique_id,
+                    ),
+                },
+            )
+            run_id = str(generate_new_uuid())
+            start_facets: dict[str, RunFacet] = {}
+            if tags_facet := self._build_tags_run_facet(source.get("tags"), source.get("meta")):
+                start_facets["tags"] = tags_facet
+            end_facets: dict[str, RunFacet] = {
+                **start_facets,
+                "test": test_run.TestRunFacet(
+                    tests=[
+                        source_freshness_test(
+                            unique_id, source, status, result.get("max_loaded_at_time_ago_in_s")
+                        )
+                    ]
+                ),
+            }
+            succeeded = status in ("pass", "warn")
+            if not succeeded:
+                end_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
+                    message=source_freshness_message(source.get("source_name"), source.get("name"), status),
+                    programmingLanguage="sql",
+                )
+            start = RunEvent(
+                eventType=RunState.START,
+                eventTime=started_at,
+                run=self.get_run(run_id=run_id, run_facets=start_facets),
+                job=job,
+                producer=self.producer,
+                inputs=[source_dataset],  # type: ignore[list-item]
+            )
+            end = RunEvent(
+                eventType=RunState.COMPLETE if succeeded else RunState.FAIL,
+                eventTime=completed_at,
+                run=self.get_run(run_id=run_id, run_facets=end_facets),
+                job=job,
+                producer=self.producer,
+                inputs=[source_dataset],  # type: ignore[list-item]
+            )
+            events.add(DbtRunResult(start, complete=end) if succeeded else DbtRunResult(start, fail=end))
         return events
 
     def parse_test(self, context: DbtRunContext, nodes: dict) -> DbtEvents:

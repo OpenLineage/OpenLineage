@@ -21,7 +21,7 @@ from openlineage.common.provider.dbt.processor import (
     dbt_test_type,
 )
 from openlineage.common.provider.dbt.utils import __version__ as openlineage_version
-from openlineage.common.provider.dbt.utils import get_dbt_command, get_dbt_profiles_dir
+from openlineage.common.provider.dbt.utils import get_dbt_command, get_dbt_profiles_dir, is_freshness_command
 
 DBT_VERSION = "0.0.1"
 JOB_NAMESPACE = "job-namespace"
@@ -1167,10 +1167,31 @@ class TestModelRunStatus:
         (["dbt", "deps"], None),
         (["dbt", "--version"], None),
         (["dbt"], None),
+        (["dbt", "source", "freshness", "--select", "source:raw"], "source freshness"),
+        (["dbt", "freshness"], "freshness"),
+        (["dbt", "source"], None),
     ],
 )
 def test_get_dbt_command_takes_the_subcommand_not_option_values(command_line, expected):
     assert get_dbt_command(command_line) == expected
+
+
+@pytest.mark.parametrize(
+    "command_line, expected",
+    [
+        (["dbt", "source", "freshness"], True),
+        (["dbt", "source", "freshness", "--select", "source:raw"], True),
+        (["dbt", "freshness"], True),
+        (["dbt", "--debug", "source", "freshness"], True),
+        (["dbt", "--log-path", "logs", "freshness"], True),
+        (["dbt", "source"], False),
+        (["dbt", "run", "--select", "freshness"], False),
+        (["dbt", "debug", "--log-path", "freshness"], False),
+        (["dbt"], False),
+    ],
+)
+def test_is_freshness_command(command_line, expected):
+    assert is_freshness_command(command_line) is expected
 
 
 @pytest.mark.parametrize(

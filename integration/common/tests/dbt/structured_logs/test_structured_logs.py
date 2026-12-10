@@ -2931,6 +2931,69 @@ def test_random_log_directory_is_removed(monkeypatch, tmp_path):
     assert not Path(processor.dbt_log_dirname).exists()
 
 
+@mock.patch("openlineage.common.provider.dbt.structured_logs.DbtStructuredLogsProcessor._run_dbt_command")
+def test_source_freshness_events_from_structured_logs(mock_dbt_run_command):
+    fixture_dir = Path(CURRENT_DIR).parent / "source_freshness"
+
+    def logs():
+        processor.received_dbt_command_completed = True
+        return (fixture_dir / "logs" / "source_freshness_logs.jsonl").read_text().splitlines()
+
+    mock_dbt_run_command.side_effect = logs
+    processor = DbtStructuredLogsProcessor(
+        producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+        job_namespace="dbt-test-namespace",
+        project_dir=CURRENT_DIR,
+        target="duckdb",
+        dbt_command_line=["dbt", "source", "freshness"],
+    )
+    processor.manifest_path = str(fixture_dir / "target" / "manifest.json")
+
+    events = [ol_event_to_dict(event) for event in processor.parse()]
+
+    source_events = [event for event in events if event["job"]["facets"]["jobType"]["jobType"] == "FRESHNESS"]
+    by_source = {}
+    for event in source_events:
+        by_source.setdefault(event["job"]["name"].rsplit(".", 1)[-1], []).append(event)
+    assert sorted(by_source) == ["orders_broken", "orders_error", "orders_fresh", "orders_warn"]
+    for start, end in by_source.values():
+        assert start["eventType"] == "START"
+        assert start["run"]["runId"] == end["run"]["runId"]
+        for event in (start, end):
+            assert event["job"]["facets"]["jobType"]["jobType"] == "FRESHNESS"
+            assert [dataset["name"] for dataset in event["inputs"]] == ["db.main.raw_orders"]
+            assert event["outputs"] == []
+    ends = {name: end for name, (_, end) in by_source.items()}
+    assert {name: end["eventType"] for name, end in ends.items()} == {
+        "orders_broken": "FAIL",
+        "orders_error": "FAIL",
+        "orders_fresh": "COMPLETE",
+        "orders_warn": "COMPLETE",
+    }
+    tests = {
+        name: end["run"]["facets"]["test"]["tests"][0]
+        for name, end in ends.items()
+        if name != "orders_broken"
+    }
+    assert {name: (test["status"], test["severity"], test["actual"]) for name, test in tests.items()} == {
+        "orders_error": ("fail", "error", None),
+        "orders_fresh": ("pass", None, None),
+        "orders_warn": ("fail", "warn", None),
+    }
+    assert tests["orders_warn"]["params"]["loaded_at_field"] == "current_timestamp - interval 2 hour"
+    assert "test" not in ends["orders_broken"]["run"]["facets"]
+    assert ends["orders_error"]["run"]["facets"]["errorMessage"]["message"] == (
+        "ERROR STALE freshness of raw.orders_error"
+    )
+    assert "Binder Error" in ends["orders_broken"]["run"]["facets"]["errorMessage"]["message"]
+    sql_parents = {
+        event["run"]["facets"]["parent"]["job"]["name"]
+        for event in events
+        if event["job"]["facets"]["jobType"]["jobType"] == "SQL"
+    }
+    assert sql_parents == {event["job"]["name"] for event in source_events}
+
+
 class TestGetAssertionFields:
     """Live mode fills the same assertion fields as the artifact processor."""
 
