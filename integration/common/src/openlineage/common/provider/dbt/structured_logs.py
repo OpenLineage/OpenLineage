@@ -478,7 +478,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             job_name=job_name,
             job_namespace=self.job_namespace,
             job_facets=job_facets,
-            inputs=inputs,  # type: ignore
+            inputs=inputs,
             outputs=outputs,
         )
 

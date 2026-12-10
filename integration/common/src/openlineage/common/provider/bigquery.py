@@ -9,7 +9,12 @@ import warnings
 from typing import TYPE_CHECKING, Optional
 
 import attr
-from openlineage.client.facet_v2 import BaseFacet, external_query_run, output_statistics_output_dataset
+from openlineage.client.facet_v2 import (
+    BaseFacet,
+    DatasetFacet,
+    external_query_run,
+    output_statistics_output_dataset,
+)
 from openlineage.common.dataset import Dataset, Source
 from openlineage.common.models import DbColumn, DbTableSchema
 from openlineage.common.schema import GITHUB_LOCATION
@@ -65,7 +70,7 @@ class BigQueryJobRunFacet(BaseFacet):
 
 
 @attr.define
-class BigQueryStatisticsDatasetFacet(BaseFacet):
+class BigQueryStatisticsDatasetFacet(DatasetFacet):
     """
     Facet that represents statistics of output dataset resulting from bigquery run.
     :param outputRows: how many rows query produced.
