@@ -1263,7 +1263,7 @@ def test_unknown_engine_project_directory_fallback(monkeypatch, tmp_path, legacy
     assert get_dbt_project_dir(["send-events"]) == str(tmp_path / expected)
 
 
-def _generic_test(model, attached_node: str | None = None) -> dict:
+def _test_on(model, attached_node: str | None = None) -> dict:
     """A generic test node whose ``model`` argument names the tested resource, as dbt renders it."""
     return {
         "name": "t",
@@ -1287,61 +1287,61 @@ CUSTOMERS_MODEL = "model.project.customers"
 # tested source first: otherwise they would pass without it.
 TESTED_NODE_CASES = [
     pytest.param(
-        _generic_test(_on_source("raw", "customers"), attached_node=ORDERS_MODEL),
+        _test_on(_on_source("raw", "customers"), attached_node=ORDERS_MODEL),
         [ORDERS_MODEL, CUSTOMERS_SRC],
         [ORDERS_MODEL],
         id="attached_node wins over the source call",
     ),
     pytest.param(
-        _generic_test(_on_source("raw", "customers"), attached_node="function.project.f"),
+        _test_on(_on_source("raw", "customers"), attached_node="function.project.f"),
         [CUSTOMERS_SRC, ORDERS_SRC],
         [],
         id="attached_node that is not a dataset checks none",
     ),
     pytest.param(
-        _generic_test(_on_source("raw", "customers")),
+        _test_on(_on_source("raw", "customers")),
         [CUSTOMERS_SRC, ORDERS_SRC],
         [CUSTOMERS_SRC],
         id="test on a source lands on it, not on the source it references",
     ),
     pytest.param(
-        _generic_test('{{ get_where_subquery(source( "raw" ,"customers" )) }}'),
+        _test_on('{{ get_where_subquery(source( "raw" ,"customers" )) }}'),
         [CUSTOMERS_SRC, ORDERS_SRC],
         [CUSTOMERS_SRC],
         id="source call with double quotes and spaces",
     ),
     pytest.param(
-        _generic_test(_on_source("raw", "customers")),
+        _test_on(_on_source("raw", "customers")),
         [CUSTOMERS_SRC, "source.project.xraw.customers"],
         [CUSTOMERS_SRC],
         id="source whose id ends like another source's",
     ),
     pytest.param(
-        _generic_test(_on_source("a", "b.c")),
+        _test_on(_on_source("a", "b.c")),
         ["source.project.a.b.c", "source.project.b.c"],
         ["source.project.a.b.c"],
         id="dotted table name",
     ),
     pytest.param(
-        _generic_test(_on_source("b", "c")),
+        _test_on(_on_source("b", "c")),
         ["source.project.b.c", "source.project.x.b.c"],
         ["source.project.b.c"],
         id="source not mistaken for one with a dotted table name",
     ),
     pytest.param(
-        _generic_test(_on_source("other", "customers")),
+        _test_on(_on_source("other", "customers")),
         [CUSTOMERS_SRC, ORDERS_SRC],
         [ORDERS_SRC],
         id="source not among parents falls back to last parent",
     ),
     pytest.param(
-        _generic_test(_on_source("raw", "customers")),
+        _test_on(_on_source("raw", "customers")),
         ["source.a.raw.customers", "source.b.raw.customers", "source.b.raw.orders"],
         ["source.b.raw.orders"],
         id="source in two packages falls back to last parent",
     ),
     pytest.param(
-        _generic_test("{{ get_where_subquery(ref('orders')) }}"),
+        _test_on("{{ get_where_subquery(ref('orders')) }}"),
         [ORDERS_MODEL, CUSTOMERS_MODEL],
         [CUSTOMERS_MODEL],
         id="manifest before v10 without attached_node falls back to last parent",
@@ -1353,13 +1353,13 @@ TESTED_NODE_CASES = [
         id="no kwargs falls back to last parent",
     ),
     pytest.param(
-        _generic_test({"source": "raw"}),
+        _test_on({"source": "raw"}),
         [CUSTOMERS_SRC, ORDERS_SRC],
         [ORDERS_SRC],
         id="non-string model argument falls back to last parent",
     ),
     pytest.param(
-        _generic_test(_on_source("raw", "customers")),
+        _test_on(_on_source("raw", "customers")),
         [CUSTOMERS_SRC, "function.project.f"],
         [CUSTOMERS_SRC],
         id="non-testable parents are ignored",
@@ -1371,7 +1371,7 @@ TESTED_NODE_CASES = [
         id="singular test checks every model and source it reads",
     ),
     pytest.param({"name": "t"}, [], [], id="singular test that reads nothing"),
-    pytest.param(_generic_test(_on_source("raw", "customers")), None, [], id="test missing from parent_map"),
+    pytest.param(_test_on(_on_source("raw", "customers")), None, [], id="test missing from parent_map"),
 ]
 
 
@@ -1441,7 +1441,7 @@ class TestTestedNodes:
         assert list(live_processor._extraction_errors) == [missing]
 
     def test_live_mode_manifest_without_parent_map(self, live_processor):
-        manifest, names = self._live_manifest(_generic_test("ref('orders')", ORDERS_MODEL), [ORDERS_MODEL])
+        manifest, names = self._live_manifest(_test_on("ref('orders')", ORDERS_MODEL), [ORDERS_MODEL])
         del manifest["parent_map"]
         live_processor._compiled_manifest = manifest
 
