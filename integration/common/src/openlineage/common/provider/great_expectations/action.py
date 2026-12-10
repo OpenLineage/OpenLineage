@@ -55,13 +55,12 @@ from great_expectations.validator.validator import Validator
 # Especially, it could be used only with Pandas datasets, in which case
 # we shouldn't try to import it.
 # Great Expectations itself tries hard to not import SqlAlchemy if not needed.
+# These names are only used for SqlAlchemyExecutionEngine, which itself requires SqlAlchemy.
 try:
     from sqlalchemy import MetaData, Table
     from sqlalchemy.engine import Connection
 except ImportError:
-    MetaData = None
-    Table = None
-    Connection = None
+    pass
 
 
 log = logging.getLogger(__name__)
@@ -309,7 +308,7 @@ class OpenLineageValidationAction(ValidationAction):
         :param validation_result_suite: Validation results
         :return: List of OpenLineage datasets
         """
-        metadata = MetaData()  # type: ignore
+        metadata = MetaData()
         batch = data_asset.active_batch
         batch_data = batch.data  # type: ignore
 
@@ -387,7 +386,7 @@ class OpenLineageValidationAction(ValidationAction):
         :return: OpenLineage dataset
         """
         engine = batch_data._engine
-        if isinstance(engine, Connection):  # type: ignore
+        if isinstance(engine, Connection):
             engine = engine.engine
         datasource_url = engine.url
 
@@ -404,7 +403,7 @@ class OpenLineageValidationAction(ValidationAction):
         if engine.dialect.name.lower() == "bigquery":
             schema = f"{datasource_url.host}.{datasource_url.database}"  # type: ignore
 
-        table = Table(table_name, meta, autoload_with=engine)  # type: ignore
+        table = Table(table_name, meta, autoload_with=engine)
 
         fields = [
             Field(
