@@ -61,7 +61,8 @@ if TYPE_CHECKING:
 else:
     from great_expectations.compatibility.pydantic import validator
 
-# These names are only used for SqlAlchemyExecutionEngine, which itself requires SqlAlchemy.
+# These names are only used for SqlAlchemyExecutionEngine, which itself requires SqlAlchemy;
+# annotations using them are quoted so the module still imports without it.
 try:
     from sqlalchemy import MetaData, Table
     from sqlalchemy.engine import Connection
@@ -395,7 +396,7 @@ class OpenLineageValidationAction(ValidationAction):
     def _get_sql_table(
         self,
         batch_data: SqlAlchemyBatchData,  # Modern GE v3 SqlAlchemyBatchData only
-        meta: MetaData,
+        meta: "MetaData",  # quoted: sqlalchemy is optional and only imported when installed
         schema: str | None,
         table_name: str,
         validation_result_suite: ExpectationSuiteValidationResult,
