@@ -11,7 +11,15 @@ import pytest
 from openlineage.client.facet_v2 import external_query_run, processing_engine_run
 from openlineage.client.uuid import generate_new_uuid
 from openlineage.common.provider.dbt.facets import DbtRunRunFacet, DbtVersionRunFacet
-from openlineage.common.provider.dbt.processor import Adapter, DbtArtifactProcessor, DbtRunContext, ModelNode
+from openlineage.common.provider.dbt.processor import (
+    Adapter,
+    DbtArtifactProcessor,
+    DbtRunContext,
+    ModelNode,
+    dbt_test_content,
+    dbt_test_severity,
+    dbt_test_type,
+)
 from openlineage.common.provider.dbt.utils import __version__ as openlineage_version
 from openlineage.common.provider.dbt.utils import get_dbt_command, get_dbt_profiles_dir
 
@@ -517,67 +525,22 @@ class TestParseSeverity:
         assertion = assertions["model.project.my_model"][0]
         assert assertion.severity == "warn"
 
-    def test_severity_none_when_not_in_config(self, processor):
-        """Test that severity is None when not present in config."""
+    @pytest.mark.parametrize("node", [{"config": {}}, {}], ids=["no-severity", "no-config"])
+    def test_severity_defaults_to_error(self, processor, node):
+        """Severity falls back to dbt's default, error, when it is not configured."""
         nodes = {
             "test.project.test_unique_model_id": {
-                "test_metadata": {
-                    "name": "unique",
-                    "kwargs": {"column_name": "id"},
-                },
-                "config": {},  # No severity
+                "test_metadata": {"name": "unique", "kwargs": {"column_name": "id"}},
+                **node,
             }
         }
-        manifest = {
-            "parent_map": {
-                "test.project.test_unique_model_id": ["model.project.my_model"],
-            }
-        }
-        run_results = {
-            "results": [
-                {
-                    "unique_id": "test.project.test_unique_model_id",
-                    "status": "pass",
-                }
-            ]
-        }
+        manifest = {"parent_map": {"test.project.test_unique_model_id": ["model.project.my_model"]}}
+        run_results = {"results": [{"unique_id": "test.project.test_unique_model_id", "status": "pass"}]}
         context = DbtRunContext(manifest=manifest, run_results=run_results)
 
-        assertions = processor.parse_assertions(context, nodes)
+        assertion = processor.parse_assertions(context, nodes)["model.project.my_model"][0]
 
-        assertion = assertions["model.project.my_model"][0]
-        assert assertion.severity is None
-
-    def test_severity_none_when_config_missing(self, processor):
-        """Test that severity is None when config key is missing entirely."""
-        nodes = {
-            "test.project.test_unique_model_id": {
-                "test_metadata": {
-                    "name": "unique",
-                    "kwargs": {"column_name": "id"},
-                },
-                # No config key at all
-            }
-        }
-        manifest = {
-            "parent_map": {
-                "test.project.test_unique_model_id": ["model.project.my_model"],
-            }
-        }
-        run_results = {
-            "results": [
-                {
-                    "unique_id": "test.project.test_unique_model_id",
-                    "status": "pass",
-                }
-            ]
-        }
-        context = DbtRunContext(manifest=manifest, run_results=run_results)
-
-        assertions = processor.parse_assertions(context, nodes)
-
-        assertion = assertions["model.project.my_model"][0]
-        assert assertion.severity is None
+        assert assertion.severity == "error"
 
 
 class TestParseSingularTests:
@@ -620,7 +583,9 @@ class TestParseSingularTests:
         assert "model.project.my_model" in assertions
         assert len(assertions["model.project.my_model"]) == 1
         assertion = assertions["model.project.my_model"][0]
-        assert assertion.assertion == "assert_no_future_dates"
+        # The classification of a singular test is "singular"; its name is in `name`.
+        assert assertion.assertion == "singular"
+        assert assertion.name == "assert_no_future_dates"
         assert assertion.success is True
         assert assertion.column is None
 
@@ -1513,7 +1478,7 @@ class TestDataTestFacetFields:
         assert "select 1 where false" not in caplog.text
         # the result is still reported in the test's own run facet
         (event,) = processor.parse_test(ctx, nodes).completes
-        assert event.run.facets["test"].tests[0].name == "test.project.assert_constant"
+        assert event.run.facets["test"].tests[0].name == "assert_constant"
 
     @pytest.mark.parametrize(
         "tested_id, expected_job",
@@ -1567,7 +1532,8 @@ class TestDataTestFacetFields:
         per_test = [e for e in events.completes if e.job.name == "test.project.assert_positive_amounts"]
         assert [i.name for i in per_test[0].inputs] == ["db.sch.orders"]
         (execution,) = per_test[0].run.facets["test"].tests
-        assert execution.name == "test.project.assert_positive_amounts"
+        # The unique_id is the job name; the test facet names the test as dbt does.
+        assert execution.name == "assert_positive_amounts"
         assert execution.status == "fail"
         assert execution.severity == "warn"
         assert execution.type == "singular"
@@ -1634,3 +1600,236 @@ class TestDataTestFacetFields:
             ("select 1", "sql"),
             ("select {{ 2 }}", "sql"),
         ]
+
+    def test_package_test_written_without_prefix_is_prefixed_in_both_assertion_facets(self, processor):
+        # `- accepted_range:` in YAML: dbt leaves namespace empty but runs dbt_utils' macro.
+        tests = {
+            "test.project.dbt_utils_accepted_range_orders_amount": {
+                "name": "dbt_utils_accepted_range_orders_amount",
+                "package_name": "project",
+                "test_metadata": {
+                    "name": "accepted_range",
+                    "namespace": None,
+                    "kwargs": {"column_name": "amount"},
+                },
+                "depends_on": {
+                    "macros": ["macro.dbt_utils.test_accepted_range", "macro.dbt.get_where_subquery"]
+                },
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [{"unique_id": "test.project.dbt_utils_accepted_range_orders_amount", "status": "pass"}]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.dbt_utils_accepted_range_orders_amount": ["model.project.orders"]}
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        (dataset,) = events.completes[0].inputs
+        assert dataset.facets["dataQualityAssertions"].assertions[0].assertion == "dbt_utils.accepted_range"
+        assert (
+            dataset.inputFacets["dataQualityAssertions"].assertions[0].assertion == "dbt_utils.accepted_range"
+        )
+
+    def test_singular_test_is_described_the_same_way_in_both_facets(self, processor):
+        tests = {
+            "test.project.assert_positive_amounts": {
+                "name": "assert_positive_amounts",
+                "unique_id": "test.project.assert_positive_amounts",
+                "raw_code": "select * from {{ ref('orders') }} where amount < 0",
+                # No severity: an error test, so its threshold is error_if (default "0"), not warn_if.
+                "config": {"warn_if": "> 5"},
+            }
+        }
+        results = [{"unique_id": "test.project.assert_positive_amounts", "status": "fail", "failures": 3}]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.assert_positive_amounts": ["model.project.orders"]}
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        aggregate = next(e for e in events.fails if e.job.name == "db.sch.project.orders.build.test")
+        per_test = next(e for e in events.fails if e.job.name == "test.project.assert_positive_amounts")
+        (execution,) = per_test.run.facets["test"].tests
+        for assertion in (
+            aggregate.inputs[0].facets["dataQualityAssertions"].assertions[0],
+            aggregate.inputs[0].inputFacets["dataQualityAssertions"].assertions[0],
+        ):
+            assert (assertion.assertion, assertion.name, assertion.severity) == (
+                execution.type,
+                execution.name,
+                execution.severity,
+            )
+            assert (assertion.expected, assertion.actual) == (execution.expected, execution.actual)
+        assert (execution.type, execution.name, execution.severity) == (
+            "singular",
+            "assert_positive_amounts",
+            "error",
+        )
+        assert (execution.expected, execution.actual) == ("0", "3")
+        # The unique_id stays the job name of the test's run and is in its dbt_node job facet.
+        assert per_test.job.facets["dbt_node"].unique_id == "test.project.assert_positive_amounts"
+
+    def test_test_facet_name_falls_back_to_unique_id_without_a_node_name(self, processor):
+        tests = {"test.project.assert_positive_amounts": {"raw_code": "select 1", "config": {}}}
+        results = [{"unique_id": "test.project.assert_positive_amounts", "status": "pass"}]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.assert_positive_amounts": ["model.project.orders"]}
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        # Both facets fall back to the unique_id, so they still join on name.
+        per_test = next(e for e in events.completes if e.job.name.startswith("test."))
+        aggregate = next(e for e in events.completes if not e.job.name.startswith("test."))
+        assert per_test.run.facets["test"].tests[0].name == "test.project.assert_positive_amounts"
+        assertion = aggregate.inputs[0].facets["dataQualityAssertions"].assertions[0]
+        assert assertion.name == "test.project.assert_positive_amounts"
+
+
+def _generic_test(name, namespace=None, macros=None, package_name="project", **node):
+    test_node = {
+        "package_name": package_name,
+        "test_metadata": {"name": name, "namespace": namespace},
+        **node,
+    }
+    if macros is not None:
+        test_node["depends_on"] = {"macros": macros}
+    return test_node
+
+
+@pytest.mark.parametrize(
+    "test_node, expected",
+    [
+        # Singular tests
+        pytest.param({"name": "assert_positive_amounts"}, "singular", id="singular"),
+        # dbt Core tests
+        pytest.param(_generic_test("not_null", macros=["macro.dbt.test_not_null"]), "not_null", id="core"),
+        pytest.param(_generic_test("not_null"), "not_null", id="no-depends-on"),
+        # Installed packages
+        pytest.param(
+            _generic_test("accepted_range", "dbt_utils", ["macro.dbt_utils.test_accepted_range"]),
+            "dbt_utils.accepted_range",
+            id="package-test-written-with-prefix",
+        ),
+        pytest.param(
+            _generic_test("accepted_range", macros=["macro.dbt_utils.test_accepted_range"]),
+            "dbt_utils.accepted_range",
+            id="package-test-written-without-prefix",
+        ),
+        pytest.param(
+            _generic_test(
+                "expect_column_values_to_be_between",
+                macros=[
+                    "macro.dbt.get_where_subquery",
+                    "macro.dbt_expectations.expression_between",
+                    "macro.dbt_expectations.test_expect_column_values_to_be_between",
+                    "macro.dbt_expectations.default__test_expect_column_values_to_be_between",
+                ],
+            ),
+            "dbt_expectations.expect_column_values_to_be_between",
+            id="package-test-among-other-macros",
+        ),
+        pytest.param(
+            _generic_test(
+                "accepted_range",
+                macros=[
+                    "macro.spark_utils.spark__test_accepted_range",
+                    "macro.dbt_utils.test_accepted_range",
+                ],
+            ),
+            "dbt_utils.accepted_range",
+            id="dispatched-implementation-is-not-the-test-macro",
+        ),
+        pytest.param(
+            _generic_test("accepted_range", "dbt_utils", ["macro.other_pkg.test_accepted_range"]),
+            "other_pkg.accepted_range",
+            id="macro-package-wins-over-written-prefix",
+        ),
+        pytest.param(
+            _generic_test("accepted_range", "dbt_utils"),
+            "dbt_utils.accepted_range",
+            id="no-macro-dependency-falls-back-to-prefix",
+        ),
+        pytest.param(
+            _generic_test("accepted_range", "dbt_utils", None, depends_on={"macros": None}),
+            "dbt_utils.accepted_range",
+            id="null-macro-list",
+        ),
+        pytest.param(
+            _generic_test(
+                "accepted_range",
+                "dbt_utils",
+                [
+                    "dbt_utils.test_accepted_range",
+                    "test_accepted_range",
+                    "foo.other_pkg.test_accepted_range",
+                    "macro..test_accepted_range",
+                ],
+            ),
+            "dbt_utils.accepted_range",
+            id="malformed-macro-ids-are-ignored",
+        ),
+        # The project's own tests carry its name, so they are not confused with dbt Core's.
+        pytest.param(
+            _generic_test("is_even", macros=["macro.project.test_is_even"]),
+            "project.is_even",
+            id="project-own-test",
+        ),
+        pytest.param(
+            _generic_test("is_even", macros=["macro.project.test_is_even"], package_name="pkg_a"),
+            "project.is_even",
+            id="project-test-on-a-package-model",
+        ),
+        pytest.param(
+            _generic_test("not_null", macros=["macro.project.test_not_null"]),
+            "project.not_null",
+            id="project-overrides-core-test",
+        ),
+        # Several test_<name> macros: the one dbt resolves first wins.
+        pytest.param(
+            _generic_test(
+                "accepted_range",
+                macros=["macro.dbt_utils.test_accepted_range", "macro.project.test_accepted_range"],
+            ),
+            "project.accepted_range",
+            id="declaring-package-override-wins-over-the-package-it-calls",
+        ),
+        pytest.param(
+            _generic_test(
+                "accepted_range",
+                "dbt_utils",
+                ["macro.project.test_accepted_range", "macro.dbt_utils.test_accepted_range"],
+            ),
+            "dbt_utils.accepted_range",
+            id="written-prefix-wins",
+        ),
+        pytest.param(
+            _generic_test("unique", macros=["macro.dbt.test_unique", "macro.my_pkg.test_unique"]),
+            "my_pkg.unique",
+            id="package-wins-over-dbt-core",
+        ),
+    ],
+)
+def test_dbt_test_type(test_node, expected):
+    assert dbt_test_type(test_node) == expected
+
+
+def test_dbt_test_content_is_none_when_empty():
+    assert (
+        dbt_test_content({"compiled_code": "", "raw_code": "", "raw_sql": ""}, {"compiled_code": ""}) is None
+    )
+
+
+@pytest.mark.parametrize(
+    "test_node, expected",
+    [
+        pytest.param({"config": {"severity": "WARN"}}, "warn", id="upper-warn"),
+        pytest.param({"config": {"severity": None}}, "error", id="null-severity"),
+        pytest.param({"config": {}}, "error", id="no-severity"),
+        pytest.param({}, "error", id="no-config"),
+    ],
+)
+def test_dbt_test_severity(test_node, expected):
+    assert dbt_test_severity(test_node) == expected
