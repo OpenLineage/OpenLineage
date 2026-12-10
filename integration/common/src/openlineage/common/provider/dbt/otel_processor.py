@@ -823,7 +823,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
             if self._has_manifest_entry(unique_id):
                 # The manifest comes from `dbt parse`, so its test nodes hold Jinja, not the SQL that ran.
                 compiled_sql = self._compiled_sql(node)
-                # As in structured-logs mode: a test that checks no dataset in the manifest gets no inputs.
+                # A test that checks no dataset gets no inputs, as in structured-logs mode.
                 if (
                     test_inputs := self._test_datasets_with_assertion(
                         unique_id, success, failing_rows, compiled_sql

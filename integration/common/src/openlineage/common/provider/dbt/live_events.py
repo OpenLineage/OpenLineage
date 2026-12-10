@@ -206,10 +206,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
 
     @handle_keyerror
     def _get_attached_datasets(self, test_node_id: str) -> list[Dataset]:
-        """
-        Gets the input datasets the data test checks, picked as in artifact mode (see ``_tested_node_ids``):
-        the one dataset a generic test checks, or every model/source a singular test reads.
-        """
+        """The datasets a data test checks, picked by ``_tested_node_ids``."""
         tested_node_ids = self._tested_node_ids(
             test_node_id, self._manifest_entry(test_node_id), self.compiled_manifest.get("parent_map") or {}
         )

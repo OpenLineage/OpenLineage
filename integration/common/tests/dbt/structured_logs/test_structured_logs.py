@@ -463,7 +463,7 @@ def test_node_finished_source_identifier(resource_type):
     model_id = "model.jaffle_shop.orders"
     test_id = "test.jaffle_shop.not_null_orders_id"
     processor._compiled_manifest["parent_map"][model_id] = [source_id]
-    # dbt leaves attached_node empty for a test on a source. It references another source, which sorts last.
+    # dbt leaves attached_node empty on source tests; the referenced source sorts last.
     other_source_id = "source.jaffle_shop.raw.payments"
     processor._compiled_manifest["sources"][other_source_id] = {
         "database": "REPORTING",

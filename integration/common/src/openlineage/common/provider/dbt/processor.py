@@ -735,21 +735,14 @@ class DbtArtifactProcessor:
                 return node_type
         return None
 
-    # How dbt renders the tested resource of a generic test on a source into ``test_metadata.kwargs.model``,
-    # e.g. ``{{ get_where_subquery(source('my_source', 'my_table')) }}``.
-    _SOURCE_CALL = re.compile(r"""\bsource\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)""")
-
-    @classmethod
-    def _tested_source_id(cls, test_node: dict, parents: list[str]) -> str | None:
-        """The source a generic test on a source checks, read from the ``source()`` call in its ``model``
-        argument and matched against its parents; None when it names no source or not exactly one parent.
-
-        Source ids are ``source.<package>.<source>.<table>``; package names have no dots, but table names may.
-        """
+    @staticmethod
+    def _tested_source_id(test_node: dict, parents: list[str]) -> str | None:
+        """The parent source named by the ``source()`` call dbt renders into a generic test's ``model``
+        argument; None unless exactly one parent matches. Table names may contain dots."""
         model = get_from_nullable_chain(test_node, ["test_metadata", "kwargs", "model"])
         if not isinstance(model, str):
             return None
-        call = cls._SOURCE_CALL.search(model)
+        call = re.search(r"""\bsource\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)""", model)
         if not call:
             return None
         source_and_table = "{}.{}".format(*call.groups())
@@ -760,17 +753,11 @@ class DbtArtifactProcessor:
 
     @classmethod
     def _tested_node_ids(cls, test_id: str, test_node: dict, parent_map: dict) -> list[str]:
-        """The resources a data test checks.
+        """The models, sources, seeds and snapshots a data test checks; shared by artifact and live mode.
 
-        Generic tests name the one they check in ``attached_node`` (manifest v10+, dbt 1.5+), which also
-        picks the right one for tests with several parents such as ``relationships``; one that names no
-        model, source, seed or snapshot checks no dataset. A singular test checks every model, source, seed
-        and snapshot it reads.
-
-        dbt leaves ``attached_node`` empty for generic tests on a source, even in manifest v10+, so those
-        find the source in the ``source()`` call dbt renders into the test's ``model`` argument. Other
-        generic tests without ``attached_node`` (older manifests) fall back to the last
-        model/source/seed/snapshot parent, by id order. Live mode uses this too.
+        Singular tests check every such parent. Generic tests check ``attached_node`` (none if it is not a
+        dataset); dbt leaves it empty for tests on a source, so those use the ``source()`` call, and older
+        manifests fall back to the last parent by id.
         """
         parents = [p for p in parent_map.get(test_id, []) if cls._tested_node_type(p)]
         if test_node.get("test_metadata") is None:

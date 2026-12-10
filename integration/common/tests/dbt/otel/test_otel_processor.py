@@ -273,7 +273,6 @@ def test_warning_test_completes_with_failed_assertion(build_jobs):
 
 
 def test_test_whose_tested_node_is_not_in_the_manifest_gets_no_inputs():
-    # as in structured-logs mode: not the test's other parents, which would carry no assertion
     test_id = "test.otel_jaffle.unique_stg_customers_customer_id.c7614daada"
     manifest = load_manifest("parse_manifest.json")
     manifest["nodes"][test_id]["attached_node"] = "model.otel_jaffle.removed"

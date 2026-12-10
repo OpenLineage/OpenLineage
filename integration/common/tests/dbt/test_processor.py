@@ -1264,7 +1264,7 @@ def test_unknown_engine_project_directory_fallback(monkeypatch, tmp_path, legacy
 
 
 def _test_on(model, attached_node: str | None = None) -> dict:
-    """A generic test node whose ``model`` argument names the tested resource, as dbt renders it."""
+    """A generic test node with the given ``model`` argument."""
     return {
         "name": "t",
         "test_metadata": {"name": "relationships", "kwargs": {"model": model}},
@@ -1273,7 +1273,7 @@ def _test_on(model, attached_node: str | None = None) -> dict:
 
 
 def _on_source(source: str, table: str) -> str:
-    """The ``model`` argument dbt renders for a generic test on a source (``build_model_str`` in dbt-core)."""
+    """The ``model`` argument dbt renders for a test on a source."""
     return f"{{{{ get_where_subquery(source('{source}', '{table}')) }}}}"
 
 
@@ -1282,9 +1282,8 @@ ORDERS_SRC = "source.project.raw.orders"
 ORDERS_MODEL = "model.project.orders"
 CUSTOMERS_MODEL = "model.project.customers"
 
-# (test node, its parents in parent_map or None when it has no entry, the nodes it checks).
-# dbt sorts parents by id, and the fallback picks the last one, so rows that test the source lookup put the
-# tested source first: otherwise they would pass without it.
+# (test node, parent_map entry or None, nodes it checks). Source-lookup rows list the tested source first,
+# so the last-parent fallback can't pass them.
 TESTED_NODE_CASES = [
     pytest.param(
         _test_on(_on_source("raw", "customers"), attached_node=ORDERS_MODEL),
@@ -1394,7 +1393,7 @@ class TestTestedNodes:
         return processor
 
     def _live_manifest(self, test_node: dict, parents: list[str] | None) -> tuple[dict, dict[str, str]]:
-        """A manifest holding the test and its parents, and the dataset name of each parent."""
+        """A manifest with the test and its parents, and each parent's dataset name."""
         nodes, sources, names = {self.TEST_ID: test_node}, {}, {}
         for uid in parents or []:
             resource_type, package, name = uid.split(".", 2)
@@ -1403,7 +1402,7 @@ class TestTestedNodes:
                 schema = f"{package}_{source_name}"
                 sources[uid] = {"database": "db", "schema": schema, "identifier": table, "columns": {}}
                 names[uid] = f"db.{schema}.{table}"
-            elif resource_type != "function":  # dbt keeps functions in their own manifest section
+            elif resource_type != "function":  # functions are not in nodes
                 nodes[uid] = {"database": "db", "schema": "sch", "alias": name, "columns": {}}
                 names[uid] = f"db.sch.{name}"
         parent_map = {} if parents is None else {self.TEST_ID: parents}
@@ -1429,7 +1428,7 @@ class TestTestedNodes:
         ids=["test not in manifest", "a parent not in manifest is skipped"],
     )
     def test_live_mode_manifest_missing_a_node(self, live_processor, missing, expected):
-        # e.g. the manifest changed while dbt ran; the missing node gets an extraction error
+        # the missing node gets an extraction error
         manifest, _ = self._live_manifest({"name": "t"}, [CUSTOMERS_SRC, ORDERS_SRC])
         manifest["nodes"].pop(missing, None)
         manifest["sources"].pop(missing, None)
@@ -1613,7 +1612,6 @@ class TestDataTestFacetFields:
         assert assertions["model.project.customers"] == []
 
     def test_generic_test_on_source_is_emitted_for_tested_source_only(self, processor):
-        # end to end: dbt leaves attached_node empty for tests on a source
         test_id = "test.project.source_relationships_raw_customers_id"
         tests = {
             test_id: {
