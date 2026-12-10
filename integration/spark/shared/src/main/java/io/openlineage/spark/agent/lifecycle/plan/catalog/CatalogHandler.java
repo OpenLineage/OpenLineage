@@ -86,7 +86,7 @@ public interface CatalogHandler {
 
   /**
    * Resolves the dataset version using {@link DatasetIdentifierContext}. When {@code
-   * ctx.getLoadedTable()} is present (for example on START input extraction), handlers may read the
+   * ctx.getLoadedTable()} is present (for example on input extraction), handlers may read the
    * version already held by the query plan rather than querying the catalog again.
    */
   default Optional<String> getDatasetVersion(DatasetIdentifierContext ctx) {

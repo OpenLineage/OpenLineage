@@ -6,7 +6,6 @@
 package io.openlineage.spark3.agent.lifecycle.plan;
 
 import io.openlineage.client.OpenLineage;
-import io.openlineage.client.dataset.DatasetCompositeFacetsBuilder;
 import io.openlineage.spark.api.AbstractQueryPlanInputDatasetBuilder;
 import io.openlineage.spark.api.DatasetFactory;
 import io.openlineage.spark.api.OpenLineageContext;
@@ -51,10 +50,7 @@ public class DataSourceV2RelationInputOnEndDatasetBuilder
 
   @Override
   public List<OpenLineage.InputDataset> apply(DataSourceV2Relation relation) {
-    DatasetCompositeFacetsBuilder datasetFacetsBuilder = factory.createCompositeFacetBuilder();
-
-    // don't get dataset version on job end for inputs
-    return DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
-        factory, context, relation, datasetFacetsBuilder);
+    return DataSourceV2RelationDatasetExtractor.extractIncludingLoadedVersionFacet(
+        factory, context, relation);
   }
 }

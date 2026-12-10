@@ -35,7 +35,10 @@ public final class DatasetVersionDatasetFacetUtils {
   /**
    * Extract dataset version from a {@link DataSourceV2Relation}, allowing catalog handlers to read
    * the version directly from the already-loaded {@code relation.table()} instead of querying the
-   * catalog again. Intended for START input dataset extraction before any commit has occurred.
+   * catalog again. Used for input datasets on START and END events. On END a fresh catalog lookup
+   * returns the table's latest snapshot, including commits made after the query read it. The loaded
+   * table returns the snapshot the instance holds (as of scan planning or its last refresh or
+   * commit), which is that same latest snapshot when a commit went through this instance.
    */
   public static Optional<String> extractVersionFromLoadedDataSourceV2Relation(
       OpenLineageContext context, DataSourceV2Relation table) {
