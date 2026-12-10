@@ -151,7 +151,8 @@ def get_git_repo_url(repo_url: str | None = None, git_dir: Path | None = None) -
     # https://host/repo%2Fname.git don't raise InterpolationSyntaxError.
     config = configparser.RawConfigParser(strict=False)
     config.read(config_file)
-    return config.get('remote "origin"', "url", fallback=None)
+    url: str | None = config.get('remote "origin"', "url", fallback=None)
+    return url
 
 
 def get_git_version(git_dir: Path) -> str | None:
@@ -200,7 +201,8 @@ def get_ci_pr_number() -> str | None:
     if github_ref:
         match = re.match(r"refs/pull/(\d+)/(?:merge|head)", github_ref)
         if match:
-            return match.group(1)
+            pr_number: str = match.group(1)
+            return pr_number
 
     return None
 

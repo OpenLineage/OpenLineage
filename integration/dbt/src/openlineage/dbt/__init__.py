@@ -325,7 +325,7 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
     emitted_events = 0
     events = processor.parse()
     try:
-        for event in events:  # type: ignore
+        for event in events:
             try:
                 client.emit(event)
                 emitted_events += 1
@@ -349,7 +349,7 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
     finally:
         try:
             # Runs the processor's cleanup now, also when an interrupt arrives while an event is being sent.
-            events.close()  # type: ignore
+            events.close()
         finally:
             # Will wait for async events to be sent if async config is enabled
             logger.debug("Waiting for events to be sent.")
@@ -491,18 +491,14 @@ def consume_local_artifacts(
 
     if events:
         # Pass some run facets from extracted dbt events to wrapping start and stop events
-        event = events[0]
-        if "dbt_version" in event.run.facets:
-            start_event.run.facets["dbt_version"] = event.run.facets["dbt_version"]  # type: ignore
-            terminal_event.run.facets["dbt_version"] = event.run.facets["dbt_version"]  # type: ignore
-
-        if "processing_engine" in event.run.facets:
-            start_event.run.facets["processing_engine"] = event.run.facets["processing_engine"]  # type: ignore
-            terminal_event.run.facets["processing_engine"] = event.run.facets["processing_engine"]  # type: ignore
-
-        if "dbt_run" in event.run.facets:
-            start_event.run.facets["dbt_run"] = event.run.facets["dbt_run"]  # type: ignore
-            terminal_event.run.facets["dbt_run"] = event.run.facets["dbt_run"]  # type: ignore
+        event_facets = events[0].run.facets or {}
+        for facet_name in ("dbt_version", "processing_engine", "dbt_run"):
+            if facet_name not in event_facets:
+                continue
+            for wrapping_event in (start_event, terminal_event):
+                if wrapping_event.run.facets is None:
+                    wrapping_event.run.facets = {}
+                wrapping_event.run.facets[facet_name] = event_facets[facet_name]
 
     emitted_events = 0
     all_events = [start_event, *events, terminal_event]

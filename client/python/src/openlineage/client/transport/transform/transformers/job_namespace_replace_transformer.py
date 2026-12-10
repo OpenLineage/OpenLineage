@@ -7,11 +7,11 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from openlineage.client import event_v2
+from openlineage.client.facet_v2 import parent_job, parent_run
 from openlineage.client.transport.transform.transform import EventTransformer
 
 if TYPE_CHECKING:
     from openlineage.client.client import Event
-    from openlineage.client.facet_v2 import parent_job, parent_run
 
 log = logging.getLogger(__name__)
 
@@ -59,8 +59,10 @@ class JobNamespaceReplaceTransformer(EventTransformer):
             log.debug("Parent run facet not found, skipping replacement in ParentRunFacet.")
             return event
 
-        # The type checker sees RunFacet, but we assume ParentRunFacet, so we ignore the check.
-        parent_facet: parent_run.ParentRunFacet = event.run.facets["parent"]  # type: ignore
+        parent_facet = event.run.facets["parent"]
+        if not isinstance(parent_facet, parent_run.ParentRunFacet):
+            log.debug("Run facet `parent` is not a ParentRunFacet, skipping replacement in ParentRunFacet.")
+            return event
         self._replace_parent_facet_namespaces(parent_facet)
 
         return event
@@ -70,8 +72,10 @@ class JobNamespaceReplaceTransformer(EventTransformer):
             log.debug("Parent job facet not found, skipping replacement in ParentJobFacet.")
             return
 
-        # The type checker sees JobFacet, but we assume ParentJobFacet, so we ignore the check.
-        parent_job_facet: parent_job.ParentJobFacet = event.job.facets["parent"]  # type: ignore
+        parent_job_facet = event.job.facets["parent"]
+        if not isinstance(parent_job_facet, parent_job.ParentJobFacet):
+            log.debug("Job facet `parent` is not a ParentJobFacet, skipping replacement in ParentJobFacet.")
+            return
         self._replace_parent_facet_namespaces(parent_job_facet)
 
     def _replace_parent_facet_namespaces(

@@ -104,6 +104,7 @@ class OpenLineageConfig:
 
 log = logging.getLogger(__name__)
 _T = TypeVar("_T", bound="OpenLineageClient")
+_TagT = TypeVar("_TagT", tags_job.TagsJobFacetFields, tags_run.TagsRunFacetFields)
 
 
 class OpenLineageClient:
@@ -289,7 +290,7 @@ class OpenLineageClient:
 
         # 3. Check if transport configuration is provided as config (explicit, file or env vars)
         if self.config.transport and self.config.transport.get("type"):
-            factory = kwargs.get("factory") or get_default_factory()
+            factory = cast("TransportFactory", kwargs.get("factory") or get_default_factory())
             return factory.create(self.config.transport)
 
         # 4. Check legacy HTTP transport initialization with url and options
@@ -573,36 +574,41 @@ class OpenLineageClient:
 
         if isinstance(event, run_and_job_event_types) and self._job_tags:
             event.job.facets = {} if not event.job.facets else event.job.facets  # Ensure facets exists
-            tags_facet = event.job.facets.get("tags", tags_job.TagsJobFacet())
-            event.job.facets["tags"] = self._update_tag_facet(tags_facet, self._job_tags)  # type: ignore
+            job_tags_facet = event.job.facets.get("tags", tags_job.TagsJobFacet())
+            if isinstance(job_tags_facet, tags_job.TagsJobFacet):
+                job_tags_facet.tags = self._merge_tags(job_tags_facet.tags, self._job_tags)
+                event.job.facets["tags"] = job_tags_facet
+            else:
+                log.warning("Job facet `tags` is not a TagsJobFacet, skipping adding configured tags")
 
         if isinstance(event, run_event_types) and self._run_tags:
             event.run.facets = {} if not event.run.facets else event.run.facets  # Ensure facets exists
-            tags_facet = event.run.facets.get("tags", tags_run.TagsRunFacet())
-            event.run.facets["tags"] = self._update_tag_facet(tags_facet, self._run_tags)  # type: ignore
+            run_tags_facet = event.run.facets.get("tags", tags_run.TagsRunFacet())
+            if isinstance(run_tags_facet, tags_run.TagsRunFacet):
+                run_tags_facet.tags = self._merge_tags(run_tags_facet.tags, self._run_tags)
+                event.run.facets["tags"] = run_tags_facet
+            else:
+                log.warning("Run facet `tags` is not a TagsRunFacet, skipping adding configured tags")
 
         return event
 
     @staticmethod
-    def _update_tag_facet(
-        tags_facet: tags_job.TagsJobFacet | tags_run.TagsRunFacet,
-        user_tags: list[tags_job.TagsJobFacetFields | tags_run.TagsRunFacetFields],
-    ) -> tags_job.TagsJobFacet | tags_run.TagsRunFacet:
+    def _merge_tags(facet_tags: list[_TagT] | None, user_tags: list[_TagT]) -> list[_TagT]:
         """
-        Handles updating tags in an existing tag facet
+        Merges user tags into the tags of an existing tag facet
         """
 
         # Get tags from the facet that will not be updated (Do not have the same key as a user tag)
         user_tag_keys = [tag.key.lower() for tag in user_tags]
-        keep_tags = []
-        if tags_facet.tags is not None:
-            keep_tags = [tag for tag in tags_facet.tags if tag.key.lower() not in user_tag_keys]
+        keep_tags: list[_TagT] = []
+        if facet_tags is not None:
+            keep_tags = [tag for tag in facet_tags if tag.key.lower() not in user_tag_keys]
 
         # Update tag key for any user tags that should override a facet tag.
         # This preserves case of the facet tag key while updating value and source.
-        facet_tag_keys = {}
-        if tags_facet.tags is not None:
-            facet_tag_keys = {tag.key.lower(): tag.key for tag in tags_facet.tags}
+        facet_tag_keys: dict[str, str] = {}
+        if facet_tags is not None:
+            facet_tag_keys = {tag.key.lower(): tag.key for tag in facet_tags}
 
         for user_tag in user_tags:
             if user_tag.key.lower() in facet_tag_keys:
@@ -611,9 +617,7 @@ class OpenLineageClient:
                     log.info("Overriding integration-supplied tag `%s` with user-supplied tag", facet_tag_key)
                 user_tag.key = facet_tag_key
 
-        all_tags = keep_tags + user_tags
-        tags_facet.tags = all_tags  # type: ignore
-        return tags_facet
+        return keep_tags + user_tags
 
     @cached_property
     def _source_code_location(self) -> dict[str, str | None] | None:

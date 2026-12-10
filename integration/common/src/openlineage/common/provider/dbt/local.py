@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 import yaml
 from jinja2 import Environment, Undefined
@@ -91,9 +91,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
     ):
         """Load the selected project and configure artifact paths and connection details."""
         super().__init__(*args, **kwargs)
-        self.dbt_command_line = dbt_command_line
-        if self.dbt_command_line is None:
-            self.dbt_command_line = []
+        self.dbt_command_line: list[str] = dbt_command_line if dbt_command_line is not None else []
         self.jinja_environment: Environment | None = None
 
         absolute_dir = os.path.abspath(project_dir)
@@ -244,7 +242,8 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         # When using env vars for Redshift port, it must be "{{ env_var('PORT') | as_number }}"
         # otherwise Redshift driver will complain, hence the need to add the "as_number" filter
         env.filters.update({"as_number": lambda x: x})
-        env.globals["env_var"] = DbtLocalArtifactProcessor.env_var  # type: ignore
+        # jinja2 leaves Environment.globals unannotated, so type checkers infer it from the default namespace
+        cast("dict[str, Any]", env.globals)["env_var"] = DbtLocalArtifactProcessor.env_var
         return env
 
     def load_yaml_with_jinja(self, path: str) -> dict:
@@ -274,7 +273,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
                 "Falling back to default profiles.yml location."
             )
             profile = self.load_yaml_with_jinja(
-                os.path.join(self.get_dbt_profiles_dir(self.dbt_command_line), "profiles.yml")  # type: ignore
+                os.path.join(self.get_dbt_profiles_dir(self.dbt_command_line), "profiles.yml")
             )[self.profile_name]
 
         if not self.target:
