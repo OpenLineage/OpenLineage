@@ -14,6 +14,7 @@ tasks:
       - uv run pytest tests/
 
   typecheck:
-    desc: Run mypy type checking
+    desc: Run ty type checking
+    deps: [setup]
     cmds:
-      - uv run mypy src/ --ignore-missing-imports
+      - uv run ty check

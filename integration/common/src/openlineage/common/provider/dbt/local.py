@@ -244,7 +244,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         # When using env vars for Redshift port, it must be "{{ env_var('PORT') | as_number }}"
         # otherwise Redshift driver will complain, hence the need to add the "as_number" filter
         env.filters.update({"as_number": lambda x: x})
-        env.globals["env_var"] = DbtLocalArtifactProcessor.env_var
+        env.globals["env_var"] = DbtLocalArtifactProcessor.env_var  # type: ignore
         return env
 
     def load_yaml_with_jinja(self, path: str) -> dict:
@@ -274,7 +274,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
                 "Falling back to default profiles.yml location."
             )
             profile = self.load_yaml_with_jinja(
-                os.path.join(self.get_dbt_profiles_dir(self.dbt_command_line), "profiles.yml")  # type: ignore[arg-type]
+                os.path.join(self.get_dbt_profiles_dir(self.dbt_command_line), "profiles.yml")  # type: ignore
             )[self.profile_name]
 
         if not self.target:

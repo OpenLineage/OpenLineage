@@ -59,8 +59,8 @@ class JobNamespaceReplaceTransformer(EventTransformer):
             log.debug("Parent run facet not found, skipping replacement in ParentRunFacet.")
             return event
 
-        # Mypy sees RunFacet, but we assume ParentRunFacet, so we ignore the check.
-        parent_facet: parent_run.ParentRunFacet = event.run.facets["parent"]  # type: ignore[assignment]
+        # The type checker sees RunFacet, but we assume ParentRunFacet, so we ignore the check.
+        parent_facet: parent_run.ParentRunFacet = event.run.facets["parent"]  # type: ignore
         self._replace_parent_facet_namespaces(parent_facet)
 
         return event
@@ -70,8 +70,8 @@ class JobNamespaceReplaceTransformer(EventTransformer):
             log.debug("Parent job facet not found, skipping replacement in ParentJobFacet.")
             return
 
-        # Mypy sees JobFacet, but we assume ParentJobFacet, so we ignore the check.
-        parent_job_facet: parent_job.ParentJobFacet = event.job.facets["parent"]  # type: ignore[assignment]
+        # The type checker sees JobFacet, but we assume ParentJobFacet, so we ignore the check.
+        parent_job_facet: parent_job.ParentJobFacet = event.job.facets["parent"]  # type: ignore
         self._replace_parent_facet_namespaces(parent_job_facet)
 
     def _replace_parent_facet_namespaces(

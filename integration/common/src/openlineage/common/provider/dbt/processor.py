@@ -186,7 +186,7 @@ def dbt_test_severity(test_node: dict) -> str:
 @attr.define
 class ModelNode:
     # in reality Literal["model", "test", "snapshot", "source", "seed"]
-    # but way too much work to convince mypy that it's true
+    # but way too much work to convince the type checker that it's true
     type: str
     metadata_node: dict
     catalog_node: dict | None = None
@@ -338,7 +338,7 @@ class DbtArtifactProcessor:
     @classmethod
     def get_schema_version(cls, metadata):
         str_schema_version = get_from_nullable_chain(metadata, ["metadata", "dbt_schema_version"])
-        return cls.get_version_number(str_schema_version)
+        return cls.get_version_number(str_schema_version)  # type: ignore
 
     def get_query_id(self, run_result: dict[str, Any]) -> str | None:
         # Validate that there is an adapter_response in the run_result
@@ -551,7 +551,7 @@ class DbtArtifactProcessor:
                 ModelNode(type=node_type, metadata_node=node), assertion_facet, has_facets=False
             )
             # Retains dataset facets such as the Athena Glue symlink.
-            dataset_facets["dataQualityAssertions"] = assertion_facet  # type: ignore[assignment]
+            dataset_facets["dataQualityAssertions"] = assertion_facet
 
             # Sources keep their "source." prefix in the job name, as they always have. Only the node's own
             # prefix is removed: a project can be named "seed" or "snapshot".
@@ -604,7 +604,7 @@ class DbtArtifactProcessor:
                             name=name,
                             # TODO: drop inputFacets, keep the assertions in facets only (#4845)
                             inputFacets={"dataQualityAssertions": input_assertion_facet},
-                            facets=dataset_facets,  # type: ignore
+                            facets=dataset_facets,
                         )
                     ],
                     None,
@@ -814,7 +814,7 @@ class DbtArtifactProcessor:
                 assertion.params = params
             for tested_node_id in tested_node_ids:
                 assertions[tested_node_id].append(assertion)
-        return assertions  # type: ignore
+        return assertions
 
     def to_openlineage_events(self, *args, **kwargs) -> DbtRunResult | None:
         try:
@@ -1276,7 +1276,7 @@ class DbtArtifactProcessor:
         processing.
         """
         try:
-            import boto3  # type: ignore[import-not-found]
+            import boto3
         except Exception as error:
             self.logger.debug(
                 "Skipping Athena Glue account lookup; boto3 is unavailable (%s).",
