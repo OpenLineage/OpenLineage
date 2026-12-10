@@ -61,7 +61,7 @@ The Artifact Processor enriches OpenLineage events with rich dbt-specific and st
 
 * **Always Present (Core Facets)**:
   * **Job Facet — `jobType`**: Identifies the job type (`jobType="JOB"`, `processingType="BATCH"`, `integration="DBT"`).
-  * **Job Facet — `dbt_node`**: Contains node details: `unique_id`, `database`, `schema`, `alias` and `original_file_path`, plus `test_type` (`generic` or `singular`) for data tests and `tested_node_unique_id` for unit tests.
+  * **Job Facet — `dbt_node`**: Contains node details: `unique_id`, `database`, `schema`, `alias` and `original_file_path`.
   * **Run Facet — `dbt_version`**: Contains the dbt core version and active database adapter name.
   * **Run Facet — `dbt_run`**: Contains run-wide execution metadata (e.g. `invocation_id`, `project_name`, `profile_name`, `full_refresh`).
   * **Dataset Facet — `symlink_identifiers`**: Contains the database, schema, and table/view names for input and output datasets.
@@ -191,7 +191,7 @@ processor = DbtLocalArtifactProcessor(
 OpenLineage defines custom facets specifically for dbt metadata. Below are the custom facets attached to OpenLineage jobs, runs, and datasets:
 
 ### 1. `dbt_node` (`DbtNodeJobFacet`)
-Attached to node jobs (models, tests, seeds, snapshots) to capture node properties defined in the dbt manifest.
+Attached to node jobs (models, tests, seeds, snapshots) to capture node properties defined in the dbt manifest. In live mode (structured logs and OTEL) it also has `test_type` (`generic` or `singular`) for data tests and `tested_node_unique_id`, the node a unit test checks.
 
 ```json
 {
