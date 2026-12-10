@@ -15,6 +15,6 @@ tasks:
 
   typecheck:
     desc: Run ty type checking
-    deps: [setup]
     cmds:
-      - uv run ty check
+      # project-local, non-destructive sync of what ty needs (setup syncs the *active* venv exactly)
+      - uv run --extra dev ty check
