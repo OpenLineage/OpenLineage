@@ -184,9 +184,8 @@ def dbt_test_severity(test_node: dict) -> str:
 
 
 def dbt_test_status(dbt_status: str | None) -> str:
-    """The ``status`` of the test facets for a dbt test result status; unknown values are ``error``."""
-    # dbt reports a failing test as ``fail`` or, with severity ``warn``, as ``warn``; ``error`` means
-    # the test query itself failed.
+    """The test facets' ``status`` for dbt's test result status; unknown values are ``error``."""
+    # dbt reports a failure that only warns as ``warn``; ``error`` means the test query failed.
     statuses = {
         "pass": "pass",
         "success": "pass",
@@ -200,21 +199,17 @@ def dbt_test_status(dbt_status: str | None) -> str:
 
 
 def dbt_test_blocks_pipeline(status: str, severity: str | None) -> bool:
-    """Whether a test result fails the run, as dbt decides it.
-
-    An error always does; a failure does unless its severity is warn.
-    """
+    """Whether a test result fails the run: an error always does, a failure unless its severity is warn."""
     if status == "error":
         return True
     return status == "fail" and (severity or "error").lower() != "warn"
 
 
 def dbt_test_applied_severity(test_node: dict, dbt_status: str | None) -> str:
-    """The severity dbt applied to a test result, which decides whether the result fails the run.
+    """The severity dbt applied to a test result, which can differ from the configured one.
 
-    dbt reports a result that only warns as ``warn`` and one that fails the run as ``fail``, whatever the
-    configured severity: a ``severity: error`` test whose failures meet ``warn_if`` but not ``error_if``
-    warns, and ``--warn-error`` makes a warning fail. Other results keep the configured severity.
+    A ``severity: error`` test can warn (failures meet ``warn_if`` but not ``error_if``), and
+    ``--warn-error`` turns a warning into a failure.
     """
     result = (dbt_status or "").lower()
     if result == "warn":
@@ -224,48 +219,37 @@ def dbt_test_applied_severity(test_node: dict, dbt_status: str | None) -> str:
     return dbt_test_severity(test_node)
 
 
-# dbt Core v1 (0.20 to 1.13) describes a failed test as "Got 5 results, configured to fail if > 0", naming the
-# condition that failed it; dbt Core v2 only writes "Error".
-_FAILED_TEST_MESSAGE = re.compile(r"configured to fail if (?P<condition>.+?)\s*\Z")
-
-
-def _normalized_condition(condition: Any) -> str:
-    return "".join(str(condition).split())
-
-
 def _failed_on_warn_if(config: dict, message: str | None) -> bool:
-    """Whether dbt's message says a failed ``severity: error`` test failed on ``warn_if``, not ``error_if``.
-
-    That happens under ``--warn-error`` when the failures meet ``warn_if`` but not ``error_if``. Without a
-    message naming ``warn_if`` alone, it is taken to have failed on ``error_if``, as dbt does first.
-    """
-    match = _FAILED_TEST_MESSAGE.search(message or "")
+    """Whether a failed ``severity: error`` test failed on ``warn_if`` alone, as ``--warn-error`` makes it."""
+    # dbt Core v1 (0.20 to 1.13) writes "Got 5 results, configured to fail if > 0"; dbt Core v2 only "Error".
+    match = re.search(r"configured to fail if (.+?)\s*\Z", message or "")
     if not match:
         return False
-    condition = _normalized_condition(match.group("condition"))
-    warn_if = _normalized_condition(config.get("warn_if") or "!= 0")
-    error_if = _normalized_condition(config.get("error_if") or "!= 0")
+
+    def normalized(condition: Any) -> str:
+        return "".join(str(condition).split())
+
+    condition = normalized(match.group(1))
+    warn_if = normalized(config.get("warn_if") or "!= 0")
+    error_if = normalized(config.get("error_if") or "!= 0")
     return condition == warn_if and condition != error_if
 
 
 def _test_result_fields(
     test_node: dict, dbt_status: str | None, failures: int | None, message: str | None
 ) -> tuple[str, str, str | None, str | None]:
-    """The ``status``, applied ``severity``, ``actual`` and ``expected`` of a dbt test result.
-
-    ``expected`` is the condition that applied: ``warn_if`` for a test configured to warn or a result that
-    warned, ``error_if`` otherwise. Only a test that ran (``pass`` or ``fail``) has ``actual`` and
-    ``expected``: an errored or skipped test found no rows, so reporting ``0`` would read as a clean check.
-    """
+    """The ``status``, applied ``severity``, ``actual`` and ``expected`` of a dbt test result."""
     config = test_node.get("config") or {}
     status = dbt_test_status(dbt_status)
     severity = dbt_test_applied_severity(test_node, dbt_status)
+    # An errored or skipped test counted no rows; reporting 0 would read as a clean check.
     if failures is None or status not in ("pass", "fail"):
         return status, severity, None, None
-    configured = dbt_test_severity(test_node)
     result = (dbt_status or "").lower()
     on_warn_if = (
-        configured == "warn" or result == "warn" or (result == "fail" and _failed_on_warn_if(config, message))
+        dbt_test_severity(test_node) == "warn"
+        or result == "warn"
+        or (result == "fail" and _failed_on_warn_if(config, message))
     )
     expected = expected_from_test_config(config, "warn" if on_warn_if else "error")
     return status, severity, str(failures), expected
@@ -282,10 +266,8 @@ def build_dbt_assertion(
 ) -> data_quality_assertions_dataset.Assertion:
     """The ``dataQualityAssertions`` assertion of a dbt data test, for every processor.
 
-    ``dbt_status`` is dbt's result status (``pass``, ``fail``, ``warn``, ``error``, ``skipped``...),
-    ``failures`` the count of violating rows when the test ran, ``content`` the SQL it ran and ``message``
-    dbt's result message. ``name_fallback`` (the test's unique_id) stands in for a missing name, as in the
-    test facet, so both facets join on it.
+    ``dbt_status`` and ``message`` are dbt's test result status and message. ``name_fallback``, the test's
+    unique_id, stands in for a missing name, as in the test facet.
     """
     status, severity, actual, expected = _test_result_fields(test_node, dbt_status, failures, message)
     assertion = data_quality_assertions_dataset.Assertion(
@@ -317,10 +299,7 @@ def build_dbt_test_execution(
     content: str | None = None,
     message: str | None = None,
 ) -> test_run.TestExecution:
-    """The ``test`` run facet's execution of a dbt data test, for every processor.
-
-    Arguments are as for ``build_dbt_assertion``; a singular test's unique_id is its ``name_fallback``.
-    """
+    """The ``test`` run facet's execution of a dbt data test; arguments as in ``build_dbt_assertion``."""
     status, severity, actual, expected = _test_result_fields(test_node, dbt_status, failures, message)
     execution = test_run.TestExecution(
         name=test_node.get("name") or name_fallback,
@@ -747,9 +726,7 @@ class DbtArtifactProcessor:
                 run_facets["tags"] = tags_facet
 
             run_id = str(generate_new_uuid())
-            # The aggregate per-model test event is FAIL when any of its tests failed the run as dbt
-            # decides it (warn-severity failures don't), ABORT when none of its tests ran, and COMPLETE
-            # otherwise. Skipped tests stay in the facet with status "skip".
+            # FAIL when a test failed the run as dbt decides it, ABORT when none ran.
             executed = [a for a in node_assertions if a.status != "skip"]
             if not executed:
                 status = "skipped"
@@ -799,9 +776,7 @@ class DbtArtifactProcessor:
             inputs = self._resolve_test_inputs(run["unique_id"], parent_map, manifest_nodes)
             test_obj = self._build_test_execution(run, test_node, inputs)
 
-            # A test run "succeeds" when dbt reports it as "pass" or "warn"; the warn/error severity
-            # distinction is captured in TestExecution.severity. A skipped test (e.g. after an
-            # upstream failure in `dbt build`) did not run, so its run is ABORT.
+            # A warning doesn't fail the run; a skipped test didn't run, so its run is ABORT.
             if test_obj.status == "skip":
                 run_status = "skipped"
             elif (run["status"] or "").lower() in {"pass", "success", "warn"}:
@@ -1009,7 +984,7 @@ class DbtArtifactProcessor:
                 ),
             )
         elif status == "skipped":
-            # The node did not run, e.g. a test skipped because an upstream node failed in `dbt build`.
+            # e.g. a test skipped after an upstream failure in `dbt build`
             return DbtRunResult(
                 start,
                 abort=RunEvent(

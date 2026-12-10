@@ -550,7 +550,7 @@ def test_test_node_finished_reports_status_in_both_facets(node_status, event_typ
     [
         ("warn", "Got 5 results, configured to warn if >0", "warn", ">0"),
         ("fail", "Got 50 results, configured to fail if >10", "error", ">10"),
-        # --warn-error failed it on warn_if; dbt's message names the condition.
+        # --warn-error on warn_if alone
         ("fail", "Got 5 results, configured to fail if > 0", "error", ">0"),
     ],
 )

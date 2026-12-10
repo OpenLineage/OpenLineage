@@ -224,11 +224,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         compiled_sql: str | None = None,
         message: str | None = None,
     ) -> dq.Assertion | None:
-        """The assertion of a data test.
-
-        ``dbt_status`` and ``message`` are dbt's result status and message (see ``build_dbt_assertion``);
-        ``compiled_sql`` is the SQL the test ran, when captured during the run.
-        """
+        """The assertion of a data test; ``compiled_sql`` is the SQL it ran, when captured during the run."""
         manifest_test_node = self.compiled_manifest["nodes"][node_id]
         return build_dbt_assertion(
             manifest_test_node,
@@ -280,7 +276,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         """The test facet of a singular test (a plain SQL file).
 
         Generic tests (not_null, unique, etc.) have test_metadata and are covered by the dataQualityAssertions
-        facet on the dataset they check. The other arguments are as for ``_get_assertion``.
+        facet on the dataset they check.
         """
         test_node = self._node_metadata(test_node_id)
         # Without its manifest entry a generic test can't be told from a singular one.

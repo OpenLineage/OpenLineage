@@ -1831,7 +1831,7 @@ class TestDataTestFacetFields:
     @pytest.mark.parametrize(
         "config, dbt_status, message, severity, expected, expected_event",
         [
-            # Failures meet warn_if but not error_if: dbt warns and the build passes.
+            # warn_if met, error_if not: dbt warns
             (
                 {"severity": "ERROR", "warn_if": ">0", "error_if": ">10"},
                 "warn",
@@ -1840,7 +1840,7 @@ class TestDataTestFacetFields:
                 ">0",
                 "COMPLETE",
             ),
-            # --warn-error promotes the warning: dbt fails the build.
+            # --warn-error
             (
                 {"severity": "WARN"},
                 "fail",
@@ -1849,7 +1849,7 @@ class TestDataTestFacetFields:
                 "0",
                 "FAIL",
             ),
-            # --warn-error on a severity: error test failing on warn_if alone, named by dbt's message.
+            # --warn-error on warn_if alone, named by dbt's message
             (
                 {"severity": "ERROR", "warn_if": ">0", "error_if": ">10"},
                 "fail",
@@ -2349,12 +2349,10 @@ class TestSharedTestBuilders:
     @pytest.mark.parametrize(
         "configured, dbt_status, severity",
         [
-            # dbt's own verdict decides: a result that only warns is warn, one that fails the run is error.
-            ("ERROR", "warn", "warn"),  # failures meet warn_if but not error_if
+            ("ERROR", "warn", "warn"),  # warn_if met, error_if not
             ("WARN", "warn", "warn"),
             ("ERROR", "fail", "error"),
             ("WARN", "fail", "error"),  # a warning promoted by --warn-error
-            # Other results keep the configured severity.
             ("ERROR", "pass", "error"),
             ("WARN", "pass", "warn"),
             ("WARN", "error", "warn"),
@@ -2368,27 +2366,25 @@ class TestSharedTestBuilders:
 
         assert (assertion.severity, execution.severity) == (severity, severity)
 
-    BANDS = {"name": "t", "config": {"severity": "ERROR", "warn_if": ">0", "error_if": "> 10"}}
-
     @pytest.mark.parametrize(
         "configured, dbt_status, message, expected",
         [
             ("ERROR", "pass", None, "> 10"),
             ("ERROR", "warn", "Got 5 results, configured to warn if >0", ">0"),
             ("ERROR", "fail", "Got 50 results, configured to fail if > 10", "> 10"),
-            # --warn-error failed it on warn_if; dbt Core v1's message names the condition.
+            # --warn-error on warn_if alone, named by dbt Core v1's message
             ("ERROR", "fail", "Got 5 results, configured to fail if > 0", ">0"),
-            # Without a message naming warn_if, it failed on error_if, as dbt checks it first.
+            # otherwise error_if, which dbt checks first
             ("ERROR", "fail", None, "> 10"),
             ("ERROR", "fail", "Error", "> 10"),  # dbt Core v2
             ("ERROR", "fail", "something else", "> 10"),
-            # A test configured to warn never checks error_if.
+            # severity: warn never checks error_if
             ("WARN", "fail", "Got 5 results, configured to fail if >0", ">0"),
             ("WARN", "fail", None, ">0"),
         ],
     )
     def test_expected_is_the_condition_that_applied(self, configured, dbt_status, message, expected):
-        node = {**self.BANDS, "config": {**self.BANDS["config"], "severity": configured}}
+        node = {"name": "t", "config": {"severity": configured, "warn_if": ">0", "error_if": "> 10"}}
 
         assertion, execution = self.build(node, dbt_status=dbt_status, failures=5, message=message)
 

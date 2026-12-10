@@ -801,7 +801,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
             error_message = node.error_message or node.failed_query_message or record.status_message
         elif outcome == NODE_OUTCOME_SKIPPED:
             # Ephemeral models end as a no-op skip; dbt Core v1 reported them as successful.
-            # A skipped test did not run, so a no-op skip applies to other nodes only.
+            # A skipped test didn't run, whatever the reason.
             no_op = attributes.get("node_skip_reason") == NODE_SKIP_REASON_NO_OP and not unique_id.startswith(
                 "test."
             )
@@ -822,10 +822,8 @@ class DbtOtelProcessor(DbtLiveProcessor):
             inputs, outputs = self._node_end_datasets(
                 unique_id, self._output_node(node), event_type, self._compiled_sql(node)
             )
-        # A passing test has an empty node_test_detail. The test's outcome stands for dbt's result status,
-        # which decides the facet status and severity: a test that errored is "error", a skipped one (its
-        # event is ABORT) "skip", one that warned "warn" and one that failed, warnings promoted by
-        # --warn-error included, "fail". A canceled test has no result to report.
+        # Map the outcome to dbt's test status; a passing test has an empty node_test_detail and a canceled
+        # one has no result.
         if unique_id.startswith("test.") and outcome in (
             NODE_OUTCOME_SUCCESS,
             NODE_OUTCOME_ERROR,

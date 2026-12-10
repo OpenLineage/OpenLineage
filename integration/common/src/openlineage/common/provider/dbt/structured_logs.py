@@ -557,11 +557,9 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
                 node_unique_id, self._get_output_node(node_unique_id), event_type
             )
 
-        # A node with an unknown status has no test result to report, as in the OTEL processor.
+        # An unknown status has no test result, as in the OTEL processor.
         if resource_type == "test" and event_type != RunState.OTHER:
             run_result = event["data"].get("run_result") or {}
-            # dbt's status decides the facet status and severity: a skipped test is "skip" (its event is
-            # ABORT), one whose query failed "error". Its message names the condition that failed a test.
             test_result = {
                 "dbt_status": node_status,
                 # Structured-log NodeFinished events name the count `num_failures`

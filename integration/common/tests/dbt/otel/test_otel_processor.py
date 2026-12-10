@@ -348,8 +348,7 @@ def test_test_that_did_not_produce_a_result(outcome, event_type, status):
     [("TEST_OUTCOME_FAILED", "FAIL"), ("TEST_OUTCOME_WARNED", "COMPLETE")],
 )
 def test_failing_test_without_failing_rows_has_no_count(test_outcome, event_type):
-    # Only a passing test's empty node_test_detail means 0 failing rows; a failed or warned one without
-    # failing_rows has no count to report.
+    # Only a passing test's empty node_test_detail means 0 failing rows.
     generic = "test.otel_jaffle.unique_stg_customers_customer_id.c7614daada"
     lines = _with_test_outcome(
         generic, "NODE_OUTCOME_SUCCESS", node_test_detail={"test_outcome": test_outcome}
@@ -384,7 +383,7 @@ def test_failing_test_reports_the_severity_dbt_applied(test_outcome, event_type,
 
 
 def test_skipped_test_with_no_op_reason_still_aborts():
-    # A no-op skip is how ephemeral models end (COMPLETE); a test that did not run is always ABORT.
+    # A no-op skip ends ephemeral models as COMPLETE, never a test.
     generic = "test.otel_jaffle.unique_stg_customers_customer_id.c7614daada"
     lines = _with_test_outcome(generic, "NODE_OUTCOME_SKIPPED", node_skip_reason="NODE_SKIP_REASON_NO_OP")
 
