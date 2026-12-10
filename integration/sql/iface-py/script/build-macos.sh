@@ -31,8 +31,8 @@ fi
 rustup target add aarch64-apple-darwin
 rustup target add x86_64-apple-darwin
 
-echo "Installing Python 3.10"
-uv python install 3.10
+echo "Installing Python 3.11"
+uv python install 3.11
 
 # Maturin is build tool that we're using. It can build python wheels based on standard Rust Cargo.toml.
 echo "Installing Maturin"

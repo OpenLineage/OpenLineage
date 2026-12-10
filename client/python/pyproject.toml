@@ -13,13 +13,12 @@ keywords = [
   "openlineage",
 ]
 authors = [{ name = "OpenLineage", email = "info@openlineage.io" }]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 classifiers = [
   "License :: OSI Approved :: Apache Software License",
   "Operating System :: OS Independent",
   "Programming Language :: Python",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
@@ -134,7 +133,7 @@ lint.select = [
     "W",
     "I001"
 ]
-target-version = "py310"
+target-version = "py311"
 src = ["openlineage", "tests"]
 namespace-packages = ["openlineage/client"]
 
@@ -160,7 +159,7 @@ legacy_tox_ini = """
 [tox]
 # tox 4.67.5 breaks under umask 002: https://github.com/tox-dev/tox/issues/4357
 requires = tox-uv, tox<4.67.5
-env_list = py310,py311,py312,py313,py314,py315
+env_list = py311,py312,py313,py314,py315
 skip_missing_interpreters = true
 
 [testenv]
