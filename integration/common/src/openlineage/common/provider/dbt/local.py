@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 import yaml
 from jinja2 import Environment, Undefined
@@ -244,7 +244,8 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         # When using env vars for Redshift port, it must be "{{ env_var('PORT') | as_number }}"
         # otherwise Redshift driver will complain, hence the need to add the "as_number" filter
         env.filters.update({"as_number": lambda x: x})
-        env.globals["env_var"] = DbtLocalArtifactProcessor.env_var  # type: ignore
+        # jinja2 leaves Environment.globals unannotated, so type checkers infer it from the default namespace
+        cast("dict[str, Any]", env.globals)["env_var"] = DbtLocalArtifactProcessor.env_var
         return env
 
     def load_yaml_with_jinja(self, path: str) -> dict:
