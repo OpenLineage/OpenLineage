@@ -3,7 +3,7 @@
 
 
 import attr
-from openlineage.client.facet import BaseFacet
+from openlineage.client.facet_v2 import InputDatasetFacet, RunFacet
 from openlineage.common.provider.great_expectations.results import (
     GreatExpectationsAssertion,
 )
@@ -23,7 +23,7 @@ from great_expectations.core.id_dict import BatchKwargs, BatchSpec
 
 
 @attr.define
-class GreatExpectationsRunFacet(BaseFacet):
+class GreatExpectationsRunFacet(RunFacet):
     """
     Custom facet which describes the instance of GreatExpectations and the suite configuration
     """
@@ -48,7 +48,7 @@ class GreatExpectationsRunFacet(BaseFacet):
 
 
 @attr.define
-class GreatExpectationsAssertionsDatasetFacet(BaseFacet):
+class GreatExpectationsAssertionsDatasetFacet(InputDatasetFacet):
     """
     This facet represents passed/failed status of asserted expectations on dataset
     """
