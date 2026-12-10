@@ -123,7 +123,7 @@ missing-type-argument = "error"  # disallow_any_generics
 redundant-cast = "error"  # warn_redundant_casts
 # suppressions use plain `# type: ignore` (PEP 484) so mypy, pyright and IDEs understand them too
 unused-type-ignore-comment = "error"  # warn_unused_ignores
-# not enabled yet: warn_return_any -> `unsound-return` (needs code changes, done in a follow-up)
+unsound-return = "error"  # warn_return_any (stricter: also flags unions containing Any)
 # not available in ty yet:
 # - no_implicit_reexport: https://github.com/astral-sh/ty/issues/200
 # - strict_equality (only partially covered by `redundant-condition-strict`): https://github.com/astral-sh/ty/issues/576

@@ -143,8 +143,8 @@ class KafkaTransport(Transport):
         self,
         parent_run_facet: ParentRunFacet,
     ) -> tuple[str | None, str | None]:
-        parent_job_namespace = parent_run_facet.job.get("namespace")
-        parent_job_name = parent_run_facet.job.get("name")
+        parent_job_namespace: str | None = parent_run_facet.job.get("namespace")
+        parent_job_name: str | None = parent_run_facet.job.get("name")
         return parent_job_namespace, parent_job_name
 
     def _get_run_message_key_args_from_parent_run_facet_v2(

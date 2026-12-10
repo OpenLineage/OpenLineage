@@ -289,7 +289,7 @@ class OpenLineageClient:
 
         # 3. Check if transport configuration is provided as config (explicit, file or env vars)
         if self.config.transport and self.config.transport.get("type"):
-            factory = kwargs.get("factory") or get_default_factory()
+            factory = cast("TransportFactory", kwargs.get("factory") or get_default_factory())
             return factory.create(self.config.transport)
 
         # 4. Check legacy HTTP transport initialization with url and options
