@@ -470,13 +470,17 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         for model_input in model_inputs:
             input_dataset = self.node_to_dataset(node=model_input, has_facets=True)
             if succeeded:
-                input_dataset.facets.update(  # type: ignore
+                if input_dataset.facets is None:
+                    input_dataset.facets = {}
+                input_dataset.facets.update(
                     self._exposures_facets(model_input.metadata_node.get("unique_id"))
                 )
             inputs.append(input_dataset)
         if output_node is None:
             return inputs, []  # type: ignore
         output_dataset = self.node_to_output_dataset(node=output_node, has_facets=True)
+        if output_dataset.facets is None:
+            output_dataset.facets = {}
         if node_id.startswith(("model.", "snapshot.")):
             if event_type in (RunState.COMPLETE, RunState.FAIL):
                 compiled_sql = (
@@ -489,9 +493,9 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
                         output_dataset.namespace, compiled_sql, model_inputs
                     )
                 ):
-                    output_dataset.facets["columnLineage"] = column_lineage  # type: ignore
+                    output_dataset.facets["columnLineage"] = column_lineage
             if succeeded:
-                output_dataset.facets.update(self._exposures_facets(node_id))  # type: ignore
+                output_dataset.facets.update(self._exposures_facets(node_id))
         return inputs, [output_dataset]  # type: ignore
 
     def _get_model_inputs(self, node_id) -> list[ModelNode]:

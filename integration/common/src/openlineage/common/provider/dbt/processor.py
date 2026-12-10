@@ -481,7 +481,9 @@ class DbtArtifactProcessor:
                     output_dataset.namespace, sql, [input_node for _, input_node in inputs]
                 )
                 if column_lineage:
-                    output_dataset.facets["columnLineage"] = column_lineage  # type: ignore
+                    if output_dataset.facets is None:
+                        output_dataset.facets = {}
+                    output_dataset.facets["columnLineage"] = column_lineage
 
             # Attach exposures only for successful builds (FAIL emits no outputs, skipped
             # nodes are filtered above).
@@ -490,11 +492,15 @@ class DbtArtifactProcessor:
             for node_id, input_node in inputs:
                 input_dataset = self.node_to_dataset(input_node, has_facets=True)
                 if succeeded:
-                    input_dataset.facets.update(self._exposures_facets(node_id))  # type: ignore
+                    if input_dataset.facets is None:
+                        input_dataset.facets = {}
+                    input_dataset.facets.update(self._exposures_facets(node_id))
                 input_datasets.append(input_dataset)
 
             if succeeded:
-                output_dataset.facets.update(self._exposures_facets(run["unique_id"]))  # type: ignore
+                if output_dataset.facets is None:
+                    output_dataset.facets = {}
+                output_dataset.facets.update(self._exposures_facets(run["unique_id"]))
 
             events.add(
                 self.to_openlineage_events(

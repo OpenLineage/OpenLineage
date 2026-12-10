@@ -655,20 +655,22 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         dbt_node_type = event["info"]["name"]
         run_state = RunState.OTHER
         event_time = get_event_timestamp(event["info"]["ts"])
+        if sql_ol_run_event.run.facets is None:
+            sql_ol_run_event.run.facets = {}
         run_facets = sql_ol_run_event.run.facets
 
         if dbt_node_type == "CatchableExceptionOnRun":
             run_state = RunState.FAIL
             error_message = event["data"]["exc"]
             stacktrace = event["data"]["exc_info"]
-            run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(  # type: ignore
+            run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
                 message=error_message, programmingLanguage="sql", stackTrace=stacktrace
             )
         elif dbt_node_type == "SQLQueryStatus":
             run_state = RunState.COMPLETE
 
             if query_id := get_from_nullable_chain(event, ["data", "query_id"]):
-                run_facets["externalQuery"] = external_query_run.ExternalQueryRunFacet(  # type: ignore
+                run_facets["externalQuery"] = external_query_run.ExternalQueryRunFacet(
                     externalQueryId=query_id, source=self.dataset_namespace
                 )
 
