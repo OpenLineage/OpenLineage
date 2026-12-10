@@ -4,6 +4,8 @@
 import datetime
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 from urllib.parse import urlparse
 
@@ -515,3 +517,19 @@ def test_parent_run_facet_requires_parent_job(tmpdir, parent_kwargs, expected_pa
     else:
         assert {key: parent["job"][key] for key in ("namespace", "name")} == expected_parent
         assert parent["run"]["runId"] == parent_kwargs["openlineage_parent_run_id"]
+
+
+def test_action_imports_without_sqlalchemy():
+    # Pandas-only Great Expectations setups do not install SQLAlchemy.
+    code = """
+import builtins, sys
+real_import = builtins.__import__
+def blocked(name, *args, **kwargs):
+    if name == "sqlalchemy" or name.startswith("sqlalchemy."):
+        raise ImportError("sqlalchemy is not installed")
+    return real_import(name, *args, **kwargs)
+builtins.__import__ = blocked
+import openlineage.common.provider.great_expectations.action
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
