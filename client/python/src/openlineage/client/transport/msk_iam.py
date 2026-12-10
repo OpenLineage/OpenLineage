@@ -75,7 +75,7 @@ class MSKIAMTransport(KafkaTransport):
         self.msk_config = config
         super().__init__(config)
 
-    def _setup_producer(self, config: dict) -> None:  # type: ignore
+    def _setup_producer(self, config: dict[str, Any]) -> None:
         try:
             log.debug("Use MSK producer with the following config: %s", self.msk_config)
 
