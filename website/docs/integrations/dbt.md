@@ -130,14 +130,14 @@ Both facets describe a test the same way:
 | `name` | `name` | The test's name in dbt, e.g. `not_null_orders_id` or `assert_positive_amounts`. A singular test's `unique_id` is the job name of its run; generic tests have no run of their own in the Artifact Processor. |
 | `status` | `status` | `pass`, `fail` (including warn-severity failures), `error` (the test query failed) or `skip` (not executed, e.g. after an upstream failure in `dbt build`). |
 | `success` | — | `true` only when the status is `pass`. |
-| `severity` | `severity` | The configured severity in lower case, `error` when not set. |
-| `expected` / `actual` | `expected` / `actual` | The `error_if` (or `warn_if`) threshold, `0` for dbt's default `!= 0`, and the number of failing rows. |
+| `severity` | `severity` | The severity dbt applied to the result: `warn` when dbt reported a warning, `error` when it reported a failure, otherwise the configured severity in lower case (`error` when not set). A `severity: error` test whose failures meet `warn_if` but not `error_if` is `warn`, and a warning promoted by `--warn-error` is `error`. |
+| `expected` / `actual` | `expected` / `actual` | The condition that applied, `0` for dbt's default `!= 0`, and the number of failing rows. The condition is `warn_if` for a test configured to warn or a result dbt reported as a warning, and `error_if` otherwise. A `severity: error` test failed by `--warn-error` on `warn_if` alone gets `warn_if` when dbt's result message names it (dbt Core v1), and `error_if` otherwise. |
 | `description`, `content` (`contentType: sql`), `params` | same | The test's description, its compiled SQL, and the generic test's arguments. |
 
-A skipped test's run ends with an **ABORT** event: in the Artifact Processor a skipped singular test's, in live mode (structured logs and OTEL) any skipped test's, generic ones included. A `<model>.test` job whose tests were all skipped ends with ABORT too. Skipped tests don't make a `<model>.test` job FAIL. An errored or skipped test has no `actual` / `expected`, as it found no failing rows to count.
+A skipped test's run ends with an **ABORT** event: in the Artifact Processor a skipped singular test's, in live mode (structured logs and OTEL) any skipped test's, generic ones included. A `<model>.test` job whose tests were all skipped ends with ABORT too. Skipped tests don't make a `<model>.test` job FAIL. A `<model>.test` job fails when one of its tests errored or has `severity: error` and status `fail`, which is when dbt fails the build. An errored or skipped test has no `actual` / `expected`, as it found no failing rows to count.
 
 :::info Changed in 1.56.0
-Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, generic tests from installed packages or the project had no package prefix, and `dataQualityAssertions` left `severity` empty when it was not configured. Use `name` to identify a test. Skipped tests were reported as failed, and errored tests as failed with no `status`.
+Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, generic tests from installed packages or the project had no package prefix, and `dataQualityAssertions` left `severity` empty when it was not configured. Use `name` to identify a test. Skipped tests were reported as failed, and errored tests as failed with no `status`. `severity` was always the configured one and `expected` always followed it, so a `<model>.test` job failed on a warning from a `severity: error` test and completed when `--warn-error` failed a `severity: warn` test.
 :::
 
 ## Passing Parent Context from External Orchestrators

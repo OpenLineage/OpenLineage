@@ -1829,6 +1829,58 @@ class TestDataTestFacetFields:
         assert [e.eventType.value for e in aggregate] == ["START", expected_event]
 
     @pytest.mark.parametrize(
+        "config, dbt_status, message, severity, expected, expected_event",
+        [
+            # Failures meet warn_if but not error_if: dbt warns and the build passes.
+            (
+                {"severity": "ERROR", "warn_if": ">0", "error_if": ">10"},
+                "warn",
+                "Got 5 results, configured to warn if >0",
+                "warn",
+                ">0",
+                "COMPLETE",
+            ),
+            # --warn-error promotes the warning: dbt fails the build.
+            (
+                {"severity": "WARN"},
+                "fail",
+                "Got 5 results, configured to fail if != 0",
+                "error",
+                "0",
+                "FAIL",
+            ),
+            # --warn-error on a severity: error test failing on warn_if alone, named by dbt's message.
+            (
+                {"severity": "ERROR", "warn_if": ">0", "error_if": ">10"},
+                "fail",
+                "Got 5 results, configured to fail if >0",
+                "error",
+                ">0",
+                "FAIL",
+            ),
+        ],
+    )
+    def test_aggregate_event_and_severity_follow_dbt(
+        self, processor, config, dbt_status, message, severity, expected, expected_event
+    ):
+        tests = {
+            "test.project.t": {
+                "name": "t",
+                "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}},
+                "attached_node": "model.project.orders",
+                "config": config,
+            }
+        }
+        results = [{"unique_id": "test.project.t", "status": dbt_status, "failures": 5, "message": message}]
+        ctx, nodes = self._context(tests, results, {"test.project.t": ["model.project.orders"]})
+
+        (assertion,) = processor.parse_assertions(ctx, nodes)["model.project.orders"]
+        events = processor.parse_test(ctx, nodes)
+
+        assert (assertion.status, assertion.severity, assertion.expected) == ("fail", severity, expected)
+        assert [e.eventType.value for e in events.completes + events.fails] == [expected_event]
+
+    @pytest.mark.parametrize(
         "dbt_status, status, success",
         [
             ("pass", "pass", True),
@@ -2233,14 +2285,15 @@ class TestSharedTestBuilders:
         "description": "Order ids are set.",
     }
 
-    def build(self, **kwargs):
+    def build(self, node=None, **kwargs):
         kwargs = {
             "name_fallback": "test.p.t",
-            "status": "fail",
+            "dbt_status": "warn",
             "failures": 7,
             "content": "select 1",
         } | kwargs
-        return build_dbt_assertion(self.NODE, **kwargs), build_dbt_test_execution(self.NODE, **kwargs)
+        node = node or self.NODE
+        return build_dbt_assertion(node, **kwargs), build_dbt_test_execution(node, **kwargs)
 
     def test_both_facets_describe_the_test_the_same_way(self):
         assertion, execution = self.build()
@@ -2263,19 +2316,25 @@ class TestSharedTestBuilders:
         assert assertion.column == "id"
 
     def test_unique_id_stands_in_for_a_missing_name(self):
-        assertion = build_dbt_assertion({}, name_fallback="test.p.t", status="pass")
-        execution = build_dbt_test_execution({}, name_fallback="test.p.t", status="pass")
+        assertion = build_dbt_assertion({}, name_fallback="test.p.t", dbt_status="pass")
+        execution = build_dbt_test_execution({}, name_fallback="test.p.t", dbt_status="pass")
 
         assert (assertion.name, execution.name) == ("test.p.t", "test.p.t")
         assert (assertion.assertion, assertion.severity) == ("singular", "error")
         assert assertion.contentType is None and execution.contentType is None
 
     @pytest.mark.parametrize(
-        "status, success, has_counts",
-        [("pass", True, True), ("fail", False, True), ("error", False, False), ("skip", False, False)],
+        "dbt_status, status, success, has_counts",
+        [
+            ("pass", "pass", True, True),
+            ("fail", "fail", False, True),
+            ("warn", "fail", False, True),
+            ("error", "error", False, False),
+            ("skipped", "skip", False, False),
+        ],
     )
-    def test_only_a_test_that_ran_has_failure_counts(self, status, success, has_counts):
-        assertion, execution = self.build(status=status, failures=0)
+    def test_only_a_test_that_ran_has_failure_counts(self, dbt_status, status, success, has_counts):
+        assertion, execution = self.build(dbt_status=dbt_status, failures=0)
 
         assert assertion.success is success
         assert (assertion.status, execution.status) == (status, status)
@@ -2286,3 +2345,58 @@ class TestSharedTestBuilders:
         assertion, execution = self.build(failures=None)
 
         assert (assertion.actual, assertion.expected, execution.actual, execution.expected) == (None,) * 4
+
+    @pytest.mark.parametrize(
+        "configured, dbt_status, severity",
+        [
+            # dbt's own verdict decides: a result that only warns is warn, one that fails the run is error.
+            ("ERROR", "warn", "warn"),  # failures meet warn_if but not error_if
+            ("WARN", "warn", "warn"),
+            ("ERROR", "fail", "error"),
+            ("WARN", "fail", "error"),  # a warning promoted by --warn-error
+            # Other results keep the configured severity.
+            ("ERROR", "pass", "error"),
+            ("WARN", "pass", "warn"),
+            ("WARN", "error", "warn"),
+            ("WARN", "skipped", "warn"),
+        ],
+    )
+    def test_severity_is_the_one_dbt_applied(self, configured, dbt_status, severity):
+        node = {"name": "t", "config": {"severity": configured}}
+
+        assertion, execution = self.build(node, dbt_status=dbt_status)
+
+        assert (assertion.severity, execution.severity) == (severity, severity)
+
+    BANDS = {"name": "t", "config": {"severity": "ERROR", "warn_if": ">0", "error_if": "> 10"}}
+
+    @pytest.mark.parametrize(
+        "configured, dbt_status, message, expected",
+        [
+            ("ERROR", "pass", None, "> 10"),
+            ("ERROR", "warn", "Got 5 results, configured to warn if >0", ">0"),
+            ("ERROR", "fail", "Got 50 results, configured to fail if > 10", "> 10"),
+            # --warn-error failed it on warn_if; dbt Core v1's message names the condition.
+            ("ERROR", "fail", "Got 5 results, configured to fail if > 0", ">0"),
+            # Without a message naming warn_if, it failed on error_if, as dbt checks it first.
+            ("ERROR", "fail", None, "> 10"),
+            ("ERROR", "fail", "Error", "> 10"),  # dbt Core v2
+            ("ERROR", "fail", "something else", "> 10"),
+            # A test configured to warn never checks error_if.
+            ("WARN", "fail", "Got 5 results, configured to fail if >0", ">0"),
+            ("WARN", "fail", None, ">0"),
+        ],
+    )
+    def test_expected_is_the_condition_that_applied(self, configured, dbt_status, message, expected):
+        node = {**self.BANDS, "config": {**self.BANDS["config"], "severity": configured}}
+
+        assertion, execution = self.build(node, dbt_status=dbt_status, failures=5, message=message)
+
+        assert (assertion.expected, execution.expected) == (expected, expected)
+
+    def test_message_naming_a_condition_both_thresholds_share_keeps_error_if(self):
+        node = {"name": "t", "config": {"warn_if": "> 0", "error_if": ">0"}}
+
+        assertion, _ = self.build(node, dbt_status="fail", message="Got 5 results, configured to fail if > 0")
+
+        assert assertion.expected == ">0"

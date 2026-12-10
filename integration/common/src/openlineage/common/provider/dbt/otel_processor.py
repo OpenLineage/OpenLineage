@@ -822,33 +822,37 @@ class DbtOtelProcessor(DbtLiveProcessor):
             inputs, outputs = self._node_end_datasets(
                 unique_id, self._output_node(node), event_type, self._compiled_sql(node)
             )
-        # A passing test has an empty node_test_detail. A test that errored reports status "error", and a
-        # skipped one (its event is ABORT) reports "skip"; a canceled one has no result to report.
+        # A passing test has an empty node_test_detail. The test's outcome stands for dbt's result status,
+        # which decides the facet status and severity: a test that errored is "error", a skipped one (its
+        # event is ABORT) "skip", one that warned "warn" and one that failed, warnings promoted by
+        # --warn-error included, "fail". A canceled test has no result to report.
         if unique_id.startswith("test.") and outcome in (
             NODE_OUTCOME_SUCCESS,
             NODE_OUTCOME_ERROR,
             NODE_OUTCOME_SKIPPED,
         ):
             if outcome == NODE_OUTCOME_SKIPPED:
-                status = "skip"
+                dbt_status = "skipped"
             elif outcome == NODE_OUTCOME_ERROR:
-                status = "error"
-            elif test_outcome in (TEST_OUTCOME_FAILED, TEST_OUTCOME_WARNED):
-                status = "fail"
+                dbt_status = "error"
+            elif test_outcome == TEST_OUTCOME_FAILED:
+                dbt_status = "fail"
+            elif test_outcome == TEST_OUTCOME_WARNED:
+                dbt_status = "warn"
             else:
-                status = "pass"
+                dbt_status = "pass"
             if self._has_manifest_entry(unique_id):
                 # The manifest comes from `dbt parse`, so its test nodes hold Jinja, not the SQL that ran.
                 compiled_sql = self._compiled_sql(node)
                 # A test that checks no dataset gets no inputs, as in structured-logs mode.
                 if (
                     test_inputs := self._test_datasets_with_assertion(
-                        unique_id, status=status, num_failures=failing_rows, compiled_sql=compiled_sql
+                        unique_id, dbt_status=dbt_status, num_failures=failing_rows, compiled_sql=compiled_sql
                     )
                 ) is not None:
                     inputs = test_inputs
                 if test_facet := self._singular_test_facet(
-                    unique_id, status=status, num_failures=failing_rows, compiled_sql=compiled_sql
+                    unique_id, dbt_status=dbt_status, num_failures=failing_rows, compiled_sql=compiled_sql
                 ):
                     run_facets["test"] = test_facet
 

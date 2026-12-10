@@ -363,6 +363,26 @@ def test_failing_test_without_failing_rows_has_no_count(test_outcome, event_type
     assert (assertion["actual"], assertion["expected"]) == (None, None)
 
 
+@pytest.mark.parametrize(
+    "test_outcome, event_type, severity",
+    [("TEST_OUTCOME_WARNED", "COMPLETE", "warn"), ("TEST_OUTCOME_FAILED", "FAIL", "error")],
+)
+def test_failing_test_reports_the_severity_dbt_applied(test_outcome, event_type, severity):
+    # dbt Core v2 reports a warning promoted by --warn-error as FAILED.
+    generic = "test.otel_jaffle.unique_stg_customers_customer_id.c7614daada"
+    lines = _with_test_outcome(
+        generic,
+        "NODE_OUTCOME_SUCCESS",
+        node_test_detail={"test_outcome": test_outcome, "failing_rows": 3},
+    )
+
+    jobs = by_job(replay(make_processor(), lines))
+
+    assert jobs[generic][-1]["eventType"] == event_type
+    assertion = _assertion(jobs[generic])
+    assert (assertion["status"], assertion["severity"], assertion["actual"]) == ("fail", severity, "3")
+
+
 def test_skipped_test_with_no_op_reason_still_aborts():
     # A no-op skip is how ephemeral models end (COMPLETE); a test that did not run is always ABORT.
     generic = "test.otel_jaffle.unique_stg_customers_customer_id.c7614daada"

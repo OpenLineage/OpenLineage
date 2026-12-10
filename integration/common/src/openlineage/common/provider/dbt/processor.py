@@ -209,36 +209,85 @@ def dbt_test_blocks_pipeline(status: str, severity: str | None) -> bool:
     return status == "fail" and (severity or "error").lower() != "warn"
 
 
-def _failure_counts(
-    status: str, failures: int | None, severity: str, config: dict
-) -> tuple[str | None, str | None]:
-    """The ``actual`` and ``expected`` failure counts of a test.
+def dbt_test_applied_severity(test_node: dict, dbt_status: str | None) -> str:
+    """The severity dbt applied to a test result, which decides whether the result fails the run.
 
-    Only a test that ran (``pass`` or ``fail``) has them: an errored or skipped test found no rows, so
-    reporting ``0`` would read as a clean check.
+    dbt reports a result that only warns as ``warn`` and one that fails the run as ``fail``, whatever the
+    configured severity: a ``severity: error`` test whose failures meet ``warn_if`` but not ``error_if``
+    warns, and ``--warn-error`` makes a warning fail. Other results keep the configured severity.
     """
+    result = (dbt_status or "").lower()
+    if result == "warn":
+        return "warn"
+    if result == "fail":
+        return "error"
+    return dbt_test_severity(test_node)
+
+
+# dbt Core v1 (0.20 to 1.13) describes a failed test as "Got 5 results, configured to fail if > 0", naming the
+# condition that failed it; dbt Core v2 only writes "Error".
+_FAILED_TEST_MESSAGE = re.compile(r"configured to fail if (?P<condition>.+?)\s*\Z")
+
+
+def _normalized_condition(condition: Any) -> str:
+    return "".join(str(condition).split())
+
+
+def _failed_on_warn_if(config: dict, message: str | None) -> bool:
+    """Whether dbt's message says a failed ``severity: error`` test failed on ``warn_if``, not ``error_if``.
+
+    That happens under ``--warn-error`` when the failures meet ``warn_if`` but not ``error_if``. Without a
+    message naming ``warn_if`` alone, it is taken to have failed on ``error_if``, as dbt does first.
+    """
+    match = _FAILED_TEST_MESSAGE.search(message or "")
+    if not match:
+        return False
+    condition = _normalized_condition(match.group("condition"))
+    warn_if = _normalized_condition(config.get("warn_if") or "!= 0")
+    error_if = _normalized_condition(config.get("error_if") or "!= 0")
+    return condition == warn_if and condition != error_if
+
+
+def _test_result_fields(
+    test_node: dict, dbt_status: str | None, failures: int | None, message: str | None
+) -> tuple[str, str, str | None, str | None]:
+    """The ``status``, applied ``severity``, ``actual`` and ``expected`` of a dbt test result.
+
+    ``expected`` is the condition that applied: ``warn_if`` for a test configured to warn or a result that
+    warned, ``error_if`` otherwise. Only a test that ran (``pass`` or ``fail``) has ``actual`` and
+    ``expected``: an errored or skipped test found no rows, so reporting ``0`` would read as a clean check.
+    """
+    config = test_node.get("config") or {}
+    status = dbt_test_status(dbt_status)
+    severity = dbt_test_applied_severity(test_node, dbt_status)
     if failures is None or status not in ("pass", "fail"):
-        return None, None
-    return str(failures), expected_from_test_config(config, severity)
+        return status, severity, None, None
+    configured = dbt_test_severity(test_node)
+    result = (dbt_status or "").lower()
+    on_warn_if = (
+        configured == "warn" or result == "warn" or (result == "fail" and _failed_on_warn_if(config, message))
+    )
+    expected = expected_from_test_config(config, "warn" if on_warn_if else "error")
+    return status, severity, str(failures), expected
 
 
 def build_dbt_assertion(
     test_node: dict,
     *,
     name_fallback: str,
-    status: str,
+    dbt_status: str | None,
     failures: int | None = None,
     content: str | None = None,
+    message: str | None = None,
 ) -> data_quality_assertions_dataset.Assertion:
     """The ``dataQualityAssertions`` assertion of a dbt data test, for every processor.
 
-    ``status`` is the facet status (see ``dbt_test_status``), ``failures`` the count of violating rows when
-    the test ran, ``content`` the SQL it ran. ``name_fallback`` (the test's unique_id) stands in for a missing
-    name, as in the test facet, so both facets join on it.
+    ``dbt_status`` is dbt's result status (``pass``, ``fail``, ``warn``, ``error``, ``skipped``...),
+    ``failures`` the count of violating rows when the test ran, ``content`` the SQL it ran and ``message``
+    dbt's result message. ``name_fallback`` (the test's unique_id) stands in for a missing name, as in the
+    test facet, so both facets join on it.
     """
-    config = test_node.get("config") or {}
-    severity = dbt_test_severity(test_node)
-    actual, expected = _failure_counts(status, failures, severity, config)
+    status, severity, actual, expected = _test_result_fields(test_node, dbt_status, failures, message)
     assertion = data_quality_assertions_dataset.Assertion(
         assertion=dbt_test_type(test_node),
         name=test_node.get("name") or name_fallback,
@@ -263,17 +312,16 @@ def build_dbt_test_execution(
     test_node: dict,
     *,
     name_fallback: str,
-    status: str,
+    dbt_status: str | None,
     failures: int | None = None,
     content: str | None = None,
+    message: str | None = None,
 ) -> test_run.TestExecution:
     """The ``test`` run facet's execution of a dbt data test, for every processor.
 
     Arguments are as for ``build_dbt_assertion``; a singular test's unique_id is its ``name_fallback``.
     """
-    config = test_node.get("config") or {}
-    severity = dbt_test_severity(test_node)
-    actual, expected = _failure_counts(status, failures, severity, config)
+    status, severity, actual, expected = _test_result_fields(test_node, dbt_status, failures, message)
     execution = test_run.TestExecution(
         name=test_node.get("name") or name_fallback,
         status=status,
@@ -828,9 +876,10 @@ class DbtArtifactProcessor:
         return build_dbt_test_execution(
             test_node,
             name_fallback=run["unique_id"],
-            status=dbt_test_status(run["status"]),
+            dbt_status=run["status"],
             failures=run.get("failures"),
             content=dbt_test_content(test_node, run),
+            message=run.get("message"),
         )
 
     @staticmethod
@@ -897,9 +946,10 @@ class DbtArtifactProcessor:
             assertion = build_dbt_assertion(
                 test_node,
                 name_fallback=run["unique_id"],
-                status=dbt_test_status(run["status"]),
+                dbt_status=run["status"],
                 failures=run.get("failures"),
                 content=dbt_test_content(test_node, run),
+                message=run.get("message"),
             )
             for tested_node_id in tested_node_ids:
                 assertions[tested_node_id].append(assertion)

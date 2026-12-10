@@ -219,35 +219,42 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         self,
         node_id: str,
         *,
-        status: str,
+        dbt_status: str | None,
         num_failures: int | None = None,
         compiled_sql: str | None = None,
+        message: str | None = None,
     ) -> dq.Assertion | None:
         """The assertion of a data test.
 
-        ``status`` is the facet status (see ``dbt_test_status``); ``compiled_sql`` is the SQL the test ran,
-        when captured during the run.
+        ``dbt_status`` and ``message`` are dbt's result status and message (see ``build_dbt_assertion``);
+        ``compiled_sql`` is the SQL the test ran, when captured during the run.
         """
         manifest_test_node = self.compiled_manifest["nodes"][node_id]
         return build_dbt_assertion(
             manifest_test_node,
             name_fallback=node_id,
-            status=status,
+            dbt_status=dbt_status,
             failures=num_failures,
             content=compiled_sql or dbt_test_content(manifest_test_node),
+            message=message,
         )
 
     def _test_datasets_with_assertion(
         self,
         test_node_id: str,
         *,
-        status: str,
+        dbt_status: str | None,
         num_failures: int | None = None,
         compiled_sql: str | None = None,
+        message: str | None = None,
     ) -> list[InputDataset] | None:
         """The datasets a data test checks, each with the test's assertion; None when it has no assertion."""
         assertion = self._get_assertion(
-            test_node_id, status=status, num_failures=num_failures, compiled_sql=compiled_sql
+            test_node_id,
+            dbt_status=dbt_status,
+            num_failures=num_failures,
+            compiled_sql=compiled_sql,
+            message=message,
         )
         if assertion is None:
             return None
@@ -265,14 +272,15 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         self,
         test_node_id: str,
         *,
-        status: str,
+        dbt_status: str | None,
         num_failures: int | None = None,
         compiled_sql: str | None = None,
+        message: str | None = None,
     ) -> test_run.TestRunFacet | None:
         """The test facet of a singular test (a plain SQL file).
 
         Generic tests (not_null, unique, etc.) have test_metadata and are covered by the dataQualityAssertions
-        facet on the dataset they check. ``status`` and ``compiled_sql`` are as for ``_get_assertion``.
+        facet on the dataset they check. The other arguments are as for ``_get_assertion``.
         """
         test_node = self._node_metadata(test_node_id)
         # Without its manifest entry a generic test can't be told from a singular one.
@@ -281,9 +289,10 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         test_execution = build_dbt_test_execution(
             test_node,
             name_fallback=test_node_id,
-            status=status,
+            dbt_status=dbt_status,
             failures=num_failures,
             content=compiled_sql or dbt_test_content(test_node),
+            message=message,
         )
         return test_run.TestRunFacet(tests=[test_execution])
 
