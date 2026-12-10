@@ -6,6 +6,8 @@
 package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.util.PathUtils;
 import io.openlineage.spark.api.OpenLineageContext;
 import java.util.ArrayList;
@@ -18,6 +20,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.spark.SparkCatalog;
 import org.apache.iceberg.spark.SparkSessionCatalog;
@@ -48,22 +51,28 @@ abstract class BaseCatalogTypeHandler {
    * arn:aws:s3tables:...}) rather than an opaque physical bucket URI.
    */
   DatasetIdentifier getPrimaryIdentifier(
-      SparkSession session,
-      Map<String, String> catalogConf,
-      Identifier identifier,
-      TableCatalog tableCatalog) {
+      DatasetIdentifierContext ctx, Map<String, String> catalogConf) {
     String warehouseLocation = catalogConf.get(CatalogProperties.WAREHOUSE_LOCATION);
 
     Path path =
-        getTableLocation(identifier, tableCatalog)
-            .orElseGet(() -> defaultTableLocation(new Path(warehouseLocation), identifier));
+        getTableLocation(ctx)
+            .orElseGet(
+                () -> defaultTableLocation(new Path(warehouseLocation), ctx.getIdentifier()));
 
     return PathUtils.fromPath(path);
   }
 
-  protected @NonNull Optional<Path> getTableLocation(
-      Identifier identifier, TableCatalog tableCatalog) {
-    return getIcebergTable(tableCatalog, identifier).map(tbl -> new Path(tbl.location()));
+  protected @NonNull Optional<Path> getTableLocation(DatasetIdentifierContext ctx) {
+    Optional<Path> loadedLocation =
+        ctx.getLoadedTable()
+            .flatMap(IcebergSparkTables::fromIcebergSparkTable)
+            .map(Table::location)
+            .filter(location -> !location.trim().isEmpty())
+            .map(Path::new);
+    if (loadedLocation.isPresent()) {
+      return loadedLocation;
+    }
+    return getIcebergTable(ctx).map(tbl -> new Path(tbl.location()));
   }
 
   Path defaultTableLocation(Path warehouseLocation, Identifier identifier) {
@@ -82,46 +91,46 @@ abstract class BaseCatalogTypeHandler {
   }
 
   @SneakyThrows
-  protected Optional<Table> getIcebergTable(TableCatalog tableCatalog, Identifier identifier) {
+  protected Optional<Table> getIcebergTable(DatasetIdentifierContext ctx) {
+    TableCatalog tableCatalog = ctx.getCatalog();
+    Identifier identifier = ctx.getIdentifier();
+    SparkSession session = ctx.resolveSparkSession();
     try {
       if (tableCatalog instanceof SparkCatalog) {
         SparkCatalog sparkCatalog = (SparkCatalog) tableCatalog;
         org.apache.spark.sql.connector.catalog.Table loadedTable =
-            sparkCatalog.loadTable(identifier);
+            CatalogUtils.loadTable(
+                ctx.getContext(),
+                sparkCatalog,
+                identifier,
+                "spark-table",
+                () -> IsolatedSparkCatalog.loadTable(sparkCatalog, identifier, session));
 
-        // Handle different table implementations safely
-        if (loadedTable instanceof SparkTable) {
-          SparkTable sparkTable = (SparkTable) loadedTable;
-          return Optional.ofNullable(sparkTable.table());
-        } else {
-          // Handle SparkChangelogTable and other unknown table types
-          log.warn(
-              "Loaded table is not a SparkTable instance. Table type: {}, identifier: {}. "
-                  + "Attempting to extract Iceberg Table using reflection.",
-              loadedTable.getClass().getName(),
-              identifier);
-
-          // Try to extract the underlying Iceberg Table through a public table() accessor, the
-          // same way IcebergRelationHandler unwraps tables such as SparkRewriteTable
-          Optional<Table> reflectedTable = IcebergSparkTables.fromTableAccessor(loadedTable);
-          if (reflectedTable.isPresent()) {
-            log.debug(
-                "Successfully extracted Iceberg Table via reflection for identifier: {}",
-                identifier);
-            return reflectedTable;
-          }
-
-          log.warn(
-              "Unable to extract Iceberg Table from table type: {} for identifier: {}. "
-                  + "Returning empty to avoid ClassCastException.",
-              loadedTable.getClass().getName(),
-              identifier);
+        return unwrapSparkTable(loadedTable, identifier);
+      } else if (tableCatalog instanceof SparkSessionCatalog) {
+        SparkSessionCatalog<?> sparkCatalog = (SparkSessionCatalog<?>) tableCatalog;
+        if (IsolatedSparkCatalog.hasInnerSparkCatalog(sparkCatalog)) {
+          org.apache.spark.sql.connector.catalog.Table loadedTable =
+              CatalogUtils.loadTable(
+                  ctx.getContext(),
+                  sparkCatalog,
+                  identifier,
+                  "spark-table",
+                  () -> IsolatedSparkCatalog.loadTable(sparkCatalog, identifier, session));
+          return unwrapSparkTable(loadedTable, identifier);
+        }
+        TableIdentifier tableIdentifier = TableIdentifier.parse(identifier.toString());
+        Catalog icebergCatalog = sparkCatalog.icebergCatalog();
+        if (icebergCatalog == null) {
           return Optional.empty();
         }
-      } else if (tableCatalog instanceof SparkSessionCatalog) {
-        TableIdentifier tableIdentifier = TableIdentifier.parse(identifier.toString());
-        SparkSessionCatalog sparkCatalog = (SparkSessionCatalog) tableCatalog;
-        return Optional.ofNullable(sparkCatalog.icebergCatalog().loadTable(tableIdentifier));
+        return Optional.ofNullable(
+            CatalogUtils.loadTable(
+                ctx.getContext(),
+                tableCatalog,
+                identifier,
+                "iceberg-table",
+                () -> IsolatedSparkCatalog.isolate(icebergCatalog).loadTable(tableIdentifier)));
       } else {
         log.warn(
             "Unknown catalog type: {} for identifier: {}. Expected SparkCatalog or SparkSessionCatalog.",
@@ -146,5 +155,34 @@ abstract class BaseCatalogTypeHandler {
       log.error("Unexpected error while loading table: {}", identifier, e);
       throw e;
     }
+  }
+
+  private static Optional<Table> unwrapSparkTable(
+      org.apache.spark.sql.connector.catalog.Table loadedTable, Identifier identifier) {
+    if (loadedTable == null) {
+      return Optional.empty();
+    }
+    if (loadedTable instanceof SparkTable) {
+      return Optional.ofNullable(((SparkTable) loadedTable).table());
+    }
+    log.warn(
+        "Loaded table is not a SparkTable instance. Table type: {}, identifier: {}. "
+            + "Attempting to extract Iceberg Table using reflection.",
+        loadedTable.getClass().getName(),
+        identifier);
+
+    Optional<Table> reflectedTable = IcebergSparkTables.fromTableAccessor(loadedTable);
+    if (reflectedTable.isPresent()) {
+      log.debug(
+          "Successfully extracted Iceberg Table via reflection for identifier: {}", identifier);
+      return reflectedTable;
+    }
+
+    log.warn(
+        "Unable to extract Iceberg Table from table type: {} for identifier: {}. "
+            + "Returning empty to avoid ClassCastException.",
+        loadedTable.getClass().getName(),
+        identifier);
+    return Optional.empty();
   }
 }

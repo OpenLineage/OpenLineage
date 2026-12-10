@@ -9,6 +9,7 @@ import static io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg.Iceberg
 import static io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg.IcebergHandler.TYPE;
 
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.util.PathUtils;
 import io.openlineage.spark3.agent.lifecycle.plan.catalog.MissingDatasetIdentifierCatalogException;
 import java.net.URI;
@@ -19,8 +20,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.spark.sql.SparkSession;
-import org.apache.spark.sql.connector.catalog.Identifier;
-import org.apache.spark.sql.connector.catalog.TableCatalog;
 
 @Slf4j
 class RestCatalogTypeHandler extends BaseCatalogTypeHandler {
@@ -41,12 +40,9 @@ class RestCatalogTypeHandler extends BaseCatalogTypeHandler {
 
   @Override
   DatasetIdentifier getPrimaryIdentifier(
-      SparkSession session,
-      Map<String, String> catalogConf,
-      Identifier identifier,
-      TableCatalog tableCatalog) {
+      DatasetIdentifierContext ctx, Map<String, String> catalogConf) {
 
-    Optional<Path> maybeTableLocation = getTableLocation(identifier, tableCatalog);
+    Optional<Path> maybeTableLocation = getTableLocation(ctx);
     String warehouseLocation = catalogConf.get(CatalogProperties.WAREHOUSE_LOCATION);
     if (!maybeTableLocation.isPresent() && warehouseLocation == null) {
       log.debug(
@@ -56,7 +52,7 @@ class RestCatalogTypeHandler extends BaseCatalogTypeHandler {
     }
     return PathUtils.fromPath(
         maybeTableLocation.orElseGet(
-            () -> defaultTableLocation(new Path(warehouseLocation), identifier)));
+            () -> defaultTableLocation(new Path(warehouseLocation), ctx.getIdentifier())));
   }
 
   @Override

@@ -64,7 +64,7 @@ class DataSourceV2RelationInputDatasetOnStartBuilderTest {
 
     try (MockedStatic planUtils3MockedStatic =
         mockStatic(DataSourceV2RelationDatasetExtractor.class)) {
-      when(DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
+      when(DataSourceV2RelationDatasetExtractor.extractIncludingLoadedVersionFacet(
               factory, context, relation))
           .thenReturn(datasets);
       Assertions.assertEquals(datasets, builder.apply(relation));

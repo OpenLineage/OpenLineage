@@ -7,6 +7,7 @@ package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 
 import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.RelationHandler;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.UnsupportedCatalogException;
 import io.openlineage.spark.agent.util.PathUtils;
@@ -169,7 +170,13 @@ public class IcebergRelationHandler implements RelationHandler {
     try {
       return Optional.of(
           CatalogUtils.getDatasetIdentifier(
-              context, owner.getCatalog(), owner.getIdentifier(), relation.table().properties()));
+              DatasetIdentifierContext.builder()
+                  .context(context)
+                  .catalog(owner.getCatalog())
+                  .identifier(owner.getIdentifier())
+                  .properties(relation.table().properties())
+                  .table(relation.table())
+                  .build()));
     } catch (UnsupportedCatalogException e) {
       log.debug("Catalog owning iceberg table {} is unsupported", icebergTable.name());
       return Optional.empty();

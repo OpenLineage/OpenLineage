@@ -12,11 +12,17 @@ import io.openlineage.spark.api.OpenLineageContext;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import lombok.SneakyThrows;
+import org.apache.spark.sql.SparkSession;
+import org.apache.spark.sql.catalyst.analysis.NoSuchTableException;
 import org.apache.spark.sql.connector.catalog.Identifier;
+import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation;
 
@@ -25,7 +31,7 @@ public class CatalogUtils {
   /**
    * {@code hasClasses()} probes the classloader, and a miss costs a thrown {@link
    * ClassNotFoundException} with its stack trace. The answer cannot change within a JVM, so it is
-   * memoized per handler class - the handler instances themselves are rebuilt per call, since they
+   * memoized per handler class - the handler instances themselves are rebuilt per run, since they
    * capture the context.
    */
   private static final Map<Class<?>, Boolean> HAS_CLASSES = new ConcurrentHashMap<>();
@@ -33,14 +39,25 @@ public class CatalogUtils {
   /** Declared after {@code HAS_CLASSES}, which its initializer filters through. */
   private static final List<RelationHandler> SHARED_RELATION_HANDLERS = getSharedRelationHandlers();
 
+  private static final Object CATALOG_HANDLERS_KEY = new Object();
+
   private static boolean hasClasses(RelationHandler handler) {
     return HAS_CLASSES.computeIfAbsent(handler.getClass(), k -> handler.hasClasses());
   }
 
   private static List<CatalogHandler> getHandlers(OpenLineageContext context) {
-    return context.getDatasetBuilderFactory().getCatalogHandlers(context).stream()
-        .filter(CatalogHandler::hasClasses)
-        .collect(Collectors.toList());
+    if (context == null || context.getDatasetBuilderFactory() == null) {
+      return java.util.Collections.emptyList();
+    }
+    Callable<List<CatalogHandler>> loader =
+        () ->
+            context.getDatasetBuilderFactory().getCatalogHandlers(context).stream()
+                .filter(CatalogHandler::hasClasses)
+                .collect(Collectors.toList());
+    OpenLineageContext.Scope runScope = context.getRunScope();
+    return runScope == null
+        ? callUnchecked(loader)
+        : runScope.computeIfAbsent(CATALOG_HANDLERS_KEY, loader);
   }
 
   private static List<RelationHandler> getSharedRelationHandlers() {
@@ -61,7 +78,17 @@ public class CatalogUtils {
       TableCatalog catalog,
       Identifier identifier,
       Map<String, String> properties) {
-    return getDatasetIdentifier(context, catalog, identifier, properties, getHandlers(context));
+    return getDatasetIdentifier(
+        DatasetIdentifierContext.builder()
+            .context(context)
+            .catalog(catalog)
+            .identifier(identifier)
+            .properties(properties)
+            .build());
+  }
+
+  public static DatasetIdentifier getDatasetIdentifier(DatasetIdentifierContext ctx) {
+    return getDatasetIdentifier(ctx, getHandlers(ctx.getContext()));
   }
 
   public static DatasetIdentifier getDatasetIdentifier(
@@ -70,26 +97,92 @@ public class CatalogUtils {
       Identifier identifier,
       Map<String, String> properties,
       List<CatalogHandler> handlers) {
+    return getDatasetIdentifier(
+        DatasetIdentifierContext.builder()
+            .context(context)
+            .catalog(catalog)
+            .identifier(identifier)
+            .properties(properties)
+            .build(),
+        handlers);
+  }
+
+  public static DatasetIdentifier getDatasetIdentifier(
+      DatasetIdentifierContext ctx, List<CatalogHandler> handlers) {
+    SparkSession session = ctx.resolveSparkSession();
+    DatasetIdentifierContext resolved =
+        ctx.getSparkSession() == null && session != null
+            ? ctx.toBuilder().sparkSession(session).build()
+            : ctx;
 
     return handlers.stream()
-        .filter(handler -> handler.isClass(catalog))
-        .filter(handler -> context.getSparkSession().isPresent())
-        .map(
-            handler ->
-                handler.getDatasetIdentifier(
-                    context.getSparkSession().get(), catalog, identifier, properties))
+        .filter(handler -> handler.isClass(resolved.getCatalog()))
+        .filter(handler -> session != null)
+        .map(handler -> handler.getDatasetIdentifier(resolved))
         .findAny()
         .orElseThrow(
             () ->
                 new UnsupportedCatalogException(
                     String.format(
                         "Cannot extract dataset for catalog=%s",
-                        catalog.getClass().getCanonicalName())));
+                        resolved.getCatalog().getClass().getCanonicalName())));
   }
 
   public static Optional<CatalogHandler> getCatalogHandler(
       OpenLineageContext context, TableCatalog catalog) {
-    return getHandlers(context).stream().filter(handler -> handler.isClass(catalog)).findAny();
+    Callable<Optional<CatalogHandler>> loader =
+        () -> getHandlers(context).stream().filter(handler -> handler.isClass(catalog)).findAny();
+    OpenLineageContext.Scope runScope = context == null ? null : context.getRunScope();
+    return runScope == null
+        ? callUnchecked(loader)
+        : runScope.computeIfAbsent(new CatalogKey(catalog), loader);
+  }
+
+  /**
+   * Loads a Spark table at most once for the active event, delegating to the matching {@link
+   * CatalogHandler#loadTable} when available so Iceberg lookups stay isolated from the session
+   * cache.
+   */
+  public static Table loadTable(
+      OpenLineageContext context, TableCatalog catalog, Identifier identifier)
+      throws NoSuchTableException {
+    return loadTable(
+        context,
+        catalog,
+        identifier,
+        "spark-table",
+        () -> {
+          Optional<CatalogHandler> handler =
+              context == null ? Optional.empty() : getCatalogHandler(context, catalog);
+          if (handler.isPresent()) {
+            return handler
+                .get()
+                .loadTable(
+                    DatasetIdentifierContext.builder()
+                        .context(context)
+                        .catalog(catalog)
+                        .identifier(identifier)
+                        .build());
+          }
+          return catalog.loadTable(identifier);
+        });
+  }
+
+  /**
+   * Loads an arbitrary catalog representation at most once for the active event. The operation name
+   * distinguishes multiple representations of the same table, such as Spark and Iceberg tables.
+   */
+  @SneakyThrows
+  public static <T> T loadTable(
+      OpenLineageContext context,
+      TableCatalog catalog,
+      Identifier identifier,
+      String operation,
+      Callable<T> loader) {
+    OpenLineageContext.Scope eventScope = context == null ? null : context.getEventScope();
+    return eventScope == null
+        ? loader.call()
+        : eventScope.computeIfAbsent(new TableLoadKey(catalog, identifier, operation), loader);
   }
 
   /**
@@ -171,9 +264,76 @@ public class CatalogUtils {
       TableCatalog catalog,
       Identifier identifier,
       Map<String, String> properties) {
-    Optional<CatalogHandler> catalogHandler = getCatalogHandler(context, catalog);
+    return getDatasetVersion(
+        DatasetIdentifierContext.builder()
+            .context(context)
+            .catalog(catalog)
+            .identifier(identifier)
+            .properties(properties)
+            .build());
+  }
+
+  public static Optional<String> getDatasetVersion(DatasetIdentifierContext ctx) {
+    Optional<CatalogHandler> catalogHandler = getCatalogHandler(ctx.getContext(), ctx.getCatalog());
     return catalogHandler.isPresent()
-        ? catalogHandler.get().getDatasetVersion(catalog, identifier, properties)
+        ? catalogHandler.get().getDatasetVersion(ctx)
         : Optional.empty();
+  }
+
+  @SneakyThrows
+  private static <T> T callUnchecked(Callable<T> loader) {
+    return loader.call();
+  }
+
+  private static final class CatalogKey {
+    private final TableCatalog catalog;
+
+    private CatalogKey(TableCatalog catalog) {
+      this.catalog = catalog;
+    }
+
+    @Override
+    @SuppressWarnings("PMD.CompareObjectsWithEquals") // cache keys intentionally use identity
+    public boolean equals(Object other) {
+      return other instanceof CatalogKey && catalog == ((CatalogKey) other).catalog;
+    }
+
+    @Override
+    public int hashCode() {
+      return System.identityHashCode(catalog);
+    }
+  }
+
+  private static final class TableLoadKey {
+    private final TableCatalog catalog;
+    private final Class<?> identifierType;
+    private final String identifier;
+    private final String operation;
+
+    private TableLoadKey(TableCatalog catalog, Identifier identifier, String operation) {
+      this.catalog = catalog;
+      this.identifierType = identifier.getClass();
+      this.identifier =
+          String.join("\u0000", identifier.namespace()) + "\u0000" + identifier.name();
+      this.operation = operation;
+    }
+
+    @Override
+    @SuppressWarnings("PMD.CompareObjectsWithEquals") // cache keys intentionally use identity
+    public boolean equals(Object other) {
+      if (!(other instanceof TableLoadKey)) {
+        return false;
+      }
+      TableLoadKey that = (TableLoadKey) other;
+      return catalog == that.catalog
+          && identifierType == that.identifierType
+          && identifier.equals(that.identifier)
+          && operation.equals(that.operation);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(System.identityHashCode(catalog), identifierType, identifier, operation);
+    }
   }
 }
