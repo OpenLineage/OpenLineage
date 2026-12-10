@@ -162,11 +162,16 @@ class KafkaTransport(Transport):
 
     def emit(self, event: Event) -> None:
         if self.producer is None:
+            # subclasses override _setup_producer and set self.producer
             self._setup_producer(self.kafka_config.config)
+        producer = self.producer
+        if producer is None:
+            msg = f"{self.__class__.__name__}._setup_producer did not set up a Kafka producer"
+            raise RuntimeError(msg)
 
         key = self.message_key or self._get_message_key(event)
 
-        self.producer.produce(  # type: ignore
+        producer.produce(
             topic=self.topic,
             key=key,
             value=Serde.to_json(event).encode("utf-8"),
