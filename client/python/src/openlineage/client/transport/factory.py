@@ -5,10 +5,14 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+from typing import TYPE_CHECKING, cast
 
 from openlineage.client.transport.noop import NoopConfig, NoopTransport
 from openlineage.client.transport.transport import Config, Transport, TransportFactory
 from openlineage.client.utils import import_from_string
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +83,9 @@ class DefaultTransportFactory(TransportFactory):
             msg = f"Config {config_class} has to be class, and subclass of Config"
             raise TypeError(msg)
 
-        transport: Transport = transport_class(config_class.from_dict(config))  # type: ignore
+        # every transport takes its config as the only constructor argument
+        transport_constructor = cast("Callable[[Config], Transport]", transport_class)
+        transport = transport_constructor(config_class.from_dict(config))
         if transport_name and not transport.name:
             transport.name = transport_name
         if transport_priority and transport.priority == 0:

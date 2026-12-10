@@ -200,7 +200,9 @@ class TestTagValuesFromYamlAndPython:
         assert from_env == from_yaml == from_python_bool == from_python_str == {"adhoc": "true"}
 
     def test_tags_config_converter(self) -> None:
-        tags = TagsConfig(job={"a": True, "b": 0, "c": 2.5, "d": "text", "e": None, 7: "seven"}, run=None)  # type: ignore[arg-type,dict-item]
+        # deliberately untyped input: the converter normalises values coming from env vars and YAML
+        raw_job_tags: dict[Any, Any] = {"a": True, "b": 0, "c": 2.5, "d": "text", "e": None, 7: "seven"}
+        tags = TagsConfig(job=raw_job_tags, run=None)
         assert tags.job == {"a": "true", "b": "0", "c": "2.5", "d": "text", "7": "seven"}
         assert tags.run == {}
 
