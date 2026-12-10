@@ -1,7 +1,7 @@
 // Copyright 2018-2026 contributors to the OpenLineage project
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::context::{Context, ContextFrame};
+use crate::context::{Context, ContextFrame, CorrelationName};
 use crate::dialect::allows_implicit_recursive_cte;
 use crate::lineage::*;
 
@@ -40,8 +40,8 @@ impl Visit for With {
             context.push_frame();
             cte.query.visit(context)?;
             if let Some(frame) = context.pop_frame() {
-                let table = context.table_meta(vec![cte.alias.name.clone()]);
-                context.collect_with_table(frame, table);
+                let table = context.cte_table(cte.alias.name.clone());
+                context.collect_with_table(frame, table, true);
             }
             let is_dml = matches!(
                 *cte.query.body,
@@ -67,12 +67,10 @@ impl Visit for TableFactor {
                 // as defined, which may differ in case (`orders` for CTE
                 // `Orders` in Snowflake).
                 let cte = context.cte_named_by(&effective_idents);
-                let idents = match &cte {
-                    Some(cte) => vec![cte.clone()],
-                    None => effective_idents.clone(),
+                let table = match &cte {
+                    Some(cte) => context.cte_table(cte.clone()),
+                    None => context.table_meta(effective_idents.clone()),
                 };
-
-                let table = context.table_meta(idents);
                 if let Some(alias) = alias {
                     context.add_table_alias(table.clone(), alias.name.clone());
                 }
@@ -97,8 +95,7 @@ impl Visit for TableFactor {
                 if let (Some(alias), Some(ident)) =
                     (alias, get_table_name_from_table_factor(table, context))
                 {
-                    let resolved = context.resolve_cte_reference(ident);
-                    let meta = context.table_meta(resolved);
+                    let meta = context.relation_table(ident);
                     context.add_table_alias(meta, alias.name.clone());
                 }
                 Ok(())
@@ -115,7 +112,7 @@ impl Visit for TableFactor {
 
                 if let Some(alias) = alias {
                     let table = context.table_meta(vec![alias.name.clone()]);
-                    context.collect_with_table(frame, table);
+                    context.collect_with_table(frame, table, false);
                 } else {
                     context.collect(frame);
                 }
@@ -216,11 +213,17 @@ impl Visit for Expr {
                 if let Some(column_ctx) = context.column_context() {
                     let descendant = column_ctx.name.clone();
                     let (ancestor_ident, qualifier) = ids.split_last().unwrap();
-                    let table = context.resolve_column_qualifier(qualifier.to_vec());
-                    context.add_column_ancestors(
-                        ColumnMeta::new(descendant, None),
-                        vec![ColumnMeta::new(ancestor_ident.value.clone(), Some(table))],
-                    );
+                    let (table, resolved) = context.resolve_column_qualifier(qualifier.to_vec());
+                    let column = ColumnMeta::new(descendant, None);
+                    let ancestors =
+                        vec![ColumnMeta::new(ancestor_ident.value.clone(), Some(table))];
+                    // A table resolved through an enclosing FROM item is final;
+                    // the others still go through this SELECT's alias table.
+                    if resolved {
+                        context.add_resolved_column_ancestors(column, ancestors);
+                    } else {
+                        context.add_column_ancestors(column, ancestors);
+                    }
                 }
             }
             Expr::Function(func) => func.visit(context)?,
@@ -543,8 +546,7 @@ impl Visit for Select {
         // If we're selecting from a single table, that table becomes the default
         if let [t] = self.from.as_slice() {
             if let Some(ident) = get_table_name_from_table_factor(&t.relation, context) {
-                let resolved = context.resolve_cte_reference(ident);
-                let table = context.table_meta(resolved);
+                let table = context.relation_table(ident);
                 context.set_table_context(Some(table));
             }
         }
@@ -614,26 +616,56 @@ fn visit_from(from: &[TableWithJoins], context: &mut Context) -> Result<ContextF
 }
 
 /// Appends the names a FROM item introduces for column qualifiers, each with
-/// the relation it stands for. An alias stands for itself and hides whatever
-/// it renames; an unaliased table stands for its full name (CTE references
-/// resolved) under its last name part; an unaliased parenthesized join
-/// introduces the names of its members, and an unaliased PIVOT or UNPIVOT
-/// those of the table it wraps.
+/// the tables it resolves to, decided here, in the scope of the SELECT whose
+/// FROM clause this is. An alias stands for itself in its own SELECT and
+/// hides whatever it renames; from a nested query, an alias of a table or
+/// CTE is that table (CTE references resolved), an alias of a PIVOT or
+/// UNPIVOT the table it wraps, and any other alias itself. An unaliased
+/// table stands for its full name under its last name part; an unaliased
+/// parenthesized join introduces the names of its members, and an unaliased
+/// PIVOT or UNPIVOT those of the table it wraps.
 fn collect_correlation_names(
     relation: &TableFactor,
     context: &Context,
-    out: &mut Vec<(Ident, Vec<Ident>)>,
+    out: &mut Vec<(Ident, CorrelationName)>,
 ) {
+    let table_name = || {
+        get_table_name_from_table_factor(relation, context)
+            .map(|name| context.resolve_cte_reference(name))
+            .filter(|name| !name.is_empty())
+    };
     if let Some(alias) = table_factor_alias(relation) {
-        out.push((alias.name.clone(), vec![alias.name.clone()]));
+        let own = context.table_meta(vec![alias.name.clone()]);
+        let enclosing = match relation {
+            TableFactor::Table { .. } => table_name().map(|name| context.relation_table(name)),
+            // An aliased PIVOT or UNPIVOT stands for the table it wraps,
+            // resolved the way the wrapped item resolves on its own.
+            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+                let mut wrapped = Vec::new();
+                collect_correlation_names(table, context, &mut wrapped);
+                match wrapped.as_slice() {
+                    [(_, binding)] => Some(binding.enclosing.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+        .unwrap_or_else(|| own.clone());
+        out.push((alias.name.clone(), CorrelationName { own, enclosing }));
         return;
     }
     match relation {
         TableFactor::Table { .. } => {
-            if let Some(ident) = get_table_name_from_table_factor(relation, context) {
-                let resolved = context.resolve_cte_reference(ident);
-                if let Some(last) = resolved.last().cloned() {
-                    out.push((last, resolved));
+            if let Some(name) = table_name() {
+                if let Some(last) = name.last().cloned() {
+                    let table = context.relation_table(name);
+                    out.push((
+                        last,
+                        CorrelationName {
+                            own: table.clone(),
+                            enclosing: table,
+                        },
+                    ));
                 }
             }
         }
