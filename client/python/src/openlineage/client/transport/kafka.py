@@ -161,12 +161,13 @@ class KafkaTransport(Transport):
         return parent_job_namespace, parent_job_name
 
     def emit(self, event: Event) -> None:
-        if self.producer is None:
-            self._setup_producer(self.kafka_config.config)
+        producer = self.producer
+        if producer is None:
+            producer = self._setup_producer(self.kafka_config.config)
 
         key = self.message_key or self._get_message_key(event)
 
-        self.producer.produce(  # type: ignore
+        producer.produce(
             topic=self.topic,
             key=key,
             value=Serde.to_json(event).encode("utf-8"),
@@ -198,7 +199,7 @@ class KafkaTransport(Transport):
         self.producer = None
         return all_processed
 
-    def _setup_producer(self, config: dict[str, Any]) -> None:
+    def _setup_producer(self, config: dict[str, Any]) -> Producer:
         try:
             import confluent_kafka as kafka
 
@@ -210,6 +211,7 @@ class KafkaTransport(Transport):
                     "log_level": 7,
                 }
             self.producer = kafka.Producer({**added_config, **config})
+            return self.producer
         except ModuleNotFoundError:
             log.exception(
                 "OpenLineage client did not found confluent-kafka module. "

@@ -5,10 +5,13 @@ from __future__ import annotations
 import functools
 import logging
 import os
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import attr
 from openlineage.client.transport import KafkaConfig, KafkaTransport
+
+if TYPE_CHECKING:
+    from confluent_kafka import Producer
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +79,7 @@ class MSKIAMTransport(KafkaTransport):
         self.msk_config = config
         super().__init__(config)
 
-    def _setup_producer(self, config: dict[str, Any]) -> None:
+    def _setup_producer(self, config: dict[str, Any]) -> Producer:
         try:
             log.debug("Use MSK producer with the following config: %s", self.msk_config)
 
@@ -99,7 +102,7 @@ class MSKIAMTransport(KafkaTransport):
                     "oauth_cb": functools.partial(_oauth_cb, self.msk_config),
                 }
             )
-            super()._setup_producer(config)
+            return super()._setup_producer(config)
         except ModuleNotFoundError:
             log.exception(
                 "OpenLineage client did not found aws-msk-iam-sasl-signer-python module. "
