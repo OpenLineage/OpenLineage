@@ -36,7 +36,7 @@ import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
  * </ul>
  *
  * <p>Python UDTFs are evaluated by other operators (BatchEvalPythonUDTF and ArrowEvalPythonUDTF,
- * since Spark 3.5) and are not handled here.
+ * since Spark 3.5), which EvalPythonUDTFColumnLineageVisitor in the spark35 module handles.
  */
 public class EvalPythonVisitor implements OperatorVisitor {
   @Override
