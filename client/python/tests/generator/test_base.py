@@ -17,6 +17,7 @@ from openlineage.client.generator.base import (
     deep_merge_dicts,
     load_specs,
     parse_additional_data,
+    parse_and_generate,
     separate_imports,
 )
 
@@ -171,3 +172,62 @@ def test_format_and_save_output(mock_rename, mock_popen, mock_tempfile, tmp_path
 
     # Check rename was called
     mock_rename.assert_called_once()
+
+
+def test_parse_and_generate_resolves_base_spec_refs(tmp_path) -> None:
+    SCHEMA_URLS.clear()
+    BASE_IDS.clear()
+    DEPENDENT_REQUIRED.clear()
+
+    base_spec = tmp_path / "OpenLineage.json"
+    facets_dir = tmp_path / "facets"
+    facets_dir.mkdir()
+    facet_spec = facets_dir / "ExampleRunFacet.json"
+
+    base_spec.write_text(
+        json.dumps(
+            {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "$id": "https://openlineage.io/spec/2-0-2/OpenLineage.json",
+                "$defs": {
+                    "RunFacet": {
+                        "type": "object",
+                        "properties": {
+                            "_producer": {"type": "string", "format": "uri"},
+                            "_schemaURL": {"type": "string", "format": "uri"},
+                        },
+                        "required": ["_producer", "_schemaURL"],
+                    }
+                },
+            }
+        )
+    )
+    facet_spec.write_text(
+        json.dumps(
+            {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "$id": "https://openlineage.io/spec/facets/1-0-0/ExampleRunFacet.json",
+                "$defs": {
+                    "ExampleRunFacet": {
+                        "allOf": [
+                            {"$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunFacet"},
+                            {
+                                "type": "object",
+                                "properties": {"value": {"type": "string"}},
+                                "required": ["value"],
+                            },
+                        ]
+                    }
+                },
+            }
+        )
+    )
+
+    locations = load_specs(base_spec, facets_dir)
+    results = parse_and_generate(locations)
+
+    assert ("OpenLineage.py",) in results
+    assert ("ExampleRunFacet.py",) in results
+    facet_body = results[("ExampleRunFacet.py",)].body
+    assert "from .OpenLineage import RunFacet" in facet_body
+    assert "class ExampleRunFacet(RunFacet):" in facet_body
