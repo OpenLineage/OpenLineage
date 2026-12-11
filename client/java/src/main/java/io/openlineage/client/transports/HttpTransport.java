@@ -567,7 +567,7 @@ public final class HttpTransport extends Transport {
   /**
    * Retries failed sends with exponential backoff and full jitter.
    *
-   * <p>Retries 500, 502, 503 and 504 responses, and I/O errors such as a refused connection, a
+   * <p>Retries 429, 500, 502, 503 and 504 responses, and I/O errors such as a refused connection, a
    * reset or a timeout. The emitted POST is treated as idempotent: a duplicate lineage event is
    * better than a lost one.
    */
@@ -588,7 +588,7 @@ public final class HttpTransport extends Transport {
           TimeValue.ZERO_MILLISECONDS,
           // I/O errors NOT retried: retrying would fail the same way.
           Arrays.asList(UnknownHostException.class, SSLException.class),
-          Arrays.asList(500, 502, 503, 504));
+          Arrays.asList(429, 500, 502, 503, 504));
       this.baseRetryIntervalMillis = baseRetryIntervalMillis;
       this.retryIntervalMultiplier = retryIntervalMultiplier;
       this.maxRetryIntervalMillis = maxRetryIntervalMillis;
@@ -623,9 +623,9 @@ public final class HttpTransport extends Transport {
       TimeValue retryAfter = getRetryAfterInterval(response);
       if (TimeValue.isPositive(retryAfter)) {
         // Never let the server hold the emitting thread longer than the configured maximum.
-        return maxRetryIntervalMillis > 0 && retryAfter.toMilliseconds() > maxRetryIntervalMillis
-            ? TimeValue.ofMilliseconds(maxRetryIntervalMillis)
-            : retryAfter;
+        long cappedMillis =
+            Math.min(retryAfter.toMilliseconds(), Math.max(maxRetryIntervalMillis, 0L));
+        return TimeValue.ofMilliseconds(cappedMillis);
       }
       return getExponentialBackoffWithJitter(
           baseRetryIntervalMillis, retryIntervalMultiplier, maxRetryIntervalMillis, execCount);
