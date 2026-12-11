@@ -12,8 +12,8 @@ from openlineage.dbt import (
     consume_otel,
     consume_structured_logs,
     emit_live_events,
-    get_return_code_from_run_results,
     main,
+    run_results_show_failure,
 )
 
 
@@ -201,25 +201,25 @@ def _run_results(*results):
 
 
 @pytest.mark.parametrize(
-    "results, expected",
+    "results, expected_failure",
     [
-        ([("model.p.a", "success"), ("test.p.t", "pass")], 0),
+        ([("model.p.a", "success"), ("test.p.t", "pass")], False),
         # warn does not fail a dbt run
-        ([("model.p.a", "success"), ("test.p.t", "warn")], 0),
-        ([("model.p.a", "success"), ("model.p.b", "error")], 1),
-        ([("test.p.t", "pass"), ("test.p.u", "fail")], 1),
-        ([("model.p.a", "runtime error")], 1),
+        ([("model.p.a", "success"), ("test.p.t", "warn")], False),
+        ([("model.p.a", "success"), ("model.p.b", "error")], True),
+        ([("test.p.t", "pass"), ("test.p.u", "fail")], True),
+        ([("model.p.a", "runtime error")], True),
         # microbatch model where some batches failed
-        ([("model.p.a", "partial success")], 1),
+        ([("model.p.a", "partial success")], True),
         # dbt counts skipped nodes as failures, except exposures
-        ([("model.p.a", "success"), ("model.p.b", "skipped")], 1),
-        ([("model.p.a", "success"), ("exposure.p.dashboard", "skipped")], 0),
-        ([("model.p.a", "no-op")], 0),
-        ([], 0),
+        ([("model.p.a", "success"), ("model.p.b", "skipped")], True),
+        ([("model.p.a", "success"), ("exposure.p.dashboard", "skipped")], False),
+        ([("model.p.a", "no-op")], False),
+        ([], False),
     ],
 )
-def test_get_return_code_from_run_results(results, expected):
-    assert get_return_code_from_run_results(_run_results(*results)) == expected
+def test_run_results_show_failure(results, expected_failure):
+    assert run_results_show_failure(_run_results(*results)) is expected_failure
 
 
 def _send_events(tmp_path, monkeypatch, run_results=None, parse_error=None):
@@ -258,25 +258,26 @@ def _send_events(tmp_path, monkeypatch, run_results=None, parse_error=None):
 
 
 @pytest.mark.parametrize(
-    "results, expected_return_code, expected_event_type",
+    "results, expected_event_type",
     [
-        ([("model.p.a", "success"), ("model.p.b", "error")], 1, RunState.FAIL),
-        ([("model.p.a", "partial success")], 1, RunState.FAIL),
-        ([("model.p.a", "success"), ("test.p.t", "warn")], 0, RunState.COMPLETE),
+        ([("model.p.a", "success"), ("model.p.b", "error")], RunState.FAIL),
+        ([("model.p.a", "partial success")], RunState.FAIL),
+        ([("model.p.a", "success"), ("test.p.t", "warn")], RunState.COMPLETE),
     ],
 )
-def test_send_events_return_code_follows_run_results(
-    tmp_path, monkeypatch, results, expected_return_code, expected_event_type
+def test_send_events_picks_wrapping_event_from_run_results_but_exits_0(
+    tmp_path, monkeypatch, results, expected_event_type
 ):
-    """send-events does not run dbt, so the exit code and the wrapping event
-    have to come from the run_results.json that parse() loaded."""
+    """send-events does not run dbt, so run_results.json that parse() loaded only decides COMPLETE
+    or FAIL for the wrapping event. It still exits 0 once the events are sent: it usually runs as a
+    post-step after dbt failed, and a nonzero exit would fail that step and could make it retry."""
     return_code, emitted = _send_events(tmp_path, monkeypatch, _run_results(*results))
 
-    assert return_code == expected_return_code
+    assert return_code == 0
     assert emitted == [RunState.START, expected_event_type]
 
 
-def test_send_events_return_code_for_unsupported_command(tmp_path, monkeypatch):
+def test_send_events_for_unsupported_command_exits_0(tmp_path, monkeypatch):
     from openlineage.common.provider.dbt import UnsupportedDbtCommand
 
     return_code, emitted = _send_events(
@@ -286,13 +287,13 @@ def test_send_events_return_code_for_unsupported_command(tmp_path, monkeypatch):
         parse_error=UnsupportedDbtCommand("Not recognized run command compile"),
     )
 
-    assert return_code == 1
+    assert return_code == 0
     assert emitted == [RunState.START, RunState.FAIL]
 
 
 def test_send_events_unreadable_run_results_is_not_silent(tmp_path, monkeypatch):
     """A broken run_results.json fails in parse(), the one place it is read, instead of
-    quietly turning into exit code 0 first."""
+    quietly turning into a COMPLETE event first."""
     with pytest.raises(json.JSONDecodeError):
         _send_events(tmp_path, monkeypatch, parse_error=json.JSONDecodeError("Expecting value", "", 0))
 
