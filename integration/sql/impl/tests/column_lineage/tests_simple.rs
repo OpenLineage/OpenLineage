@@ -542,3 +542,103 @@ fn test_dml_predicate_subquery_projections_not_in_column_lineage() {
         );
     }
 }
+
+#[test]
+fn test_scalar_subquery_lineage_goes_to_its_alias() {
+    let output = test_sql(
+        "INSERT INTO t_out SELECT a.id, (SELECT max(b.v) FROM b WHERE b.id = a.id) AS max_v FROM a",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "id".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("a")),
+                    name: "id".to_string()
+                }]
+            },
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "max_v".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("b")),
+                    name: "v".to_string()
+                }]
+            },
+        ]
+    );
+}
+
+#[test]
+fn test_scalar_subquery_lineage_ignores_the_inner_alias() {
+    // The subquery's own output name (m, w) is not a column of the result.
+    for sql in [
+        "SELECT (SELECT max(b.v) AS m FROM b) AS max_v FROM a",
+        "SELECT (SELECT c.w FROM (SELECT v AS w FROM b) AS c LIMIT 1) AS max_v FROM a",
+    ] {
+        let output = test_sql(sql).unwrap();
+        assert_eq!(
+            output.column_lineage,
+            vec![ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "max_v".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("b")),
+                    name: "v".to_string()
+                }]
+            }],
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn test_scalar_subquery_inside_an_expression() {
+    let output = test_sql("SELECT a.x + (SELECT max(b.v) FROM b) AS y FROM a").unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta {
+                origin: None,
+                name: "y".to_string()
+            },
+            lineage: vec![
+                ColumnMeta {
+                    origin: Some(table("a")),
+                    name: "x".to_string()
+                },
+                ColumnMeta {
+                    origin: Some(table("b")),
+                    name: "v".to_string()
+                },
+            ]
+        }]
+    );
+}
+
+#[test]
+fn test_unaliased_scalar_subquery_is_one_column() {
+    let output = test_sql("SELECT (SELECT max(b.v) FROM b) FROM a").unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta {
+                origin: None,
+                name: "_0".to_string()
+            },
+            lineage: vec![ColumnMeta {
+                origin: Some(table("b")),
+                name: "v".to_string()
+            }]
+        }]
+    );
+}
