@@ -138,6 +138,8 @@ class SparkSQLExecutionContext implements ExecutionContext {
     EventType eventType;
     if (executionFailure != null) {
       eventType = FAIL;
+      // FAIL is terminal: a late SparkListenerJobEnd must not follow it with COMPLETE
+      finished.set(true);
     } else if (emittedOnJobStart && !emittedOnJobEnd) {
       // expecting jobEnd event later on
       eventType = RUNNING;
