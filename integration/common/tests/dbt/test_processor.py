@@ -959,6 +959,30 @@ class TestAggregateTestEventStatus:
         # the passed test and the warn-severity one are left out, like they are for the status
         assert events.fails[0].run.facets["errorMessage"].message == "t0: Got 3 results\nt3: Database Error"
 
+    def test_warn_status_of_error_severity_test_is_not_in_message(self, processor):
+        # severity error with warn_if "> 0" and error_if "> 10": 3 failures give status warn in dbt
+        results = [
+            {
+                "unique_id": "test.project.t0",
+                "status": "warn",
+                "failures": 3,
+                "message": "Got 3 results, configured to warn if > 0",
+                "_severity": "error",
+            },
+            {
+                "unique_id": "test.project.t1",
+                "status": "fail",
+                "failures": 2,
+                "message": "Got 2 results, configured to fail if != 0",
+                "_severity": "error",
+            },
+        ]
+        events = self._events(processor, results)
+
+        assert events.fails[0].run.facets["errorMessage"].message == (
+            "t1: Got 2 results, configured to fail if != 0"
+        )
+
     def test_no_message_means_no_error_message_facet(self, processor):
         results = [{"unique_id": "test.project.t0", "status": "fail", "message": None, "_severity": "error"}]
         events = self._events(processor, results)

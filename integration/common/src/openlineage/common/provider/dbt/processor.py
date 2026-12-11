@@ -556,7 +556,7 @@ class DbtArtifactProcessor:
                 if all(a.success or (a.severity or "").lower() == "warn" for a in node_assertions)
                 else "error"
             )
-            # Same rule as the status above: only tests that failed and are not warn-severity count.
+            # Only tests that failed and are not warn severity count, and dbt's warn results are left out.
             # Each message gets its test name in front, as one model can have several failing tests.
             error_message = "\n".join(failed_test_messages.get(unique_id, [])) or None
             events.add(
@@ -736,7 +736,9 @@ class DbtArtifactProcessor:
             if not run["unique_id"].startswith("test."):
                 continue
             message = run.get("message")
-            if run["status"] == "pass" or not message:
+            # dbt gives "warn" (with a message) to an error-severity test that only crossed warn_if.
+            # It does not fail the run, so it is not a failed test here either.
+            if run["status"] in ("pass", "warn") or not message:
                 continue
             test_node = nodes[run["unique_id"]]
             if ((test_node.get("config") or {}).get("severity") or "").lower() == "warn":
