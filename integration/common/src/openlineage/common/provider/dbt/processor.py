@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import copy
 import datetime
 import json
 import logging
@@ -769,6 +770,7 @@ class DbtArtifactProcessor:
         completed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
         assertions = self.parse_assertions(context, nodes)
+        failed_test_messages = self._failed_test_messages(context, nodes)
 
         events = DbtEvents()
         manifest_nodes = {**context.manifest["nodes"], **context.manifest["sources"]}
@@ -847,6 +849,9 @@ class DbtArtifactProcessor:
                 status = "error"
             else:
                 status = "success"
+            # Only tests that failed and are not warn severity count, and dbt's warn results are left out.
+            # Each message gets its test name in front, as one model can have several failing tests.
+            error_message = "\n".join(failed_test_messages.get(unique_id, [])) or None
             events.add(
                 self.to_openlineage_events(
                     status,
@@ -864,6 +869,7 @@ class DbtArtifactProcessor:
                         )
                     ],
                     None,
+                    error_message=error_message,
                 )
             )
 
@@ -1010,6 +1016,30 @@ class DbtArtifactProcessor:
             return [source_id]
         return parents[-1:]
 
+    def _failed_test_messages(self, context: DbtRunContext, nodes: dict) -> dict[str, list[str]]:
+        """dbt's message for each failed, non-warn data test, by the id of the resource it checks.
+
+        The message is "<test name>: <dbt message>", for example
+        "not_null_orders_id: Got 3 results, configured to fail if != 0". dbt's message alone does not say
+        which test failed, and the per-model test event covers all the tests of that model.
+        """
+        messages: dict[str, list[str]] = collections.defaultdict(list)
+        for run in context.run_results["results"]:
+            if not run["unique_id"].startswith("test."):
+                continue
+            message = run.get("message")
+            if run["status"] == "pass" or not message:
+                continue
+            test_node = nodes[run["unique_id"]]
+            if ((test_node.get("config") or {}).get("severity") or "").lower() == "warn":
+                continue
+            tested_node_ids = self._tested_node_ids(
+                run["unique_id"], test_node, context.manifest["parent_map"]
+            )
+            for tested_node_id in tested_node_ids:
+                messages[tested_node_id].append(f"{test_node.get('name') or run['unique_id']}: {message}")
+        return messages
+
     def parse_assertions(
         self, context: DbtRunContext, nodes: dict
     ) -> dict[str, list[data_quality_assertions_dataset.Assertion]]:
@@ -1105,14 +1135,15 @@ class DbtArtifactProcessor:
         outputs: list[OutputDataset],
         extra_run_facets: dict[str, RunFacet] | None = None,
     ) -> RunEvent:
-        # Each event gets its own Run and Job with its own facets dict. The client adds facets
-        # in place during emit(), so shared objects would leak them from START into COMPLETE/FAIL
+        # Each event gets its own Run and Job, with its own copy of every facet. The client changes
+        # the event in place during emit(): it adds facets, and it also rewrites the tags facets that
+        # are already there. Shared objects would leak that from START into COMPLETE/FAIL
         # (same as apache/airflow#73655).
         return RunEvent(
             eventType=event_type,
             eventTime=event_time,
-            run=Run(runId=run.runId, facets={**(run.facets or {}), **(extra_run_facets or {})}),
-            job=Job(namespace=job.namespace, name=job.name, facets=dict(job.facets or {})),
+            run=Run(runId=run.runId, facets={**copy.deepcopy(run.facets or {}), **(extra_run_facets or {})}),
+            job=Job(namespace=job.namespace, name=job.name, facets=copy.deepcopy(job.facets or {})),
             producer=self.producer,
             inputs=inputs,
             outputs=outputs,
