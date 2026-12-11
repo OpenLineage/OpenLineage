@@ -7,7 +7,6 @@ package io.openlineage.spark3.agent.lifecycle.plan.column;
 
 import com.google.cloud.spark.bigquery.BigQueryRelation;
 import io.openlineage.client.utils.DatasetIdentifier;
-import io.openlineage.client.utils.jdbc.JdbcDatasetUtils;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilder;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageContext;
 import io.openlineage.spark.agent.util.BigQueryUtils;
@@ -23,10 +22,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
-import java.util.Properties;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.fs.Path;
+import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.catalog.CatalogTable;
 import org.apache.spark.sql.catalyst.catalog.HiveTableRelation;
 import org.apache.spark.sql.catalyst.expressions.AttributeReference;
@@ -35,6 +34,7 @@ import org.apache.spark.sql.catalyst.plans.logical.LeafNode;
 import org.apache.spark.sql.catalyst.plans.logical.LocalRelation;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.catalyst.plans.logical.OneRowRelation;
+import org.apache.spark.sql.catalyst.plans.logical.ReplaceTableAsSelect;
 import org.apache.spark.sql.catalyst.plans.logical.UnaryNode;
 import org.apache.spark.sql.execution.ExternalRDD;
 import org.apache.spark.sql.execution.LogicalRDD;
@@ -61,6 +61,9 @@ public class InputFieldsCollector {
     } else if (plan instanceof CreateTableAsSelect
         && (plan.children() == null || plan.children().isEmpty())) {
       collect(context, ((CreateTableAsSelect) plan).query());
+    } else if (plan instanceof ReplaceTableAsSelect
+        && (plan.children() == null || plan.children().isEmpty())) {
+      collect(context, ((ReplaceTableAsSelect) plan).query());
     } else if (plan.children() != null) {
       ScalaConversionUtils.<LogicalPlan>fromSeq(plan.children()).stream()
           .forEach(child -> collect(context, child));
@@ -135,7 +138,7 @@ public class InputFieldsCollector {
     } else if (node instanceof LogicalRelation
         && (((LogicalRelation) node).relation() instanceof HadoopFsRelation)) {
       HadoopFsRelation relation = (HadoopFsRelation) ((LogicalRelation) node).relation();
-      return extractDatasetIdentifier(relation);
+      return extractDatasetIdentifier(context, relation);
     } else if (node instanceof LogicalRelation
         && BigQueryUtils.hasBigQueryClasses()
         && ((LogicalRelation) node).relation() instanceof BigQueryRelation) {
@@ -170,8 +173,6 @@ public class InputFieldsCollector {
   static List<DatasetIdentifier> extractDatasetIdentifier(
       ColumnLevelLineageContext context, JDBCRelation relation) {
     Optional<SqlMeta> sqlMeta = JdbcSparkUtils.extractQueryFromSpark(relation);
-    String jdbcUrl = relation.jdbcOptions().url();
-    Properties jdbcProperties = relation.jdbcOptions().asConnectionProperties();
     return sqlMeta
         .map(
             meta ->
@@ -181,8 +182,8 @@ public class InputFieldsCollector {
                             context
                                 .getNamespaceResolver()
                                 .resolve(
-                                    JdbcDatasetUtils.getDatasetIdentifier(
-                                        jdbcUrl, table.qualifiedName(), jdbcProperties)))
+                                    JdbcSparkUtils.getDatasetIdentifier(
+                                        relation.jdbcOptions(), table)))
                     .collect(Collectors.toList()))
         .orElse(Collections.emptyList());
   }
@@ -215,17 +216,38 @@ public class InputFieldsCollector {
    * We need to handle a HadoopFsRelation by extracting that paths it traverses
    * to identify the datasets being used.
    */
-  private static List<DatasetIdentifier> extractDatasetIdentifier(HadoopFsRelation relation) {
+  private static List<DatasetIdentifier> extractDatasetIdentifier(
+      ColumnLevelLineageContext context, HadoopFsRelation relation) {
     List<DatasetIdentifier> inputDatasets = new ArrayList<DatasetIdentifier>();
-    List<Path> paths =
-        ScalaConversionUtils.fromSeq(relation.location().rootPaths()).stream()
-            .collect(Collectors.toList());
+    List<Path> paths = getRelationPaths(context, relation);
 
     for (Path p : paths) {
       inputDatasets.add(PathUtils.fromURI(p.toUri()));
     }
 
     return inputDatasets;
+  }
+
+  /*
+   * Same paths as LogicalRelationDatasetBuilder, so a relation read from a list of files names
+   * their directory rather than every file. Falls back to the root paths, as the builder does,
+   * when the filesystem is not reachable (e.g. Databricks credential passthrough).
+   */
+  @SuppressWarnings("PMD.AvoidCatchingGenericException")
+  private static List<Path> getRelationPaths(
+      ColumnLevelLineageContext context, HadoopFsRelation relation) {
+    List<Path> rootPaths = ScalaConversionUtils.fromSeq(relation.location().rootPaths());
+    Optional<SparkSession> session = context.getOlContext().getSparkSession();
+    if (!session.isPresent()) {
+      return rootPaths;
+    }
+    try {
+      return PlanUtils.getRelationPaths(
+          rootPaths, session.get().sessionState().newHadoopConfWithOptions(relation.options()));
+    } catch (Exception e) {
+      log.debug("Unable to resolve relation paths, using root paths: {}", e.getMessage());
+      return rootPaths;
+    }
   }
 
   private static List<DatasetIdentifier> extractExtensionDatasetIdentifier(

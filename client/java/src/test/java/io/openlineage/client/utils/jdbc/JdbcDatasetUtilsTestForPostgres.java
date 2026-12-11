@@ -59,6 +59,15 @@ class JdbcDatasetUtilsTestForPostgres {
                 "jdbc:postgresql://hostname:5433", "schema.table1", new Properties()))
         .hasFieldOrPropertyWithValue("namespace", "postgres://hostname:5433")
         .hasFieldOrPropertyWithValue("name", "schema.table1");
+
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                "jdbc:postgresql://[3ffe:8311:eeee:f70f:0:5eae:10.203.31.9]:5433",
+                "schema.table1",
+                new Properties()))
+        .hasFieldOrPropertyWithValue(
+            "namespace", "postgres://[3ffe:8311:eeee:f70f:0:5eae:10.203.31.9]:5433")
+        .hasFieldOrPropertyWithValue("name", "schema.table1");
   }
 
   @Test
@@ -105,5 +114,15 @@ class JdbcDatasetUtilsTestForPostgres {
                 new Properties()))
         .hasFieldOrPropertyWithValue("namespace", "postgres://hostname1:5432,hostname2:5432")
         .hasFieldOrPropertyWithValue("name", "schema.table1");
+  }
+
+  @Test
+  void testGetDatasetIdentifierWithFullyQualifiedName() {
+    // the table already names its database, so the URL's one is not prepended
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                "jdbc:postgresql://hostname/mydb", "mydb.schema.table1", new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", "postgres://hostname:5432")
+        .hasFieldOrPropertyWithValue("name", "mydb.schema.table1");
   }
 }

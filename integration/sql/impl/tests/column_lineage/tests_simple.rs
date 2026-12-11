@@ -1,7 +1,7 @@
 // Copyright 2018-2026 contributors to the OpenLineage project
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::test_utils::{table, test_sql};
+use crate::test_utils::{table, test_sql, test_sql_dialect};
 use openlineage_sql::{ColumnLineage, ColumnMeta};
 
 #[test]
@@ -300,6 +300,28 @@ fn test_simple_count() {
 }
 
 #[test]
+fn test_aggregate_filter() {
+    let output = test_sql(
+        "SELECT COUNT(*) FILTER (WHERE status = 'paid') AS paid_orders
+         FROM orders",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta {
+                origin: None,
+                name: "paid_orders".to_string()
+            },
+            lineage: vec![ColumnMeta {
+                origin: Some(table("orders")),
+                name: "status".to_string()
+            },]
+        },]
+    );
+}
+
+#[test]
 fn test_simple_aggregate() {
     let output = test_sql(
         "SELECT RANK() OVER (PARTITION BY i.a ORDER BY i.b DESC) AS c
@@ -325,4 +347,198 @@ fn test_simple_aggregate() {
             ]
         },]
     );
+}
+
+#[test]
+fn test_inline_aggregate_filter() {
+    let output =
+        test_sql("SELECT COUNT(* WHERE status = 'paid') AS paid_orders FROM orders").unwrap();
+    assert!(output.errors.is_empty());
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta::new("paid_orders".to_string(), None),
+            lineage: vec![ColumnMeta::new("status".to_string(), Some(table("orders")))],
+        }],
+    );
+}
+
+#[test]
+fn test_inline_aggregate_filter_with_argument() {
+    let output = test_sql("SELECT SUM(amount WHERE status = 'paid') AS total FROM orders").unwrap();
+    assert!(output.errors.is_empty());
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta::new("total".to_string(), None),
+            lineage: vec![
+                ColumnMeta::new("amount".to_string(), Some(table("orders"))),
+                ColumnMeta::new("status".to_string(), Some(table("orders"))),
+            ],
+        }],
+    );
+}
+
+#[test]
+fn test_is_json() {
+    for predicate in ["IS JSON", "IS NOT JSON OBJECT WITH UNIQUE KEYS"] {
+        let output = test_sql(&format!("SELECT payload {predicate} AS valid FROM docs")).unwrap();
+        assert!(output.errors.is_empty());
+        assert_eq!(
+            output.column_lineage,
+            vec![ColumnLineage {
+                descendant: ColumnMeta::new("valid".to_string(), None),
+                lineage: vec![ColumnMeta::new("payload".to_string(), Some(table("docs")))],
+            }],
+        );
+    }
+}
+
+#[test]
+fn test_like_escape_expression() {
+    for operator in ["LIKE", "ILIKE", "SIMILAR TO"] {
+        let output = test_sql(&format!(
+            "SELECT text_col {operator} pattern_col ESCAPE (escape_col || '') AS matches FROM docs"
+        ))
+        .unwrap();
+        assert!(output.errors.is_empty());
+        assert_eq!(
+            output.column_lineage,
+            vec![ColumnLineage {
+                descendant: ColumnMeta::new("matches".to_string(), None),
+                lineage: vec![
+                    ColumnMeta::new("escape_col".to_string(), Some(table("docs"))),
+                    ColumnMeta::new("pattern_col".to_string(), Some(table("docs"))),
+                    ColumnMeta::new("text_col".to_string(), Some(table("docs"))),
+                ],
+            }],
+        );
+    }
+}
+
+#[test]
+fn test_insert_all_when_exists_subquery_projection_not_in_column_lineage() {
+    // A WHEN predicate only gates the insert: the columns its subquery
+    // projects are not inserted anywhere, so they must not appear in the
+    // statement's column lineage (the predicate's table is still an input,
+    // covered by the table-lineage tests).
+    let output = test_sql_dialect(
+        "INSERT ALL WHEN EXISTS (SELECT secret_col FROM ref) THEN INTO t1 VALUES (x) \
+         SELECT x FROM s",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta {
+                origin: None,
+                name: "x".to_string()
+            },
+            lineage: vec![ColumnMeta {
+                origin: Some(table("s")),
+                name: "x".to_string()
+            }]
+        }]
+    );
+}
+
+#[test]
+fn test_insert_first_when_scalar_subquery_projection_not_in_column_lineage() {
+    // Same isolation for a scalar-subquery WHEN predicate: MAX(m) is
+    // compared, never inserted.
+    let output = test_sql_dialect(
+        "INSERT FIRST WHEN x > (SELECT MAX(m) FROM limits) THEN INTO t1 VALUES (x) \
+         ELSE INTO t2 VALUES (x) SELECT x FROM s",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta {
+                origin: None,
+                name: "x".to_string()
+            },
+            lineage: vec![ColumnMeta {
+                origin: Some(table("s")),
+                name: "x".to_string()
+            }]
+        }]
+    );
+}
+
+#[test]
+fn test_insert_all_column_lineage() {
+    // Note: per-target column attribution is not supported yet. With
+    // several targets the descendants carry origin: None and nothing
+    // ties x to t1 or y to t2; with a column list, as in
+    // INTO t1 (c1) VALUES (x), the descendant would still be named x,
+    // not c1. This test documents the current behavior, not the final
+    // intended one.
+    let output = test_sql_dialect(
+        "INSERT ALL INTO t1 VALUES (x) INTO t2 VALUES (y) SELECT x, y FROM s",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "x".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("s")),
+                    name: "x".to_string()
+                }]
+            },
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "y".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("s")),
+                    name: "y".to_string()
+                }]
+            },
+        ]
+    );
+}
+
+#[test]
+fn test_dml_predicate_subquery_projections_not_in_column_lineage() {
+    for (sql, dialect) in [
+        (
+            "DELETE FROM tgt WHERE id IN (SELECT secret FROM ref)",
+            "postgres",
+        ),
+        (
+            "UPDATE tgt SET x = 1 WHERE id IN (SELECT secret FROM ref)",
+            "postgres",
+        ),
+        (
+            "MERGE INTO tgt USING src ON tgt.id = src.id AND EXISTS (SELECT secret FROM ref) \
+             WHEN MATCHED THEN DELETE",
+            "snowflake",
+        ),
+    ] {
+        let output = test_sql_dialect(sql, dialect).unwrap();
+        assert!(
+            output.column_lineage.is_empty(),
+            "expected empty column lineage for {sql}, got {:?}",
+            output.column_lineage
+        );
+        assert!(
+            output
+                .table_lineage
+                .in_tables
+                .iter()
+                .any(|t| t.name == "ref"),
+            "expected ref in inputs for {sql}, got {:?}",
+            output.table_lineage.in_tables
+        );
+    }
 }

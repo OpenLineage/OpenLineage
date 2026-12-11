@@ -6,6 +6,7 @@
 package io.openlineage.spark.agent.util;
 
 import io.openlineage.client.OpenLineage;
+import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.client.utils.jdbc.JdbcDatasetUtils;
 import io.openlineage.spark.api.DatasetFactory;
 import io.openlineage.sql.ColumnLineage;
@@ -14,14 +15,16 @@ import io.openlineage.sql.DbTableMeta;
 import io.openlineage.sql.ExtractionError;
 import io.openlineage.sql.OpenLineageSql;
 import io.openlineage.sql.SqlMeta;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
-import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions$;
@@ -30,20 +33,33 @@ import org.apache.spark.sql.types.StructType;
 
 @Slf4j
 public class JdbcSparkUtils {
+  // SQL Server's [brackets], ANSI "double quotes" and MySQL's `backticks`
+  private static final Pattern QUOTED_NAME = Pattern.compile("[\\[\\]\"`]");
 
   public static <D extends OpenLineage.Dataset> List<D> getDatasets(
       DatasetFactory<D> datasetFactory, SqlMeta meta, JDBCRelation relation) {
 
     StructType schema = relation.schema();
-    String jdbcUrl = relation.jdbcOptions().url();
-    Properties jdbcProperties = relation.jdbcOptions().asConnectionProperties();
+    JDBCOptions jdbcOptions = relation.jdbcOptions();
 
     return SqlUtils.createDatasets(
-        datasetFactory,
-        meta,
-        schema,
-        dbtm ->
-            JdbcDatasetUtils.getDatasetIdentifier(jdbcUrl, dbtm.qualifiedName(), jdbcProperties));
+        datasetFactory, meta, schema, table -> getDatasetIdentifier(jdbcOptions, table));
+  }
+
+  /**
+   * Builds the dataset identifier of a table referenced by a JDBC relation. Input datasets and
+   * column-level lineage inputs must both be named through this method, so that column lineage
+   * input fields point to the same datasets as the inputs of the event.
+   *
+   * @param jdbcOptions options of the JDBC relation
+   * @param table table extracted from the relation's query
+   * @return dataset identifier, before namespace resolution
+   */
+  public static DatasetIdentifier getDatasetIdentifier(JDBCOptions jdbcOptions, DbTableMeta table) {
+    // Connectors built on JDBC, such as Microsoft's Spark connector for Fabric, pass their own
+    // options in the connection properties, so the client's extractors can use them
+    return JdbcDatasetUtils.getDatasetIdentifier(
+        jdbcOptions.url(), nameParts(table), jdbcOptions.asConnectionProperties());
   }
 
   public static Optional<SqlMeta> extractQueryFromSpark(JDBCRelation relation) {
@@ -61,7 +77,7 @@ public class JdbcSparkUtils {
     // `schema_name.table_name`
     // https://spark.apache.org/docs/3.5.6/sql-data-sources-jdbc.html#data-source-option
     if (dbtable.isPresent() && dbtableIsJustATableName(dbtable.get())) {
-      DbTableMeta origin = new DbTableMeta(null, null, dbtable.get());
+      DbTableMeta origin = tableName(dbtable.get(), relation.jdbcOptions().url());
       return Optional.of(
           new SqlMeta(
               Collections.singletonList(origin),
@@ -76,14 +92,11 @@ public class JdbcSparkUtils {
               Collections.emptyList()));
     }
 
-    String query =
-        dbtable
-            .filter(t -> !dbtableIsASubquery(t))
-            .map(fromClause -> "select * from " + fromClause)
-            .orElseGet(() -> queryStringFromJdbcOptions(relation.jdbcOptions()));
-
     String dialect = extractDialectFromJdbcUrl(relation.jdbcOptions().url());
-    Optional<SqlMeta> sqlMeta = OpenLineageSql.parse(Collections.singletonList(query), dialect);
+    Optional<SqlMeta> sqlMeta =
+        dbtable
+            .map(fromClause -> parseDbtable(fromClause, dialect))
+            .orElseGet(() -> parse(queryStringFromJdbcOptions(relation.jdbcOptions()), dialect));
 
     if (!sqlMeta.isPresent()) { // missing JNI library
       return sqlMeta;
@@ -104,13 +117,76 @@ public class JdbcSparkUtils {
     return sqlMeta;
   }
 
+  /**
+   * Parses {@code dbtable} as {@code select * from <dbtable>}. That has no column lineage, so a
+   * single subquery like {@code (SELECT ...) t} is parsed on its own instead: the text between its
+   * first {@code (} and last {@code )}. A dbtable that only starts with a subquery is told apart by
+   * the parser: that text then fails to parse, e.g. for {@code (SELECT ...) a JOIN (SELECT ...) b
+   * ON ...}, or reads fewer tables than the whole dbtable, e.g. for {@code (SELECT ...) a JOIN b ON
+   * ...}. Leaving quoting and comments to the parser keeps every dialect's lexical rules.
+   */
+  private static Optional<SqlMeta> parseDbtable(String dbtable, String dialect) {
+    Optional<SqlMeta> wholeTable = parse("select * from " + dbtable, dialect);
+    if (!wholeTable.isPresent() || !dbtableIsASubquery(dbtable)) {
+      return wholeTable;
+    }
+    List<DbTableMeta> tables = wholeTable.get().inTables();
+    Optional<SqlMeta> subquery =
+        parse(unwrapParentheses(dbtable), dialect)
+            .filter(meta -> meta.errors().isEmpty() && meta.inTables().containsAll(tables));
+    return subquery.isPresent() ? subquery : wholeTable;
+  }
+
+  private static Optional<SqlMeta> parse(String query, String dialect) {
+    return OpenLineageSql.parse(Collections.singletonList(query), dialect);
+  }
+
   public static String queryStringFromJdbcOptions(JDBCOptions options) {
-    String tableOrQuery = options.tableOrQuery();
-    return tableOrQuery.substring(0, tableOrQuery.lastIndexOf(")")).replaceFirst("\\(", "");
+    return unwrapParentheses(options.tableOrQuery());
+  }
+
+  /** Returns the text between the first {@code (} and the last {@code )}. */
+  private static String unwrapParentheses(String sql) {
+    return sql.substring(0, sql.lastIndexOf(")")).replaceFirst("\\(", "");
   }
 
   private static boolean dbtableIsASubquery(String dbtable) {
     return dbtable.startsWith("(");
+  }
+
+  /**
+   * The table a {@code dbtable} option names, when it's just a table name.
+   *
+   * <p>A quoted name, such as {@code [raw].[orders]} or {@code "raw"."orders"}, goes through the
+   * SQL parser, as tables in a query do, so the quotes are removed and the table gets the same name
+   * however it was read. A plain name is used as written. So is a quoted one when the parser isn't
+   * available or can't read it.
+   */
+  private static DbTableMeta tableName(String dbtable, String url) {
+    if (QUOTED_NAME.matcher(dbtable).find()) {
+      Optional<DbTableMeta> parsed =
+          parse("select * from " + dbtable, extractDialectFromJdbcUrl(url))
+              .filter(meta -> meta.errors().isEmpty() && meta.inTables().size() == 1)
+              .map(meta -> meta.inTables().get(0));
+      if (parsed.isPresent()) {
+        return parsed.get();
+      }
+    }
+    return new DbTableMeta(null, null, dbtable);
+  }
+
+  /**
+   * The parts of a table's name: database, schema and table, whichever are known. A table the
+   * parser read is passed as its parts, so a quoted part containing a dot, such as {@code
+   * [my.orders]}, stays one part. A plain name that wasn't parsed is split on dots.
+   */
+  private static List<String> nameParts(DbTableMeta table) {
+    if (table.database() == null && table.schema() == null) {
+      return new ArrayList<>(Arrays.asList(table.name().split("\\.")));
+    }
+    return Stream.of(table.database(), table.schema(), table.name())
+        .filter(Objects::nonNull)
+        .collect(Collectors.toCollection(ArrayList::new));
   }
 
   private static boolean dbtableIsJustATableName(String dbtable) {

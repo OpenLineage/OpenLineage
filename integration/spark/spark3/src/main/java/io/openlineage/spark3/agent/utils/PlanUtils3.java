@@ -6,11 +6,13 @@
 package io.openlineage.spark3.agent.utils;
 
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.UnsupportedCatalogException;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.api.OpenLineageContext;
-import io.openlineage.spark3.agent.lifecycle.plan.catalog.CatalogUtils3;
 import io.openlineage.spark3.agent.lifecycle.plan.catalog.MissingDatasetIdentifierCatalogException;
-import io.openlineage.spark3.agent.lifecycle.plan.catalog.UnsupportedCatalogException;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
@@ -41,25 +43,36 @@ public class PlanUtils3 {
       TableCatalog catalog,
       Identifier identifier,
       Map<String, String> properties) {
+    return getDatasetIdentifier(
+        DatasetIdentifierContext.builder()
+            .context(context)
+            .catalog(catalog)
+            .identifier(identifier)
+            .properties(properties)
+            .build());
+  }
 
-    if (!context.getSparkSession().isPresent()) {
+  // Ensure that resources like this SparkSession object are closed after use -> we
+  // don't want to close SparkSession
+  @SuppressWarnings("PMD")
+  public static Optional<DatasetIdentifier> getDatasetIdentifier(DatasetIdentifierContext ctx) {
+    if (ctx.resolveSparkSession() == null) {
       throw new IllegalArgumentException("SparkSession cannot be empty");
     }
 
     try {
-      return (Optional.of(
-          CatalogUtils3.getDatasetIdentifier(context, catalog, identifier, properties)));
+      return Optional.of(CatalogUtils.getDatasetIdentifier(ctx));
     } catch (UnsupportedCatalogException ex) {
       log.warn(
           String.format(
               "Catalog %s is unsupported: %s",
-              catalog.getClass().getCanonicalName(), ex.getMessage()));
+              ctx.getCatalog().getClass().getCanonicalName(), ex.getMessage()));
       return Optional.empty();
     } catch (MissingDatasetIdentifierCatalogException ex) {
       log.debug(
           String.format(
               "Catalog %s is missing dataset identifier: %s",
-              catalog.getClass().getCanonicalName(), ex.getMessage()));
+              ctx.getCatalog().getClass().getCanonicalName(), ex.getMessage()));
       return Optional.empty();
     } catch (Exception e) {
       if (e instanceof NoSuchTableException) {
@@ -91,16 +104,29 @@ public class PlanUtils3 {
           (IndexedSeq<CachedData>)
               FieldUtils.getField(CacheManager.class, "cachedData", true).get(cacheManager);
 
-      return ScalaConversionUtils.<CachedData>fromSeq(cachedDataIndexedSeq).stream()
-          .filter(
-              cachedData ->
-                  cachedData
-                      .cachedRepresentation()
-                      .cacheBuilder()
-                      .cachedName()
-                      .equals(inMemoryRelation.cacheBuilder().cachedName()))
-          .map(cachedData -> (LogicalPlan) cachedData.plan())
-          .findAny();
+      List<CachedData> cachedData = ScalaConversionUtils.fromSeq(cachedDataIndexedSeq);
+
+      // InMemoryRelation.withOutput keeps the cacheBuilder instance, so it identifies the cache
+      // exactly. The name is the fallback for a cache Spark rebuilt (with a copied builder) after
+      // its source changed; unnamed caches are named after their plan's text cut at 1024
+      // characters, so different caches of wide plans can share it.
+      Optional<CachedData> match =
+          cachedData.stream()
+              .filter(
+                  cd -> cd.cachedRepresentation().cacheBuilder() == inMemoryRelation.cacheBuilder())
+              .findAny();
+      if (!match.isPresent()) {
+        match =
+            cachedData.stream()
+                .filter(
+                    cd ->
+                        cd.cachedRepresentation()
+                            .cacheBuilder()
+                            .cachedName()
+                            .equals(inMemoryRelation.cacheBuilder().cachedName()))
+                .findAny();
+      }
+      return match.map(cd -> (LogicalPlan) cd.plan());
     } catch (Exception e) {
       log.warn("cannot extract logical plan", e);
       // do nothing

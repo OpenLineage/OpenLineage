@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import lombok.AllArgsConstructor;
@@ -151,8 +152,6 @@ class OpenLineageRunEventBuilder {
 
   @NonNull private final Collection<ColumnLevelLineageVisitor> columnLineageVisitors;
 
-  private final UnknownEntryFacetListener unknownEntryFacetListener =
-      UnknownEntryFacetListener.getInstance();
   private final Map<Integer, ActiveJob> jobMap = new HashMap<>();
   private final Map<Integer, Stage> stageMap = new HashMap<>();
   private final OpenLineageRunEventTimeoutExecutor timeouter;
@@ -171,6 +170,14 @@ class OpenLineageRunEventBuilder {
         factory.createJobFacetBuilders(context),
         factory.createColumnLevelLineageVisitors(context),
         new OpenLineageRunEventTimeoutExecutor(context));
+    // the context uses these when it builds datasets, so they go on the context
+    context
+        .getDatasetIdentityFacetBuilders()
+        .addAll(factory.createDatasetIdentityFacetBuilders(context));
+    context.getFileWriteTargetResolvers().addAll(factory.createFileWriteTargetResolvers(context));
+    context
+        .getDatasetIdentifierResolvers()
+        .addAll(factory.createDatasetIdentifierResolvers(context));
   }
 
   /**
@@ -181,6 +188,33 @@ class OpenLineageRunEventBuilder {
    */
   void registerJob(ActiveJob job) {
     jobMap.put(job.jobId(), job);
+    registerStages(job);
+  }
+
+  void evictJob(int jobId) {
+    jobMap.remove(jobId);
+    rebuildStageMap();
+  }
+
+  void clearRetainedState() {
+    jobMap.clear();
+    stageMap.clear();
+  }
+
+  int getRetainedJobCount() {
+    return jobMap.size();
+  }
+
+  int getRetainedStageCount() {
+    return stageMap.size();
+  }
+
+  private void rebuildStageMap() {
+    stageMap.clear();
+    jobMap.values().forEach(this::registerStages);
+  }
+
+  private void registerStages(ActiveJob job) {
     stageMap.put(job.finalStage().id(), job.finalStage());
     job.finalStage()
         .parents()
@@ -197,29 +231,42 @@ class OpenLineageRunEventBuilder {
     List<Object> nodes = context.loadNodes(stageMap, jobMap);
     UUID runId = context.getOverwriteRunId().orElse(openLineageContext.getRunUuid());
 
-    OpenLineage.JobFacets jobFacets =
-        timeouter.timeoutJobFacets(
-            () -> buildJobFacets(nodes, jobFacetBuilders, context.getJobFacetsBuilder()));
-    List<InputDataset> inputDatasets =
-        timeouter.timeoutInputDatasets(() -> buildInputDatasets(nodes));
-    openLineageContext.getLineageRunStatus().capturedInputs(inputDatasets.size());
-    List<OutputDataset> outputDatasets =
-        timeouter.timeoutOutputDatasets(() -> buildOutputDatasets(nodes));
-    openLineageContext.getLineageRunStatus().capturedOutputs(outputDatasets.size());
-    RunFacets runFacets =
-        timeouter.timeoutRunFacets(() -> buildRunFacets(context, nodes), openLineage);
+    try (OpenLineageContext.EventScope ignored = openLineageContext.openEventScope()) {
+      OpenLineage.JobFacets jobFacets =
+          timeouter.timeoutJobFacets(
+              () -> buildJobFacets(nodes, jobFacetBuilders, context.getJobFacetsBuilder()));
+      List<InputDataset> inputDatasets =
+          timeouter.timeoutInputDatasets(
+              () ->
+                  openLineageContext
+                      .getMeterRegistry()
+                      .timer("openlineage.spark.dataset.input.execution.time")
+                      .record(() -> buildInputDatasets(nodes)));
+      openLineageContext.getLineageRunStatus().capturedInputs(inputDatasets.size());
+      List<OutputDataset> outputDatasets =
+          timeouter.timeoutOutputDatasets(
+              () ->
+                  openLineageContext
+                      .getMeterRegistry()
+                      .timer("openlineage.spark.dataset.output.execution.time")
+                      .record(() -> buildOutputDatasets(nodes)));
+      openLineageContext.getLineageRunStatus().capturedOutputs(outputDatasets.size());
+      RunFacets runFacets =
+          timeouter.timeoutRunFacets(() -> buildRunFacets(context, nodes), openLineage);
 
-    OpenLineage.RunBuilder runBuilder = openLineage.newRunBuilder().runId(runId).facets(runFacets);
-    context
-        .getRunEventBuilder()
-        .eventType(context.getEventType())
-        .run(runBuilder.build())
-        .job(context.getJobBuilder().facets(jobFacets).build())
-        .inputs(RemovePathPatternUtils.removeInputsPathPattern(openLineageContext, inputDatasets))
-        .outputs(
-            RemovePathPatternUtils.removeOutputsPathPattern(openLineageContext, outputDatasets));
+      OpenLineage.RunBuilder runBuilder =
+          openLineage.newRunBuilder().runId(runId).facets(runFacets);
+      context
+          .getRunEventBuilder()
+          .eventType(context.getEventType())
+          .run(runBuilder.build())
+          .job(context.getJobBuilder().facets(jobFacets).build())
+          .inputs(RemovePathPatternUtils.removeInputsPathPattern(openLineageContext, inputDatasets))
+          .outputs(
+              RemovePathPatternUtils.removeOutputsPathPattern(openLineageContext, outputDatasets));
 
-    return context.getRunEventBuilder().build();
+      return context.getRunEventBuilder().build();
+    }
   }
 
   RunFacetsBuilder constructRunFacetsBuilder(
@@ -273,10 +320,14 @@ class OpenLineageRunEventBuilder {
     if (!datasets.isEmpty()) {
       Map<String, InputDatasetFacet> inputFacetsMap = new HashMap<>();
       nodes.forEach(
-          event -> inputDatasetFacetBuilders.forEach(fn -> fn.accept(event, inputFacetsMap::put)));
+          event ->
+              inputDatasetFacetBuilders.forEach(
+                  fn -> applyFacetBuilder(fn, event, inputFacetsMap::put)));
       Map<String, DatasetFacet> datasetFacetsMap = new HashMap<>();
       nodes.forEach(
-          event -> datasetFacetBuilders.forEach(fn -> fn.accept(event, datasetFacetsMap::put)));
+          event ->
+              datasetFacetBuilders.forEach(
+                  fn -> applyFacetBuilder(fn, event, datasetFacetsMap::put)));
       return datasets.stream()
           .map(
               ds ->
@@ -294,34 +345,10 @@ class OpenLineageRunEventBuilder {
     return datasets;
   }
 
-  /**
-   * Returns a {@link Function1} that passes the input {@link LogicalPlan} node to the {@link
-   * #unknownEntryFacetListener} if the inputVisitor is defined for the input node.
-   *
-   * @param inputVisitor
-   * @param <D>
-   * @return
-   */
   private <D> Function1<LogicalPlan, Collection<D>> visitLogicalPlan(
       PartialFunction<LogicalPlan, Collection<D>> inputVisitor) {
-    return openLineageContext
-        .getMeterRegistry()
-        .timer("openlineage.spark.dataset.input.execution.time")
-        .record(
-            () ->
-                ScalaConversionUtils.toScalaFn(
-                    node ->
-                        inputVisitor
-                            .andThen(
-                                toScalaFn(
-                                    ds -> {
-                                      if (!FacetUtils.isFacetDisabled(
-                                          openLineageContext, "spark_unknown")) {
-                                        unknownEntryFacetListener.accept(node);
-                                      }
-                                      return ds;
-                                    }))
-                            .applyOrElse(node, toScalaFn(n -> Collections.emptyList()))));
+    return ScalaConversionUtils.toScalaFn(
+        node -> inputVisitor.applyOrElse(node, toScalaFn(n -> Collections.emptyList())));
   }
 
   private List<OutputDataset> buildOutputDatasets(List<Object> nodes) {
@@ -359,10 +386,13 @@ class OpenLineageRunEventBuilder {
       Map<String, OutputDatasetFacet> outputFacetsMap = new HashMap<>();
       nodes.forEach(
           event ->
-              outputDatasetFacetBuilders.forEach(fn -> fn.accept(event, outputFacetsMap::put)));
+              outputDatasetFacetBuilders.forEach(
+                  fn -> applyFacetBuilder(fn, event, outputFacetsMap::put)));
       Map<String, DatasetFacet> datasetFacetsMap = new HashMap<>();
       nodes.forEach(
-          event -> datasetFacetBuilders.forEach(fn -> fn.accept(event, datasetFacetsMap::put)));
+          event ->
+              datasetFacetBuilders.forEach(
+                  fn -> applyFacetBuilder(fn, event, datasetFacetsMap::put)));
       return datasets.stream()
           .map(
               ds -> {
@@ -434,7 +464,7 @@ class OpenLineageRunEventBuilder {
                                 .map(Object::getClass)
                                 .map(Class::getCanonicalName)
                                 .orElse(""))
-                        .record(() -> fn.accept(event, jobFacetsBuilder::put))));
+                        .record(() -> applyFacetBuilder(fn, event, jobFacetsBuilder::put))));
     return jobFacetsBuilder.build();
   }
 
@@ -446,18 +476,6 @@ class OpenLineageRunEventBuilder {
         && context.getApplicationParentRunFacet() != null) {
       FacetUtils.attachSmartDebugFacet(openLineageContext, runFacetsBuilder);
     }
-
-    openLineageContext
-        .getQueryExecution()
-        .filter(qe -> !FacetUtils.isFacetDisabled(openLineageContext, "spark_unknown"))
-        .flatMap(
-            qe ->
-                openLineageContext
-                    .getMeterRegistry()
-                    .timer("openlineage.spark.unknownFacet.time")
-                    .record(() -> unknownEntryFacetListener.build(qe.optimizedPlan())))
-        .ifPresent(facet -> runFacetsBuilder.put("spark_unknown", facet));
-    unknownEntryFacetListener.clear();
 
     nodes.forEach(
         event ->
@@ -474,13 +492,39 @@ class OpenLineageRunEventBuilder {
                                 .orElse(""))
                         .record(
                             () -> {
-                              fn.accept(event, runFacetsBuilder::put);
+                              applyFacetBuilder(fn, event, runFacetsBuilder::put);
                             })));
     return runFacetsBuilder.build();
   }
 
   public RunFacets buildRunFacets(SparkListenerEvent event, RunFacetsBuilder builder) {
-    runFacetBuilders.forEach(customFacetBuilder -> customFacetBuilder.accept(event, builder::put));
+    runFacetBuilders.forEach(
+        customFacetBuilder -> applyFacetBuilder(customFacetBuilder, event, builder::put));
     return builder.build();
+  }
+
+  /**
+   * Applies a single facet builder, so that a failing builder only loses its own facet instead of
+   * the whole event. {@link LinkageError}s are caught as well, as they are typically caused by
+   * incompatible versions of libraries a builder depends on. Other {@link Error}s, such as {@link
+   * OutOfMemoryError}, are not caught.
+   */
+  private static <F> void applyFacetBuilder(
+      CustomFacetBuilder<?, F> builder, Object event, BiConsumer<String, ? super F> consumer) {
+    // A timeout cancels the build by interrupting this thread and discards its result, so the
+    // remaining builders would only do wasted work.
+    if (Thread.currentThread().isInterrupted()) {
+      return;
+    }
+    try {
+      builder.accept(event, consumer);
+    } catch (Exception | LinkageError e) {
+      log.warn(
+          "Facet builder {} failed for {}: {}",
+          builder.getClass().getName(),
+          event == null ? null : event.getClass().getName(),
+          e.toString());
+      log.debug("Facet builder failure", e);
+    }
   }
 }

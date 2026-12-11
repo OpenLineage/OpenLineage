@@ -6,6 +6,9 @@
 package io.openlineage.spark3.agent.lifecycle.plan.catalog;
 
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogHandler;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.util.DatabricksUtils;
 import io.openlineage.spark.agent.util.PathUtils;
 import io.openlineage.spark.api.OpenLineageContext;
 import java.io.File;
@@ -89,7 +92,7 @@ public abstract class AbstractDatabricksHandler implements CatalogHandler {
     if (!location.isPresent()) {
       try {
         location =
-            Optional.ofNullable(tableCatalog.loadTable(identifier))
+            Optional.ofNullable(CatalogUtils.loadTable(context, tableCatalog, identifier))
                 .map(t -> t.properties())
                 .filter(p -> p.containsKey("location"))
                 .map(p -> p.get("location"));
@@ -116,6 +119,12 @@ public abstract class AbstractDatabricksHandler implements CatalogHandler {
     }
     Path path = new Path(location.get());
     DatasetIdentifier di = PathUtils.fromPath(path);
+    if (DatabricksUtils.isDatabricksUnityCatalogEnabled(session.sparkContext().getConf())) {
+      return di.withSymlink(
+          DatabricksUtils.qualifiedUnityCatalogTableName(tableCatalog, identifier),
+          DatabricksUtils.UNITY_CATALOG_SYMLINK_NAMESPACE,
+          DatasetIdentifier.SymlinkType.TABLE);
+    }
     return di.withSymlink(
         identifier.toString(),
         StringUtils.substringBeforeLast(

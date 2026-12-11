@@ -1,6 +1,555 @@
 # Changelog
 
-## [Unreleased](https://github.com/OpenLineage/OpenLineage/compare/1.46.0...HEAD)
+## [Unreleased](https://github.com/OpenLineage/OpenLineage/compare/1.56.0...HEAD)
+
+## [1.56.0](https://github.com/OpenLineage/OpenLineage/compare/1.55.0...1.56.0)
+
+### Added
+
+* **Client/Java: Add lineage compatibility converters** [`#4876`](https://github.com/OpenLineage/OpenLineage/pull/4876) [@mobuchowski](https://github.com/mobuchowski)
+  *Adds an opt-in compatibility layer (`none`, `legacy`, `modern`, `both`) to translate between `LineageJobFacet` and legacy event-level inputs, outputs, and `ColumnLineageDatasetFacet`, configurable via YAML, `OPENLINEAGE__LINEAGE__COMPATIBILITY`, or the client builder and propagated through Spark, Flink, and Hive.*
+* **Client/Python: Add Python 3.15 support** [`#5249`](https://github.com/OpenLineage/OpenLineage/pull/5249) [@mobuchowski](https://github.com/mobuchowski)
+  *Declares Python 3.15 support for `openlineage-python`, `openlineage-integration-common`, and `openlineage-sql`, and adds CPython 3.15 CI test coverage.*
+* **dbt: Add dbt-polars Iceberg adapter support** [`#5186`](https://github.com/OpenLineage/OpenLineage/pull/5186) [@malon64](https://github.com/malon64)
+  *Recognizes `type: polars` profiles and names dbt-polars datasets after each relation's physical Iceberg REST or SQL catalog without including credentials in dataset identities.*
+* **dbt: Emit repository-relative project directory in `sourceCodeLocation`** [`#5137`](https://github.com/OpenLineage/OpenLineage/pull/5137) [@himakolavennu](https://github.com/himakolavennu)
+  *When source-location reporting is enabled, `dbt-ol` passes the selected dbt project directory to the Python client so `sourceCodeLocation.path` carries the repository-relative prefix across artifact, structured-log, and dbt Core v2 flows.*
+* **Prefect: Add Prefect integration** [`#4510`](https://github.com/OpenLineage/OpenLineage/pull/4510) [@merobi-hub](https://github.com/merobi-hub)
+  *Adds an OpenLineage integration for Prefect flows and tasks using Prefect Event Clients, emitting lifecycle events with `ParentRunFacet`, `NominalTimeRunFacet`, `ProcessingEngineRunFacet`, `ErrorMessageRunFacet`, a custom `PrefectDeploymentRunFacet`, and artifact-based dataset lineage.*
+* **Spark: Add the `fabric_spark` run facet to Microsoft Fabric Spark events** [`#5166`](https://github.com/OpenLineage/OpenLineage/pull/5166) [@mobuchowski](https://github.com/mobuchowski)
+  *Every event of a Spark application running in Microsoft Fabric names the Fabric item the session runs for (workspace, item ID and type), its Livy session and its job instance, read from the settings Fabric sets when it starts the session. No `spark.openlineage.capturedProperties` needed.*
+* **Spark: Name Microsoft Fabric lakehouse tables** [`#5147`](https://github.com/OpenLineage/OpenLineage/pull/5147) [@mobuchowski](https://github.com/mobuchowski)
+  *Tables in a notebook's default lakehouse, and `<name>.Lakehouse` paths in the notebook's workspace, are named `fabric-lakehouse://<workspace ID>` / `<lakehouse>.<schema>.<table>` instead of by their OneLake path, and `<name>.Warehouse` paths in the notebook's workspace get the `fabric-warehouse` name the connector gives. Other OneLake paths keep their names and get the `fabric_onelake` facet. Vendors can now give datasets their final names through `OpenLineageEventHandlerFactory.createDatasetIdentifierResolvers`.*
+* **Spark: Record column lineage through `Expand` (`ROLLUP`, `CUBE`, `GROUPING SETS`, `UNPIVOT`)** [`#5171`](https://github.com/OpenLineage/OpenLineage/pull/5171) [@FurkhanShaikh](https://github.com/FurkhanShaikh)
+  *Adds `ExpandVisitor` to trace column lineage through Spark's `Expand` operator for `ROLLUP`, `CUBE`, `GROUPING SETS`, `UNPIVOT`, and multi-`COUNT(DISTINCT)` queries, and filters synthetic deduplication grouping in `AggregateVisitor`.*
+* **Spark: Record column lineage through Python and pandas UDFs** [`#5170`](https://github.com/OpenLineage/OpenLineage/pull/5170) [@FurkhanShaikh](https://github.com/FurkhanShaikh)
+  *Adds `EvalPythonVisitor` for `BatchEvalPython` and `ArrowEvalPython` so output columns produced by Python and pandas UDFs record their input column dependencies as `TRANSFORMATION`s.*
+* **Spark: Report Microsoft Fabric warehouse tables read and written with `synapsesql`** [`#5132`](https://github.com/OpenLineage/OpenLineage/pull/5132) [@mobuchowski](https://github.com/mobuchowski)
+  *Tables read or written with Microsoft's Spark connector for Fabric warehouses are named `fabric-warehouse://<workspace SQL address>` / `<warehouse>.<schema>.<table>`. Before, reads were named `sqlserver://` and writes were reported as the connector's temporary folder. Passing the `DatawarehouseId` option also reports the table's OneLake file location. Requires loading the `openlineage-spark` jar yourself; Fabric's bundled copy is unchanged.*
+* **Spec: Add `ParentJobFacet`** [`#5118`](https://github.com/OpenLineage/OpenLineage/pull/5118) [@jakub-moravec](https://github.com/jakub-moravec)
+  *Adds the `parent` job facet to describe design-time parent and optional root job hierarchies independently of a specific run, with Go, Java, and Python client support and namespace replacement handling.*
+* **Spec: Add `status` to the `dataQualityAssertions` facet** [`#5210`](https://github.com/OpenLineage/OpenLineage/pull/5210) [@kacpermuda](https://github.com/kacpermuda)
+  *Each assertion can now say whether the test found issues as `pass`, `fail`, `error` (unknown: the test could not be evaluated, e.g. its query failed) or `skip` (unknown: the test was not executed), the same values as `status` in the `test` run facet, which now documents `error` too. A boolean `success` could not say that this is unknown. Skipped and errored tests keep `success: false`, and `status` takes precedence when set. The `severity` description now matches the `test` run facet's. `DataQualityAssertionsDatasetFacet` is now 1-2-0 and `TestRunFacet` 1-0-2; the Python and Go clients include the change.*
+* **Spec: Add the Microsoft Fabric `fabric_onelake` dataset facet** [`#5139`](https://github.com/OpenLineage/OpenLineage/pull/5139) [@mobuchowski](https://github.com/mobuchowski)
+  *A new dataset facet describes where a table is stored in OneLake, Microsoft Fabric's storage: the workspace and item (such as a lakehouse or a warehouse) that hold it, by ID and name, the item's type, the table's OneLake location written with IDs, and its Delta table ID. It is in the new `microsoft/fabric` facet registry. Spark adds it to Fabric warehouse tables. The Java and Go clients include the new facet.*
+
+### Changed
+
+* **Client/Go: Update OpenTelemetry dependencies for security alerts and require Go 1.26** [`#5220`](https://github.com/OpenLineage/OpenLineage/pull/5220) [@kacpermuda](https://github.com/kacpermuda)
+  *Upgrades `go.opentelemetry.io/otel`, `otel/metric`, and `otel/trace` from `1.44.0` to `1.47.0` to resolve Dependabot security alerts and raises the Go client's minimum Go version from `1.25.0` to `1.26.0`.*
+* **Client/Java: Make Jackson Blackbird module optional** [`#5232`](https://github.com/OpenLineage/OpenLineage/pull/5232) [@iamkiayun](https://github.com/iamkiayun)
+  *Gates `BlackbirdModule` registration on classpath presence and the `OPENLINEAGE_BLACKBIRD_DISABLED` environment variable, falling back to standard Jackson databind when Blackbird is excluded or fails to initialize.*
+* **dbt: Describe data tests the same way in the `dataQualityAssertions` and `test` facets** [`#5213`](https://github.com/OpenLineage/OpenLineage/pull/5213) [@kacpermuda](https://github.com/kacpermuda)
+  *A singular test's classification (`assertion` / `type`) is `singular`; its name is in `name`. A generic test is prefixed with the package that defines it, an installed package (`dbt_utils.accepted_range`) or the project itself (`jaffle_shop.is_even`), whether or not the YAML writes the prefix; dbt Core's tests (`not_null`) are not prefixed. The `test` facet's `name` is the test's name, as in `dataQualityAssertions`; a singular test's `unique_id` stays the job name of its run and is in the `dbt_node` job facet. `dataQualityAssertions` reports `severity` as `error`, dbt's default, when it is not configured, as the `test` facet already did. Applies to `dbt-ol`, dbt Cloud and Cosmos, and to live mode. **Breaking:** consumers that read a singular test's name from `assertion`, or its `unique_id` from the `test` facet's `name`, should read `name` or the job name instead; the `assertion` / `type` of generic tests from installed packages or the project itself gain the package prefix.*
+* **dbt: Normalize Fabric warehouse addresses** [`#5133`](https://github.com/OpenLineage/OpenLineage/pull/5133) [@mobuchowski](https://github.com/mobuchowski)
+  *dbt-fabric dataset namespaces are lowercased and leave out port 1433 and the `.z8b`-style label Fabric sometimes adds, so the same table always gets the same name, matching the Spark integration. **Breaking:** users whose dbt-fabric profile sets `port: 1433`, uses upper case, or includes such a label will see new dataset names.*
+* **Spark: Cache application and catalog metadata** [`#4909`](https://github.com/OpenLineage/OpenLineage/pull/4909) [@mobuchowski](https://github.com/mobuchowski)
+  *Caches AWS and GCP cloud metadata per `SparkContext`, adds run- and event-scoped catalog caches on `OpenLineageContext`, reuses already-loaded `DataSourceV2Relation` tables, and isolates Iceberg listener reads from Spark's session cache to prevent stale reads after long-running writes.*
+* **Spark: Name quoted JDBC `dbtable` values like tables in a query** [`#5173`](https://github.com/OpenLineage/OpenLineage/pull/5173) [@mobuchowski](https://github.com/mobuchowski)
+  *Routes quoted `dbtable` identifiers (`[]`, `""`, backticks) through the SQL parser and passes database, schema, and table parts separately so `dbtable` and `query` reads produce matching dataset names and dots inside quoted names are preserved. **Breaking:** changes dataset names for JDBC jobs using quoted `dbtable` values.*
+* **Spark: Name the directory of listed input files in column lineage** [`#5140`](https://github.com/OpenLineage/OpenLineage/pull/5140) [@luke-hoffman1](https://github.com/luke-hoffman1)
+  *Column lineage now names the parent directory of inputs read from explicit file lists, matching the job's input datasets instead of repeating every file as a separate dataset. **Breaking:** changes column lineage dataset names for jobs that read explicit file lists.*
+* **SQL: Map `"duckdb"` to `DuckDbDialect` and tighten CTE and subquery scoping** [`#5193`](https://github.com/OpenLineage/OpenLineage/pull/5193) [@mobuchowski](https://github.com/mobuchowski)
+  *Maps the `"duckdb"` dialect string to `DuckDbDialect` (with case-insensitive identifier folding instead of falling back to `GenericDialect`), scopes `WITH` and `UNION` frames cleanly so aliases and CTEs do not leak into enclosing statements or `CREATE TABLE/VIEW` targets, gates forward sibling CTE references by dialect, keeps unread data-modifying CTE inputs, and isolates DML predicate subqueries from projected column lineage.*
+
+### Fixed
+
+* **Client/Java: Handle HTTP responses without a body in `HttpTransport`** [`#5175`](https://github.com/OpenLineage/OpenLineage/pull/5175) [@rahul-madaan](https://github.com/rahul-madaan)
+  *Only reads the response body when an HTTP entity is present, avoiding a `NullPointerException` when the lineage endpoint responds with `204 No Content`.*
+* **Client/Python: Handle a `JobTypeJobFacet` without `jobType` in the GCP lineage transport** [`#5169`](https://github.com/OpenLineage/OpenLineage/pull/5169) [@rahul-madaan](https://github.com/rahul-madaan)
+  *Guards missing or `None` `jobType` and `integration` fields when evaluating async routing rules, avoiding an `AttributeError` during `emit()`.*
+* **Client/Python: Honor zero token refresh buffers** [`#5127`](https://github.com/OpenLineage/OpenLineage/pull/5127) [@bosprimigenious](https://github.com/bosprimigenious)
+  *Distinguishes an explicit numeric `0` from a missing `tokenRefreshBuffer` / `token_refresh_buffer` setting in JWT and OAuth2 token providers instead of falling back to the 120-second default.*
+* **Client/Python: Preserve single-line file events in append mode** [`#5164`](https://github.com/OpenLineage/OpenLineage/pull/5164) [@BugsEverywhere](https://github.com/BugsEverywhere)
+  *Applies pretty-printed JSON indentation in `FileTransport` only when `debug_mode=True` and `append=False`, keeping newline-delimited single-line events in append mode.*
+* **Common: Do not duplicate values when a selection flag is repeated** [`#5188`](https://github.com/OpenLineage/OpenLineage/pull/5188) [@arpitjain099](https://github.com/arpitjain099)
+  *Clears the accumulated argument value in `parse_multiple_args` after appending it so repeated flags such as `--select a --select b` do not duplicate earlier values or change extended `dbt-ol` job names.*
+* **dbt: Emit close-out and `ABORT` events with a UTC `eventTime`** [`#5181`](https://github.com/OpenLineage/OpenLineage/pull/5181) [@rahul-madaan](https://github.com/rahul-madaan)
+  *Uses timezone-aware UTC timestamps instead of naive local time for terminal `ABORT`, `COMPLETE`, and `FAIL` events generated in structured-logs mode after parsing errors or a missing `CommandCompleted` event.*
+* **dbt: Fix data tests reported on the wrong dataset or with missing details** [`#5211`](https://github.com/OpenLineage/OpenLineage/pull/5211) [@kacpermuda](https://github.com/kacpermuda)
+  *Tests on seeds and snapshots now get their `dataQualityAssertions`, a `relationships` test is reported on the model it tests rather than on the model it references, a singular test that reads several models is reported on each of them (as in live mode) rather than on the last one, and a singular test that uses `ref()` gets the type, SQL, description and parameters in its `test` facet. Assertions also carry the test's `description`, compiled SQL (`content`, `contentType: sql`) and arguments (`params`), in live mode too. These new fields are only in the dataset's `facets`: the `inputFacets` copy the artifact processor still writes is kept for compatibility, will be dropped, and keeps only the fields it already had. Live mode tells a manifest from an earlier run apart by the `invocation_id` dbt stamps on it rather than by its file time, which was wrong when the filesystem clock differs from the host's.*
+* **dbt: Keep parsing live-mode logs after a node fails to compile** [`#5223`](https://github.com/OpenLineage/OpenLineage/pull/5223) [@kacpermuda](https://github.com/kacpermuda)
+  *When a node failed before running any SQL, e.g. a generic test whose macro is undefined, `dbt-ol --consume-structured-logs` stopped parsing dbt's logs and aborted every open run, losing the rest of the run's lineage. The node is now reported as failed with dbt's error message and parsing continues.*
+* **dbt: Report generic tests on a source on the source they test** [`#5218`](https://github.com/OpenLineage/OpenLineage/pull/5218) [@kacpermuda](https://github.com/kacpermuda)
+  *dbt doesn't name the tested resource of a generic test defined on a source, so a `relationships` test between two sources could be reported on the source it references, and live mode reported such tests on every source and model they read. They are now reported on the source they test, read from the test's `source()` call, in artifact and live mode alike.*
+* **Flink: Fix Jackson module discovery failures caused by the shadow jar** [`#5163`](https://github.com/OpenLineage/OpenLineage/pull/5163) [@1fanwang](https://github.com/1fanwang)
+  *Relocates Jackson `META-INF/services` registrations alongside shaded Jackson classes in the `openlineage-flink` shadow jar, fixing `ServiceConfigurationError` from `ObjectMapper.findModules()` in applications such as Apache Beam on Flink.*
+* **Redshift: Report output statistics in the `outputStatistics` facet** [`#5197`](https://github.com/OpenLineage/OpenLineage/pull/5197) [@arpitjain099](https://github.com/arpitjain099)
+  *Populates `outputFacets.outputStatistics` on Redshift Data output datasets in addition to keeping the existing custom `stats` facet.*
+* **Spark: Parse dotted property keys of nested transports** [`#5117`](https://github.com/OpenLineage/OpenLineage/pull/5117) [@anshu1991](https://github.com/anshu1991)
+  *Keys like `spark.openlineage.transport.transport.properties.bootstrap.servers` (Kafka under `transform`) or `transport.transports.<name>.properties.*` (under `composite`) are no longer split into nested objects, which failed with `Cannot deserialize value of type java.lang.String from Object value`. Fixes [`#4985`](https://github.com/OpenLineage/OpenLineage/issues/4985).*
+* **SQL: Fix panic on Snowflake multi-table inserts and collect their targets** [`#5135`](https://github.com/OpenLineage/OpenLineage/pull/5135) [@ksaiharshavinay](https://github.com/ksaiharshavinay)
+  *Prevents the SQL parser from panicking on Snowflake `INSERT ALL` / `INSERT FIRST` statements, collects all unconditional, `WHEN`, and `ELSE` target tables as outputs, and preserves insert targets shadowed by a same-named CTE.*
+* **SQL: Match CTE references by the dialect's identifier folding** [`#5178`](https://github.com/OpenLineage/OpenLineage/pull/5178) [@lhadhazy](https://github.com/lhadhazy)
+  *Keys CTEs using each dialect's identifier-folding rules so CTE references written in a different case resolve to the CTE in both table and column lineage instead of being reported as phantom input tables.*
+
+### Removed
+
+* **Proxy: Remove the Fluentd proxy** [`#5201`](https://github.com/OpenLineage/OpenLineage/pull/5201) [@slachiewicz](https://github.com/slachiewicz)
+  *Removes the experimental `proxy/fluentd` plugin, its Docker configuration, and its CI workflow.*
+* **Spark: Remove `UnknownEntryFacetListener` and `spark_unknown` facet** [`#5191`](https://github.com/OpenLineage/OpenLineage/pull/5191) [@mobuchowski](https://github.com/mobuchowski)
+  *Removes the obsolete `spark_unknown` run facet (disabled by default since 0.26.0 and superseded by `DebugRunFacet`), `UnknownEntryFacetListener`, and `LogicalPlanSerializer`. Existing `spark.openlineage.facets.spark_unknown.disabled` settings continue to parse as a no-op.*
+
+## [1.55.0](https://github.com/OpenLineage/OpenLineage/compare/1.54.0...1.55.0)
+
+### Added
+
+* **Client/Go: Add OAuth 2.0 client credentials authentication** [`#4940`](https://github.com/OpenLineage/OpenLineage/pull/4940) [@rahul-madaan](https://github.com/rahul-madaan)
+  *Adds the `oauth2` HTTP authentication type to the Go client, matching Java and Python, with `client_secret_basic` or `client_secret_post` credentials and token refresh.*
+* **dbt: Support dbt Core v2 with live OpenTelemetry events** [`#5064`](https://github.com/OpenLineage/OpenLineage/pull/5064) [@mobuchowski](https://github.com/mobuchowski)
+  *`dbt-ol` detects dbt Core v2 and emits lineage while dbt runs by reading its OpenTelemetry output. **Breaking:** on v2, node jobs are named by `unique_id`; unit tests get the `UNIT_TEST` job type and no datasets; commands that produce no lineage (`compile`, `run-operation`, `docs generate`, `deps`, ...) run as plain dbt without wrapper events, also on v1.*
+* **OData: Add experimental OData catalog integration** [`#4967`](https://github.com/OpenLineage/OpenLineage/pull/4967) [@pawel-big-lebowski](https://github.com/pawel-big-lebowski)
+  *Adds a read-only service that scans OData v4 services and emits a `DatasetEvent` with schema, row count, and last-updated time for each entity set, with SAP Datasphere as the worked example.*
+* **Spark: Add Dataproc Metastore properties to Hive catalog facets** [`#4461`](https://github.com/OpenLineage/OpenLineage/pull/4461) [@tnazarew](https://github.com/tnazarew)
+  *Detects Dataproc Metastore from `spark.dataproc.metastore.*` settings and adds its service name, project, and location to the catalog properties of Hive and Iceberg Hive catalogs.*
+* **SQL: Accept a default database in parser APIs** [`#5067`](https://github.com/OpenLineage/OpenLineage/pull/5067) [@autoCAT6](https://github.com/autoCAT6)
+  *The Rust, Python, and Java parser APIs and `openlineage.common.sql.parse` accept a default database that qualifies unqualified tables and column lineage origins. Java callers pass it through `ParseOptions`.*
+
+### Changed
+
+* **Client/Python: Share the composite transport shutdown timeout** [`#5060`](https://github.com/OpenLineage/OpenLineage/pull/5060) [@vishwanathmuthuraman](https://github.com/vishwanathmuthuraman)
+  *`CompositeTransport.close(timeout)` passes each child transport the remaining time instead of the full timeout, so total shutdown time no longer grows with the number of transports.*
+* **dbt: Drop the dbt-core dependency** [`#5063`](https://github.com/OpenLineage/OpenLineage/pull/5063) [@mobuchowski](https://github.com/mobuchowski)
+  *`openlineage-dbt` no longer installs `dbt-core`, which overwrote dbt Core v2 installations. `jinja2` is now declared directly in `openlineage-integration-common`.*
+
+### Fixed
+
+* **Clients: Keep environment and YAML values as text for string settings** [`#5111`](https://github.com/OpenLineage/OpenLineage/pull/5111) [@mobuchowski](https://github.com/mobuchowski)
+  *Tag values, API keys, file paths, headers, and other string settings that look like numbers or booleans are kept as written instead of being decoded, which fixes tags with non-string values and API keys such as `1234e5678` being sent as `Bearer inf`.*
+* **dbt: Keep dbt's outcome when structured-logs parsing fails** [`#5108`](https://github.com/OpenLineage/OpenLineage/pull/5108) [@gusvargas](https://github.com/gusvargas)
+  *In `--consume-structured-logs` mode, lineage parsing errors no longer abandon dbt or change its exit code, and unsupported commands such as `run-operation` now run dbt instead of exiting 0.*
+* **dbt: Treat warn status on model runs as success** [`#5068`](https://github.com/OpenLineage/OpenLineage/pull/5068) [@smitstay](https://github.com/smitstay)
+  *A `warn` status on model and snapshot runs, such as an unchanged Snowflake dynamic table on dbt v2, is reported as success instead of raising `ValueError`.*
+* **dbt, SQL: Preserve dbt source identifiers and MySQL UPDATE join inputs** [`#5066`](https://github.com/OpenLineage/OpenLineage/pull/5066) [@mattfaltyn](https://github.com/mattfaltyn)
+  *dbt source datasets use the physical `identifier` when set, matching column lineage, and MySQL `UPDATE ... JOIN` statements report joined tables and tables in `ON` subqueries as inputs.*
+* **Hive: Fix NullPointerException when generating runId in Hive CLI** [`#5091`](https://github.com/OpenLineage/OpenLineage/pull/5091) [@tnazarew](https://github.com/tnazarew)
+  *Derives the runId from `QueryPlan` when `QueryInfo` is unavailable, which stopped all lineage events under Hive CLI since 1.40.0.*
+* **Spark: Keep MERGE source columns in Iceberg column lineage** [`#5109`](https://github.com/OpenLineage/OpenLineage/pull/5109) [@mobuchowski](https://github.com/mobuchowski)
+  *Keeps MERGE source columns in column lineage for Iceberg copy-on-write MERGE on Spark 4.1 and for partitioned Iceberg tables, and fixes column lineage for cached datasets.*
+* **Spark: Report datasets for Iceberg rewrite actions on Spark 4.1** [`#4994`](https://github.com/OpenLineage/OpenLineage/pull/4994) [@MSDehghan](https://github.com/MSDehghan)
+  *Reports the compacted table as input and output for `rewrite_data_files` on Spark 4.1 with Iceberg 1.11+, where reads and writes go through `SparkRewriteTable`.*
+* **Spark: Report nested Delta MERGE source datasets** [`#5080`](https://github.com/OpenLineage/OpenLineage/pull/5080) [@MSDehghan](https://github.com/MSDehghan)
+  *Reports Delta MERGE source datasets behind joins, filters, aggregates, and parquet-backed temporary views.*
+* **Spark: Skip Iceberg input statistics when the facet is disabled** [`#5015`](https://github.com/OpenLineage/OpenLineage/pull/5015) [@MSDehghan](https://github.com/MSDehghan)
+  *Stops scanning Iceberg data files on the listener thread when `inputStatistics` is disabled, and no longer logs a warning for scans without `tasks()`.*
+* **Spark: Skip unavailable RDD file paths** [`#5082`](https://github.com/OpenLineage/OpenLineage/pull/5082) [@MSDehghan](https://github.com/MSDehghan)
+  *One unavailable file path no longer aborts RDD dataset extraction, and expected extraction misses are logged at DEBUG.*
+* **Spark: Support shaded Kafka topic partitions on Databricks** [`#5101`](https://github.com/OpenLineage/OpenLineage/pull/5101) [@autoCAT6](https://github.com/autoCAT6)
+  *Reports Kafka streaming inputs on Databricks, which uses the shaded `kafkashaded.org.apache.kafka.common.TopicPartition` class.*
+* **SQL: Keep CTE source tables as inputs when defaults are set** [`#5113`](https://github.com/OpenLineage/OpenLineage/pull/5113) [@mobuchowski](https://github.com/mobuchowski)
+  *CTE source tables stay in the inputs when a default schema or database is set, or when a source table has the same name as a CTE.*
+
+## [1.54.0](https://github.com/OpenLineage/OpenLineage/compare/1.53.0...1.54.0)
+
+### Added
+
+* **Client/Java: Support HTTP proxies** [`#4998`](https://github.com/OpenLineage/OpenLineage/pull/4998) [@jakub-moravec](https://github.com/jakub-moravec)
+  *Routes HTTP events through JVM proxy settings or an explicit transport proxy, with configurable hosts that bypass the proxy.*
+* **Client/Java: Support Unix domain socket URLs** [`#4920`](https://github.com/OpenLineage/OpenLineage/pull/4920) [@pawel-big-lebowski](https://github.com/pawel-big-lebowski)
+  *Delivers HTTP events through `unix://` collector sockets on Java 16 or later, using the existing endpoint, authentication, and compression settings.*
+* **Client/Python: Add custom CA certificates and mutual TLS** [`#4983`](https://github.com/OpenLineage/OpenLineage/pull/4983) [@srujankgandla](https://github.com/srujankgandla)
+  *Adds `sslContext` settings for a CA bundle, client certificate, and client key to the HTTP transport.*
+* **Client/Python: Detect PR numbers in Bitbucket Pipelines and Azure Pipelines** [`#5041`](https://github.com/OpenLineage/OpenLineage/pull/5041) [@himakolavennu](https://github.com/himakolavennu)
+  *Populates `pullRequestNumber` in the source code location facet from Bitbucket and Azure Pipelines environment variables.*
+* **Clients: Add OAuth 2.0 client credentials authentication** [`#4935`](https://github.com/OpenLineage/OpenLineage/pull/4935) [@rahul-madaan](https://github.com/rahul-madaan)
+  *Adds the `oauth2_client_credentials` HTTP authentication provider to the Java and Python clients, with token caching and refresh.*
+* **dbt: Add IBM watsonx.data Presto adapter support** [`#4978`](https://github.com/OpenLineage/OpenLineage/pull/4978) [@aseelert](https://github.com/aseelert)
+  *Recognizes `watsonx_presto` profiles and emits datasets in the same `presto://host:port` namespace as PrestoDB.*
+* **dbt: Add PrestoDB adapter support** [`#4969`](https://github.com/OpenLineage/OpenLineage/pull/4969) [@aseelert](https://github.com/aseelert)
+  *Recognizes `presto` profiles and derives dataset namespaces from the Presto host and port.*
+* **Spark: Add column lineage for CREATE and REPLACE TABLE AS SELECT** [`#4984`](https://github.com/OpenLineage/OpenLineage/pull/4984) [@ujwalkumar-meesho](https://github.com/ujwalkumar-meesho)
+  *Traverses childless CTAS and RTAS query plans and nested operators to capture complete column dependencies on Spark 3.5 and Databricks runtimes.*
+* **Spark: Emit outputs for relation-backed streaming writes** [`#4908`](https://github.com/OpenLineage/OpenLineage/pull/4908) [@MSDehghan](https://github.com/MSDehghan)
+  *Captures catalog-aware output datasets for non-Kafka Structured Streaming V2 writes, including Iceberg sinks, on Spark 3.2 or later.*
+* **Spec: Add capture timestamps to data quality metrics** [`#4936`](https://github.com/OpenLineage/OpenLineage/pull/4936) [@pawel-big-lebowski](https://github.com/pawel-big-lebowski)
+  *Adds optional `captureDate` to `DataQualityMetricsDatasetFacet` to identify when the reported dataset metrics were captured.*
+
+### Changed
+
+* **Spark: Add target tables to metadata-only DELETE job names** [`#5033`](https://github.com/OpenLineage/OpenLineage/pull/5033) [@MSDehghan](https://github.com/MSDehghan)
+  *Includes the target table in supported metadata-only DELETE job names so deletes against different tables produce distinct jobs.*
+* **SQL: Upgrade sqlparser and preserve lineage for new SQL forms** [`#5046`](https://github.com/OpenLineage/OpenLineage/pull/5046) [@mobuchowski](https://github.com/mobuchowski)
+  *Upgrades sqlparser to 0.63.0, captures dependencies in aggregate WHERE predicates, ESCAPE expressions, IS JSON operands, and Redshift expression unpivoting, and explicitly rejects unsupported SQL pipe queries.*
+
+### Fixed
+
+* **Client/Go: Accept all successful HTTP responses** [`#4939`](https://github.com/OpenLineage/OpenLineage/pull/4939) [@rahul-madaan](https://github.com/rahul-madaan)
+  *Treats every HTTP 2xx response as success, including `202 Accepted` responses from consumers that queue events.*
+* **Client/Java: Ignore historical GC time in circuit breaker checks** [`#4956`](https://github.com/OpenLineage/OpenLineage/pull/4956) [@Daksha1611](https://github.com/Daksha1611)
+  *Initializes the garbage collection baseline correctly so GC time accumulated before the first check does not trigger the circuit breaker.*
+* **Client/Java: Preserve fully qualified JDBC table names** [`#5044`](https://github.com/OpenLineage/OpenLineage/pull/5044) [@MSDehghan](https://github.com/MSDehghan)
+  *Avoids prepending the JDBC URL database to table names that already include a database, including SQL Server cross-database references.*
+* **Client/Python: Serialize dates and UUIDs as canonical strings** [`#4942`](https://github.com/OpenLineage/OpenLineage/pull/4942) [@ptimizeroracle](https://github.com/ptimizeroracle)
+  *Serializes `datetime` and `date` values with ISO formatting and UUIDs as strings instead of non-serializable placeholders in events and custom facets.*
+* **dbt: Skip exposure job events and handle null Datadog routing fields** [`#4990`](https://github.com/OpenLineage/OpenLineage/pull/4990) [@himakolavennu](https://github.com/himakolavennu)
+  *Skips job events for non-executable exposures while preserving their dataset metadata, and handles null integration and job type values in Datadog routing.*
+* **Flink: Preserve Kafka datasets with unsupported deserializers** [`#4966`](https://github.com/OpenLineage/OpenLineage/pull/4966) [@josemasa13](https://github.com/josemasa13)
+  *Retains Kafka input dataset identities when a custom deserializer cannot provide a schema facet.*
+* **Spark: Avoid reusing Iceberg commit reports across runs** [`#5030`](https://github.com/OpenLineage/OpenLineage/pull/5030) [@MSDehghan](https://github.com/MSDehghan)
+  *Removes matched commit reports from the shared catalog reporter and caches them per run so later runs do not reuse reports already claimed by an earlier run.*
+* **Spark: Avoid scanning dynamic file indexes for input statistics** [`#4977`](https://github.com/OpenLineage/OpenLineage/pull/4977) [@MSDehghan](https://github.com/MSDehghan)
+  *Uses cached file listings or stored catalog statistics to avoid starting Spark jobs on the listener thread while collecting optional input statistics.*
+* **Spark: Cancel facet tasks when event processing is interrupted** [`#4922`](https://github.com/OpenLineage/OpenLineage/pull/4922) [@mobuchowski](https://github.com/mobuchowski)
+  *Cancels pending dataset or facet work when its waiting thread is interrupted, reducing prolonged memory retention and occupied executor threads.*
+* **Spark: Capture remaining properties when one configured key is unset** [`#5054`](https://github.com/OpenLineage/OpenLineage/pull/5054) [@sg0709](https://github.com/sg0709)
+  *Handles each `capturedProperties` lookup separately so a missing runtime configuration key does not discard other available properties.*
+* **Spark: Derive dataset lifecycle changes from the save mode** [`#5031`](https://github.com/OpenLineage/OpenLineage/pull/5031) [@MSDehghan](https://github.com/MSDehghan)
+  *Reports CREATE and OVERWRITE only for the corresponding save modes, avoiding incorrect lifecycle facets on JDBC, Delta path, and generic provider appends.*
+* **Spark: Include computed MERGE assignments in column lineage** [`#4991`](https://github.com/OpenLineage/OpenLineage/pull/4991) [@MSDehghan](https://github.com/MSDehghan)
+  *Captures source dependencies for casts, not-null checks, functions, and arithmetic in MERGE assignments instead of retaining only bare column references.*
+* **Spark: Inject Iceberg metrics reporters when catalog caching is disabled** [`#5013`](https://github.com/OpenLineage/OpenLineage/pull/5013) [@MSDehghan](https://github.com/MSDehghan)
+  *Registers metrics reporters for uncached Iceberg catalogs so commit report facets can be emitted with `cache-enabled=false`.*
+* **Spark: Isolate facet builder failures** [`#5023`](https://github.com/OpenLineage/OpenLineage/pull/5023) [@MSDehghan](https://github.com/MSDehghan)
+  *Continues building events and other facets when a facet builder throws an exception or linkage error.*
+* **Spark: Keep V2 datasets when version lookup fails** [`#5020`](https://github.com/OpenLineage/OpenLineage/pull/5020) [@MSDehghan](https://github.com/MSDehghan)
+  *Emits DataSourceV2 datasets without a version facet when the catalog version lookup fails, preserving the other datasets in the event.*
+* **Spark: Preserve Delta lineage for top-level adaptive queries** [`#4932`](https://github.com/OpenLineage/OpenLineage/pull/4932) [@mobuchowski](https://github.com/mobuchowski)
+  *Uses root execution IDs on Spark 3.4 or later to retain user queries with Adaptive Query Execution while filtering nested Delta executions.*
+* **Spark: Preserve JDBC inputs in joins following subqueries** [`#5014`](https://github.com/OpenLineage/OpenLineage/pull/5014) [@MSDehghan](https://github.com/MSDehghan)
+  *Parses the full `dbtable` expression when a parenthesized subquery is followed by a join, retaining all input tables.*
+* **Spark: Prevent late task metrics retention** [`#4921`](https://github.com/OpenLineage/OpenLineage/pull/4921) [@mobuchowski](https://github.com/mobuchowski)
+  *Ignores task metrics for stages with no active job owner, preventing orphaned metrics from accumulating after job cancellation.*
+* **Spark: Retain matching Iceberg metrics reports across catalogs** [`#5009`](https://github.com/OpenLineage/OpenLineage/pull/5009) [@MSDehghan](https://github.com/MSDehghan)
+  *Stops searching after finding a matching scan or commit report so a later catalog's empty result cannot discard it.*
+* **Spark: Skip unsupported Iceberg metrics catalogs safely** [`#4952`](https://github.com/OpenLineage/OpenLineage/pull/4952) [@MSDehghan](https://github.com/MSDehghan)
+  *Skips unsupported or missing Iceberg catalogs during metrics reporter injection instead of failing lineage event construction.*
+* **Spark: Support Iceberg Glue catalogs configured with type=glue** [`#5037`](https://github.com/OpenLineage/OpenLineage/pull/5037) [@alokr-dhub](https://github.com/alokr-dhub)
+  *Recognizes the Glue catalog shorthand and emits the correct AWS Glue table identity and TABLE symlink.*
+* **Spark: Tolerate duplicate files in Iceberg input statistics** [`#5022`](https://github.com/OpenLineage/OpenLineage/pull/5022) [@MSDehghan](https://github.com/MSDehghan)
+  *Counts each data file once when it appears in multiple scan tasks, preventing duplicate-key errors from dropping input datasets.*
+* **Spark: Use qualified JDBC names when matching column lineage inputs** [`#4992`](https://github.com/OpenLineage/OpenLineage/pull/4992) [@MSDehghan](https://github.com/MSDehghan)
+  *Uses consistent schema-qualified dataset identifiers when matching JDBC query columns to input datasets.*
+* **SQL: Handle BigQuery UNNEST and UNPIVOT table factors** [`#4962`](https://github.com/OpenLineage/OpenLineage/pull/4962) [@MostafaAbdelsalam11](https://github.com/MostafaAbdelsalam11)
+  *Preserves query lineage around UNNEST expressions and visits the source table and alias of UNPIVOT instead of failing the entire query.*
+* **SQL: Include QUALIFY subquery inputs** [`#4915`](https://github.com/OpenLineage/OpenLineage/pull/4915) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Includes tables referenced only by nested QUALIFY subqueries in SQL table lineage.*
+
+## [1.53.0](https://github.com/OpenLineage/OpenLineage/compare/1.52.0...1.53.0)
+
+### Added
+
+* **Client/Java: Add configurable retries to the GCP Lineage transport** [`#4759`](https://github.com/OpenLineage/OpenLineage/pull/4759) [@tnazarew](https://github.com/tnazarew)
+  *Exposes GCP Lineage API retry settings through transport configuration and applies them to the underlying client.*
+* **Client/Java: Add configurable retries to the GCS transport** [`#4798`](https://github.com/OpenLineage/OpenLineage/pull/4798) [@tnazarew](https://github.com/tnazarew)
+  *Exposes the lineage producer's retry policy through `GcsTransport` configuration instead of always using defaults.*
+* **Client/Java: Generate singleton-enum discriminated unions** [`#4778`](https://github.com/OpenLineage/OpenLineage/pull/4778) [@mobuchowski](https://github.com/mobuchowski)
+  *Generates typed Jackson union interfaces and concrete variants, enabling correct construction and deserialization of explicit lineage entries.*
+* **Client/Java: Support Oracle TNS connect descriptors** [`#4812`](https://github.com/OpenLineage/OpenLineage/pull/4812) [@karthikchundi-commits](https://github.com/karthikchundi-commits)
+  *Parses Oracle RAC and failover TNS descriptors into stable `oracle://host:port` dataset namespaces.*
+* **Client/Python and Spark: Add Python 3.14 and Spark 4.2 support** [`#4747`](https://github.com/OpenLineage/OpenLineage/pull/4747) [@mobuchowski](https://github.com/mobuchowski)
+  *Adds Python 3.14 support and validates the Spark integration on Spark 4.2 with Java 17 and Java 21.*
+* **Client/Python: Add dataset normalization** [`#4465`](https://github.com/OpenLineage/OpenLineage/pull/4465) [@kchledowski](https://github.com/kchledowski)
+  *Adds opt-in normalization of input and output datasets before the Python client emits an event.*
+* **dbt/Athena: Add Glue dataset symlinks** [`#4875`](https://github.com/OpenLineage/OpenLineage/pull/4875) [@mobuchowski](https://github.com/mobuchowski)
+  *Adds canonical AWS Glue table identifiers as symlinks for datasets emitted by the dbt Athena integration.*
+* **Flink: Add Kinesis lineage visitors** [`#4861`](https://github.com/OpenLineage/OpenLineage/pull/4861) [@fmorillo7694](https://github.com/fmorillo7694)
+  *Aligns SQL and DataStream Kinesis dataset identities and converts Kinesis type metadata into schema facets.*
+* **Spark: Add ClickHouse V2 catalog handler** [`#4878`](https://github.com/OpenLineage/OpenLineage/pull/4878) [@MSDehghan](https://github.com/MSDehghan)
+  *Adds dataset identifiers plus catalog and storage facets for reads and writes through the official ClickHouse V2 catalog.*
+* **Spark: Add descriptions to column lineage transformations** [`#4782`](https://github.com/OpenLineage/OpenLineage/pull/4782) [@mobuchowski](https://github.com/mobuchowski) with [@tnazarew](https://github.com/tnazarew)
+  *Captures expression descriptions while resolving Spark column-level lineage transformation chains.*
+* **Spark: Add Lakehouse catalog handler** [`#4797`](https://github.com/OpenLineage/OpenLineage/pull/4797) [@tnazarew](https://github.com/tnazarew)
+  *Adds dedicated handling for Google Lakehouse Catalog identifiers instead of relying on the generic REST catalog path.*
+* **Spark: Emit LOAD DATA source paths as inputs** [`#4848`](https://github.com/OpenLineage/OpenLineage/pull/4848) [@mishrasangeeta87](https://github.com/mishrasangeeta87)
+  *Emits the filesystem path read by `LOAD DATA INPATH` as an input dataset alongside the target table output.*
+* **Spec: Add explicit lineage facets** [`#4804`](https://github.com/OpenLineage/OpenLineage/pull/4804) [@mobuchowski](https://github.com/mobuchowski)
+  *Adds Job and Dataset facets for declaring exact dataset-, field-, and job-level relationships without Cartesian-product inference.*
+* **SQL: Support parenthesized joins** [`#4859`](https://github.com/OpenLineage/OpenLineage/pull/4859) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Extracts table lineage from nested join expressions while preserving aliases, constraints, and subquery traversal.*
+
+### Changed
+
+* **Client/Python: Replace httpx with httpx2** [`#4902`](https://github.com/OpenLineage/OpenLineage/pull/4902) [@dolfinus](https://github.com/dolfinus)
+  *Moves `AsyncHttpTransport` to the maintained `httpx2` drop-in replacement and updates related configuration and tests.*
+* **Clients: Enforce dependentRequired in generated models** [`#4819`](https://github.com/OpenLineage/OpenLineage/pull/4819) [@mobuchowski](https://github.com/mobuchowski)
+  *Adds Java, Python, and Go validation for schema fields that must be supplied together, including explicit lineage job identities.*
+
+### Fixed
+
+* **Client/Java: Fix JDBC IPv6 custom-port extraction** [`#4612`](https://github.com/OpenLineage/OpenLineage/pull/4612) [@matveeysv](https://github.com/matveeysv)
+  *Parses custom ports after bracketed IPv6 hosts without appending an incorrect default port.*
+* **Client/Java: Make ReducedDataset facet comparison null-safe** [`#4838`](https://github.com/OpenLineage/OpenLineage/pull/4838) [@MSDehghan](https://github.com/MSDehghan)
+  *Prevents partition-aware dataset reduction from failing when generated or mocked datasets have null facets.*
+* **Client/Python: Keep the async worker alive after wait** [`#4824`](https://github.com/OpenLineage/OpenLineage/pull/4824) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Keeps `AsyncHttpTransport` usable after `wait_for_completion()` so later events are still delivered.*
+* **Client/Python: Prevent async release-queue deadlock** [`#4882`](https://github.com/OpenLineage/OpenLineage/pull/4882) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Moves released completion events to a worker-owned backlog so bursts cannot block the sole worker on its bounded queue.*
+* **Client/Python: Queue async completion events atomically** [`#4900`](https://github.com/OpenLineage/OpenLineage/pull/4900) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Prevents terminal run events from being stranded when their `START` event completes concurrently.*
+* **Client/Python: Read configuration files as UTF-8** [`#4509`](https://github.com/OpenLineage/OpenLineage/pull/4509) [@hcthakur2004](https://github.com/hcthakur2004)
+  *Avoids locale-dependent decoding failures by reading Python client YAML configuration explicitly as UTF-8.*
+* **dbt: Read OPENLINEAGE_CONTEXT on the local-artifacts path** [`#4808`](https://github.com/OpenLineage/OpenLineage/pull/4808) [@chuenchen309](https://github.com/chuenchen309)
+  *Propagates standardized parent and root run metadata when the dbt wrapper consumes local artifacts.*
+* **dbt: Set the data-quality assertion name on structured-log events** [`#4809`](https://github.com/OpenLineage/OpenLineage/pull/4809) [@chuenchen309](https://github.com/chuenchen309)
+  *Adds the dbt test name to structured-log `dataQualityAssertions`, matching the run-results processor.*
+* **dbt: Use test_metadata presence when parsing assertions** [`#4777`](https://github.com/OpenLineage/OpenLineage/pull/4777) [@kacpermuda](https://github.com/kacpermuda)
+  *Restores short assertion types and column associations for generic tests in dbt manifest v12.*
+* **Great Expectations: Emit a valid producer URI and timezone-aware eventTime** [`#4846`](https://github.com/OpenLineage/OpenLineage/pull/4846) [@chuenchen309](https://github.com/chuenchen309)
+  *Replaces the unresolved producer placeholder and emits RFC 3339 timestamps with a UTC offset.*
+* **Great Expectations: Restore data-quality metrics on 1.x** [`#4733`](https://github.com/OpenLineage/OpenLineage/pull/4733) [@chuenchen309](https://github.com/chuenchen309)
+  *Uses the renamed expectation type field and maps file-size results to `bytes`, restoring metrics and assertions.*
+* **Great Expectations: Stop forwarding data_context on 1.x** [`#4811`](https://github.com/OpenLineage/OpenLineage/pull/4811) [@chuenchen309](https://github.com/chuenchen309)
+  *Allows `OpenLineageValidationAction` to construct on Great Expectations 1.x while retaining compatibility with versions that require the argument.*
+* **Java integrations: Upgrade Jackson to 2.18.8 for CVE-2026-54512 and CVE-2026-54513** [`#4765`](https://github.com/OpenLineage/OpenLineage/pull/4765) [@sulikismaylovv](https://github.com/sulikismaylovv)
+  *Updates bundled Jackson dependencies across Java, Spark, Flink, and Hive and adjusts shaded jars for the newer release.*
+* **Java integrations: Upgrade Jackson to 2.18.9** [`#4853`](https://github.com/OpenLineage/OpenLineage/pull/4853) [@Poojitha-R-Rao](https://github.com/Poojitha-R-Rao)
+  *Applies the subsequent Jackson patch release consistently across the Java client and integrations.*
+* **Spark: Apply removePath.pattern to RDD datasets** [`#4726`](https://github.com/OpenLineage/OpenLineage/pull/4726) [@zerafachris](https://github.com/zerafachris)
+  *Applies configured dataset path removal to RDD job inputs and outputs, matching SQL and DataFrame behavior.*
+* **Spark: Clean up retained lifecycle state** [`#4894`](https://github.com/OpenLineage/OpenLineage/pull/4894) [@mobuchowski](https://github.com/mobuchowski)
+  *Evicts completed jobs, stages, and metrics so long-lived Spark drivers do not retain state without bound.*
+* **Spark: Extract Delta output from V1 micro-batch writes** [`#4884`](https://github.com/OpenLineage/OpenLineage/pull/4884) [@MSDehghan](https://github.com/MSDehghan)
+  *Restores output datasets for Spark 4 structured-streaming writes through Delta's V1 sink.*
+* **Spark: Fix Databricks COPY INTO lineage** [`#4850`](https://github.com/OpenLineage/OpenLineage/pull/4850) [@mishrasangeeta87](https://github.com/mishrasangeeta87)
+  *Emits source inputs and Unity Catalog target outputs for proprietary Databricks `COPY INTO` plan variants.*
+* **Spark: Fix Databricks CTAS output lineage** [`#4849`](https://github.com/OpenLineage/OpenLineage/pull/4849) [@mishrasangeeta87](https://github.com/mishrasangeeta87)
+  *Restores output datasets for CTAS and related V2 create or replace commands on Databricks runtimes.*
+* **Spark: Fix Databricks DELETE lineage** [`#4815`](https://github.com/OpenLineage/OpenLineage/pull/4815) [@mishrasangeeta87](https://github.com/mishrasangeeta87)
+  *Emits the DELETE target as an output and tables referenced by predicate subqueries as inputs.*
+* **Spark: Fix Databricks UPDATE lineage** [`#4835`](https://github.com/OpenLineage/OpenLineage/pull/4835) [@mishrasangeeta87](https://github.com/mishrasangeeta87)
+  *Emits UPDATE targets and SET or WHERE subquery inputs from proprietary Databricks plan nodes.*
+* **Spark: Prevent read-only V2 plans from becoming outputs** [`#4898`](https://github.com/OpenLineage/OpenLineage/pull/4898) [@MSDehghan](https://github.com/MSDehghan)
+  *Stops read-only V2 scans, such as lazy Iceberg checkpoints, from being reported as writes.*
+* **Spark: Register the V1 micro-batch output builder for Spark 4** [`#4772`](https://github.com/OpenLineage/OpenLineage/pull/4772) [@MSDehghan](https://github.com/MSDehghan)
+  *Restores output lineage for Spark 4 structured-streaming jobs that use V1 sinks.*
+* **Spark: Report Iceberg writes through the cached catalog** [`#4896`](https://github.com/OpenLineage/OpenLineage/pull/4896) [@JDarDagran](https://github.com/JDarDagran)
+  *Resolves maintenance-action datasets from the underlying Iceberg relation when writes use `SparkCachedTableCatalog`.*
+* **Spark: Support Spark 4.2 CatalogManager compatibility** [`#4779`](https://github.com/OpenLineage/OpenLineage/pull/4779) [@mobuchowski](https://github.com/mobuchowski)
+  *Avoids listener failures after Spark 4.2 changed `CatalogManager` from a class to an interface.*
+* **SQL: Fix MySQL multi-table DELETE lineage** [`#4775`](https://github.com/OpenLineage/OpenLineage/pull/4775) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Classifies explicit DELETE targets as outputs and joined lookup tables as inputs.*
+* **SQL: Fix Snowflake COPY unload lineage** [`#4791`](https://github.com/OpenLineage/OpenLineage/pull/4791) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Reports source tables as inputs and the destination location as output for Snowflake unload statements.*
+* **SQL: Include aggregate filter lineage** [`#4865`](https://github.com/OpenLineage/OpenLineage/pull/4865) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Captures predicate columns and subquery tables referenced only by aggregate `FILTER` expressions.*
+* **SQL: Include ARRAY subquery inputs** [`#4763`](https://github.com/OpenLineage/OpenLineage/pull/4763) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Includes tables referenced by BigQuery `ARRAY` subqueries in input lineage.*
+* **SQL: Include HAVING subquery inputs** [`#4785`](https://github.com/OpenLineage/OpenLineage/pull/4785) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Includes tables read only by subqueries in `HAVING` expressions.*
+* **SQL: Include JOIN-condition subquery inputs** [`#4783`](https://github.com/OpenLineage/OpenLineage/pull/4783) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Includes tables read only by subqueries in `JOIN ... ON` conditions.*
+* **SQL: Include MERGE-predicate subquery inputs** [`#4855`](https://github.com/OpenLineage/OpenLineage/pull/4855) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Includes tables referenced only by subqueries in `MERGE ON` predicates.*
+* **SQL: Include UPDATE-assignment subquery inputs** [`#4767`](https://github.com/OpenLineage/OpenLineage/pull/4767) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Includes tables read by subqueries in `UPDATE SET` assignment expressions.*
+* **SQL: Include VALUES subquery inputs** [`#4788`](https://github.com/OpenLineage/OpenLineage/pull/4788) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Includes tables read by scalar subqueries inside `VALUES` rows.*
+* **SQL: Preserve lineage through derived PIVOT inputs** [`#4852`](https://github.com/OpenLineage/OpenLineage/pull/4852) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Retains source datasets when a Snowflake `PIVOT` wraps a derived table.*
+
+## [1.52.0](https://github.com/OpenLineage/OpenLineage/compare/1.51.0...1.52.0)
+
+### Added
+
+* **Add generic OpenLineage context configuration for propagating parent-run info** [`#4682`](https://github.com/OpenLineage/OpenLineage/pull/4682) [@kacpermuda](https://github.com/kacpermuda)
+  *Adds one JSON context payload for parent-run info, replacing 6 separate config keys in dbt and Spark.*
+* **Dbt: Capture incremental-strategy config and run-wide full_refresh** [`#4716`](https://github.com/OpenLineage/OpenLineage/pull/4716) [@himakolavennu](https://github.com/himakolavennu)
+  *Captures incremental model settings, such as strategy and partitioning, plus a run-wide full_refresh flag.*
+* **dbt: Emit exposures as a dataset facet on dbt model datasets** [`#4705`](https://github.com/OpenLineage/OpenLineage/pull/4705) [@himakolavennu](https://github.com/himakolavennu)
+  *Adds exposures, such as dashboards and notebooks, as a dataset facet, so lineage now includes table-to-exposure links.*
+* **Flink: Allow disabling checkpoint tracking to reduce excessive RUNNING events** [`#4744`](https://github.com/OpenLineage/OpenLineage/pull/4744) [@wangxiaojing](https://github.com/wangxiaojing)
+  *Adds a setting to turn off checkpoint tracking, cutting unnecessary RUNNING events and REST calls.*
+* **GreatExpectations: Implement FileSizeExpectationsParser for file asset validation** [`#4698`](https://github.com/OpenLineage/OpenLineage/pull/4698) [@maitraymukeshkumarmodi-aiml](https://github.com/maitraymukeshkumarmodi-aiml)
+  *Implements file size checks, so file size expectation results now produce a fileSize facet instead of being ignored.*
+* **Spec: Extend ParentRunFacet with parent and root facets** [`#4680`](https://github.com/OpenLineage/OpenLineage/pull/4680) [@kacpermuda](https://github.com/kacpermuda)
+  *Adds an optional facets field to ParentRunFacet, so producers can forward parent and root facets to child events.*
+* **Client/Python: Add new Datadog DCs** [`#4711`](https://github.com/OpenLineage/OpenLineage/pull/4711) [@HeroCC](https://github.com/HeroCC)
+  *Adds the new UK1 and US2 FedRAMP Datadog sites to the transport's accepted site list.*
+
+### Fixed
+
+* **Client/Java: Fix deserialization crash for facet fields literally named additionalProperties** [`#4743`](https://github.com/OpenLineage/OpenLineage/pull/4743) [@zerafachris](https://github.com/zerafachris)
+  *Fixes a crash when a facet field is named additionalProperties, which confused the JSON deserialiser.*
+* **Client/Python: Don't recurse deep_merge_dicts into a non-dict value** [`#4731`](https://github.com/OpenLineage/OpenLineage/pull/4731) [@chuenchen309](https://github.com/chuenchen309)
+  *Fixes a crash when merging a scalar config value with a dict value from another source.*
+* **Client/Python: Fix async HTTP transport shutdown to wait for events sharing an ID** [`#4728`](https://github.com/OpenLineage/OpenLineage/pull/4728) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Fixes shutdown so it waits for every event, even when several events share the same ID.*
+* **Client/Python: Fix several async transport issues in the Datadog transport** [`#4694`](https://github.com/OpenLineage/OpenLineage/pull/4694) [@mobuchowski](https://github.com/mobuchowski)
+  *Fixes high CPU use and a memory leak in the Datadog transport's async worker.*
+* **Client/Python: Make with_additional_properties() facets picklable** [`#4729`](https://github.com/OpenLineage/OpenLineage/pull/4729) [@zerafachris](https://github.com/zerafachris)
+  *Fixes a pickling error for facets built with with_additional_properties().*
+* **Client/Python: Match tag keys case-insensitively in both directions** [`#4722`](https://github.com/OpenLineage/OpenLineage/pull/4722) [@chuenchen309](https://github.com/chuenchen309)
+  *Fixes tag matching so a user tag overrides an integration tag, regardless of letter case.*
+* **Client/Python: Restore HTTP debuglevel after emit failure** [`#4696`](https://github.com/OpenLineage/OpenLineage/pull/4696) [@hcthakur2004](https://github.com/hcthakur2004)
+  *Restores the HTTP debug level after a failed emit, so it does not stay switched on for later requests.*
+* **Common/dbt: Consume --openlineage-dbt-job-name in its --opt=value form** [`#4730`](https://github.com/OpenLineage/OpenLineage/pull/4730) [@chuenchen309](https://github.com/chuenchen309)
+  *Fixes job name handling so `--openlineage-dbt-job-name=value` no longer breaks the dbt run.*
+* **Common/dbt: Let the ~/.dbt profiles directory fallback run** [`#4725`](https://github.com/OpenLineage/OpenLineage/pull/4725) [@chuenchen309](https://github.com/chuenchen309)
+  *Fixes the profiles directory lookup so it now falls back to `~/.dbt/` as intended.*
+* **Common/dbt: Resolve dbt test seed inputs by alias, not logical name** [`#4732`](https://github.com/OpenLineage/OpenLineage/pull/4732) [@chuenchen309](https://github.com/chuenchen309)
+  *Fixes seed input resolution so tests use the seed's alias instead of its logical name.*
+* **Common/dbt: Separate the default spark port from the host** [`#4724`](https://github.com/OpenLineage/OpenLineage/pull/4724) [@chuenchen309](https://github.com/chuenchen309)
+  *Fixes a missing colon in the default Spark port, which broke the dataset namespace.*
+* **Common/dbt: Use the dataset namespace for the SQL query externalQuery facet** [`#4723`](https://github.com/OpenLineage/OpenLineage/pull/4723) [@chuenchen309](https://github.com/chuenchen309)
+  *Fixes the SQL query externalQuery facet to use the dataset namespace, not a placeholder value.*
+* **Sql: Include WHERE subquery inputs in table lineage** [`#4752`](https://github.com/OpenLineage/OpenLineage/pull/4752) [@mattfaltyn](https://github.com/mattfaltyn)
+  *Includes tables referenced only in a WHERE subquery, such as WHERE EXISTS, in table lineage.*
+
+## [1.51.0](https://github.com/OpenLineage/OpenLineage/compare/1.50.0...1.51.0)
+
+### Added
+
+* **Dbt: Capture dbt model meta/config values** [`#4653`](https://github.com/OpenLineage/OpenLineage/pull/4653) [@mobuchowski](https://github.com/mobuchowski)
+  *Capture per-model `config` values (e.g. `materialized`, `access`, `owner`, `group`) and the user-defined `meta` map from the dbt manifest into a new `dbt_model` dataset facet, attached in both the legacy/local and structured-logs dbt processors.*
+* **Spark: Add support for open source Unity Catalog (Spark 4.0)** [`#3674`](https://github.com/OpenLineage/OpenLineage/pull/3674) [@arturowczarek](https://github.com/arturowczarek)
+  *Add a catalog handler for the open source Unity Catalog's `UCSingleCatalog` Spark catalog so output dataset facets are produced when using OSS Unity Catalog, which cannot reuse the existing `DeltaHandler` implementation.*
+* **Spec: Extend jobTypeJobFacet to capture event emission lifecycle** [`#4592`](https://github.com/OpenLineage/OpenLineage/pull/4592) [@jakub-moravec](https://github.com/jakub-moravec)
+  *Extend the Job Type facet so producers, particularly streaming producers that emit a single event covering a time period rather than START/RUNNING/COMPLETE events, can document the lifecycle of the OpenLineage events consumers should expect.*
+
+### Fixed
+
+* **Spark: Fix missing output lineage for insertInto with append mode** [`#4676`](https://github.com/OpenLineage/OpenLineage/pull/4676) [@mishrasangeeta87](https://github.com/mishrasangeeta87)
+  *Fix a bug where `df.write.mode("append").insertInto(table)` did not emit an output dataset, by extracting the target table directly from the `AppendData` logical plan, aligning append-mode handling with overwrite-mode.*
+* **Spark: Fix Unity Catalog symlink metadata on Databricks** [`#4660`](https://github.com/OpenLineage/OpenLineage/pull/4660) [@mishrasangeeta87](https://github.com/mishrasangeeta87)
+  *Build Databricks Unity Catalog table symlinks using the fully qualified table name and a `unity-catalog` namespace instead of one derived from the underlying storage path, giving lineage consumers stable, catalog-qualified identifiers.*
+* **Client/Java: Change shaded paths to avoid conflicts when using composite transport** [`#4652`](https://github.com/OpenLineage/OpenLineage/pull/4652) [@tnazarew](https://github.com/tnazarew)
+  *Relocate shaded classes per-transport (e.g. `io.openlineage.client.transports.gcs.shaded.x`) instead of to a single shared shaded package, fixing Google library version conflicts when combining `gcs` and `gcplineage` transports in a composite transport.*
+* **Client/Java: Normalize abfs/wasb to abfss/wasbs in ObjectStorageDatasetExtractor** [`#4661`](https://github.com/OpenLineage/OpenLineage/pull/4661) [@arturowczarek](https://github.com/arturowczarek)
+  *Treat `abfs://` and `wasb://` URIs the same as their TLS variants (`abfss`/`wasbs`) when deriving the object-storage namespace, since they point at the same underlying files and only differ in transport.*
+* **Client/Java: Stop swallowing actual cause when using CompositeTransport** [`#4666`](https://github.com/OpenLineage/OpenLineage/pull/4666) [@mobuchowski](https://github.com/mobuchowski)
+  *Preserve the underlying exception instead of only its message when a `CompositeTransport` emit fails, so the real cause is visible instead of being lost.*
+* **Common: Handle trailing command options** [`#4624`](https://github.com/OpenLineage/OpenLineage/pull/4624) [@hcthakur2004](https://github.com/hcthakur2004)
+  *Avoid indexing past the end of command-line arguments when a trailing option has no value.*
+* **Common: Preserve nullable chain input** [`#4627`](https://github.com/OpenLineage/OpenLineage/pull/4627) [@hcthakur2004](https://github.com/hcthakur2004)
+  *Avoid mutating the caller-provided chain in `get_from_nullable_chain`, keeping it reusable after lookup.*
+* **GreatExpectations: Preserve datasource URL ports** [`#4679`](https://github.com/OpenLineage/OpenLineage/pull/4679) [@hcthakur2004](https://github.com/hcthakur2004)
+  *Preserve the port on a datasource URL when Great Expectations strips credentials from it.*
+* **Python: Isolate Datadog config defaults** [`#4586`](https://github.com/OpenLineage/OpenLineage/pull/4586) [@hcthakur2004](https://github.com/hcthakur2004)
+  *Replace shared, mutable Datadog config dictionary defaults with per-instance factories so retry and async transport rule defaults aren't accidentally shared across instances.*
+* **Python: Support file URI transport paths** [`#4656`](https://github.com/OpenLineage/OpenLineage/pull/4656) [@hcthakur2004](https://github.com/hcthakur2004)
+  *Normalize local `file://` URIs before opening file transport paths so events can be appended through a `file://` log path.*
+* **Spark: Fix Iceberg handler detection to probe SparkCatalog instead of Catalog** [`#4665`](https://github.com/OpenLineage/OpenLineage/pull/4665) [@arturowczarek](https://github.com/arturowczarek)
+  *Detect Iceberg by the presence of the `iceberg-spark` `SparkCatalog` class rather than `iceberg-core`'s `Catalog`, so the Iceberg handler no longer activates in environments where `iceberg-core` is on the classpath without `iceberg-spark`.*
+
+## [1.50.0](https://github.com/OpenLineage/OpenLineage/compare/1.49.0...1.50.0)
+
+### Added
+
+* **Client/Java: Add timeout-aware run event emission support** [`#4613`](https://github.com/OpenLineage/OpenLineage/pull/4613) [@jsingh-yelp](https://github.com/jsingh-yelp)
+  *Add a timeout-aware `emit` overload to the Java client and `Transport` API, allowing callers to provide a bounded wait when emitting `RunEvent`s; Kafka transport uses the timeout to wait for producer acknowledgement before returning.*
+* **Flink: Add support for OpenLineage events in detached Flink Session Mode** [`#4596`](https://github.com/OpenLineage/OpenLineage/pull/4596) [@jsingh-yelp](https://github.com/jsingh-yelp)
+  *Enable full OpenLineage lifecycle events (RUNNING, COMPLETE, FAIL) for Flink jobs submitted in detached Session Mode by introducing `OpenLineageDetachedJobStatusChangedListener` that initialises the Flink job ID from the REST API, bypassing the missing `JobCreatedEvent` on the JobManager side.*
+
+### Fixed
+
+* **Flink: Emit ABORT event for canceled jobs instead of FAIL** [`#4615`](https://github.com/OpenLineage/OpenLineage/pull/4615) [@wangxiaojing](https://github.com/wangxiaojing)
+  *Map `JobStatus.CANCELED` to `EventType.ABORT` in Flink 2 job status handling; previously all non-FINISHED terminal statuses were mapped to FAIL, causing user-canceled jobs to appear as failures in downstream OpenLineage consumers.*
+* **Python: Fix env var facet overwriting event-supplied values** [`#4635`](https://github.com/OpenLineage/OpenLineage/pull/4635) [@kacpermuda](https://github.com/kacpermuda)
+  *Merge client-configured environment variables into any `environmentVariables` facet already set by the producer instead of replacing it; event-supplied values take precedence and a warning is logged on conflict.*
+* **Spark: Fix missing Iceberg scan report facet using scanReportSupplier** [`#4633`](https://github.com/OpenLineage/OpenLineage/pull/4633) [@fm100](https://github.com/fm100)
+  *Fix missing `IcebergScanReport` input dataset facet in CTAS/RTAS queries by reading the report directly from `scanReportSupplier` when available, rather than relying on `OpenLineageMetricsReporter` which is registered after the scan has already occurred.*
+
+## [1.49.0](https://github.com/OpenLineage/OpenLineage/compare/1.48.0...1.49.0)
+
+### Added
+
+* **Java: Add CassandraJdbcExtractor** [`#4610`](https://github.com/OpenLineage/OpenLineage/pull/4610) [@matveeysv](https://github.com/matveeysv)
+  *Add `CassandraJdbcExtractor` to parse Cassandra JDBC URLs according to the driver specification, enabling lineage tracking for Cassandra databases via JDBC.*
+
+### Fixed
+
+* **dbt: Add missing column lineage for structured log processor** [`#4599`](https://github.com/OpenLineage/OpenLineage/pull/4599) [@fm100](https://github.com/fm100)
+  *Fix missing column lineage facet in `DbtStructuredLogsProcessor` when using `--consume-structured-logs` option by attaching the column lineage facet to the output dataset on node finished events.*
+* **dbt: Use fully qualified job ID for externalQuery run facet for BigQuery** [`#4591`](https://github.com/OpenLineage/OpenLineage/pull/4591) [@fm100](https://github.com/fm100)
+  *Use a fully qualified job ID (with project ID and location) for the `externalQueryId` in the `externalQuery` run facet when using the dbt-bigquery adapter; also adds `externalQuery` run facet support when using `--consume-structured-logs`.*
+* **Spark: Fix GCP Dataproc jobId when job has multiple attempts** [`#4598`](https://github.com/OpenLineage/OpenLineage/pull/4598) [@codelixir](https://github.com/codelixir)
+  *Exclude the `dataproc_job_attempt_timestamp` tag prefix when reading the job ID from Yarn tags in the GCP Dataproc facet, preventing the attempt timestamp from being reported as the job ID on retried jobs.*
+* **Spark: Fix Lakehouse detection mechanism** [`#4611`](https://github.com/OpenLineage/OpenLineage/pull/4611) [@tnazarew](https://github.com/tnazarew)
+  *Fix incorrect Spark configuration properties used in the Lakehouse Hive Catalog detection logic and extend catalog detection to `V2SessionCatalogHandler` used by DatasetBuilders.*
+* **Spark: Fix Snowflake column lineage for quoted identifiers** [`#4602`](https://github.com/OpenLineage/OpenLineage/pull/4602) [@mrpalash-amz](https://github.com/mrpalash-amz)
+  *Fix missing column lineage when the Snowflake Spark connector uses quoted identifiers (e.g. in AWS Glue ETL with `dbtable` path) by applying `stripQuotes()` normalization on both sides of identifier comparisons in `ColumnLevelLineageBuilder` and `SqlCollector`.*
+
+## [1.48.0](https://github.com/OpenLineage/OpenLineage/compare/1.47.1...1.48.0)
+
+### Added
+
+* **Spark: Add iceberg s3 tables catalog support** [`#4558`](https://github.com/OpenLineage/OpenLineage/pull/4558) [@mobuchowski](https://github.com/mobuchowski)
+  *Fix incorrect Glue table symlink attachment when using S3 Tables as the Iceberg catalog by adding dedicated S3 Tables catalog support and preventing Glue fallback when the S3 Tables catalog is active.*
+* **Spark: Add Lakehouse Hive Catalog handling** [`#4574`](https://github.com/OpenLineage/OpenLineage/pull/4574) [@tnazarew](https://github.com/tnazarew)
+  *Add support for the Lakehouse (formerly BigLake) Hive Catalog used by Spark jobs running on Managed Spark (formerly Dataproc).*
+* **Spark: Add Snowflake Iceberg REST catalog (Horizon) support** [`#4546`](https://github.com/OpenLineage/OpenLineage/pull/4546) [@adnanhemani](https://github.com/adnanhemani)
+  *Add support for the Snowflake Horizon Iceberg REST catalog, enabling the Spark integration to emit correct dataset identifiers with Snowflake namespaces for Iceberg tables managed through Snowflake's REST catalog.*
+
+### Changed
+
+* **Client/Java: Upgrade Kinesis Producer Library to 1.0.7 and AWS SDK to 2.44.3** [`#4536`](https://github.com/OpenLineage/OpenLineage/pull/4536) [@W-Ely](https://github.com/W-Ely)
+  *Upgrade the Amazon Kinesis Producer Library (KPL) from 0.15.12 to 1.0.7 and update AWS SDK dependencies to 2.44.3 to maintain compatibility and pick up upstream fixes.*
+* **Python: Log if JSON parsing fails for env var** [`#4552`](https://github.com/OpenLineage/OpenLineage/pull/4552) [@kacpermuda](https://github.com/kacpermuda)
+  *Add a warning log message when JSON parsing of OpenLineage configuration from environment variables fails, making configuration errors easier to diagnose.*
+* **Spark: Make iceberg catalog identifiers optional** [`#4557`](https://github.com/OpenLineage/OpenLineage/pull/4557) [@mobuchowski](https://github.com/mobuchowski)
+  *Change `BaseCatalogTypeHandler.getIdentifier()` to return `Optional<DatasetIdentifier>` instead of a nullable value, making the contract for Iceberg catalog type handlers more explicit and null-safe.*
+* **Spark: Refactor of Dataset builder** [`#4587`](https://github.com/OpenLineage/OpenLineage/pull/4587) [@tnazarew](https://github.com/tnazarew)
+  *Refactor Spark integration's dataset-building logic from overloaded methods to a more flexible builder pattern, improving extensibility and maintainability.*
+
+### Fixed
+
+* **Python: Detect GitHub pull request head refs** [`#4561`](https://github.com/OpenLineage/OpenLineage/pull/4561) [@hcthakur2004](https://github.com/hcthakur2004)
+  *Fix pull request number detection in the Python client to recognize `refs/pull/<number>/head` format (used in GitHub Actions `pull_request` events) in addition to the existing `refs/pull/<number>/merge` form.*
+* **Spark: Fix SnowflakeCatalogTypeHandler.getIdentifier() return type** [`#4571`](https://github.com/OpenLineage/OpenLineage/pull/4571) [@mobuchowski](https://github.com/mobuchowski)
+  *Fix `SnowflakeCatalogTypeHandler.getIdentifier()` to return `Optional<DatasetIdentifier>` as required by `BaseCatalogTypeHandler`, correcting a type mismatch introduced when the Snowflake Iceberg REST catalog handler was first added.*
+* **Spark: Map sqlserver to MsSqlDialect** [`#4556`](https://github.com/OpenLineage/OpenLineage/pull/4556) [@dbathie-wtg](https://github.com/dbathie-wtg)
+  *Map Spark JDBC `sqlserver` URLs to `MsSqlDialect` so SQL Server queries using bracketed identifiers (`[schema].[table]`) are parsed correctly during lineage extraction.*
+
+## [1.47.1](https://github.com/OpenLineage/OpenLineage/compare/1.47.0...1.47.1)
+
+### Changed
+
+* **Client/Go: Rewrite code generator** [`#4501`](https://github.com/OpenLineage/OpenLineage/pull/4501) [@tnazarew](https://github.com/tnazarew)
+  *Replace the `quicktype`-based text-manipulation generator with a structured pipeline that parses spec files via `go-jsonschema`, resolves references, and renders facet classes — enabling extension of generated classes (e.g. byool resources). Also renames `Run` → `RunWrapper` and `RunInfo` → `Run` for consistency with `Job` and `Dataset`.*
+
+### Fixed
+
+* **dbt: Use correct name for fabric adapter** [`#4542`](https://github.com/OpenLineage/OpenLineage/pull/4542) [@mobuchowski](https://github.com/mobuchowski)
+  *Fix `extract_adapter_type` lookup for the Microsoft Fabric adapter by aligning the `Adapter` enum name with the dbt adapter type (`fabric`), while keeping the `fabric-warehouse` OpenLineage namespace unchanged.*
+
+## [1.47.0](https://github.com/OpenLineage/OpenLineage/compare/1.46.0...1.47.0)
+
+### Added
+
+* **dbt: Add Microsoft Fabric adapter support** [`#4485`](https://github.com/OpenLineage/OpenLineage/pull/4485) [@harels](https://github.com/harels)
+  *Register `dbt-fabric` in the supported `Adapter` enum and add `fabric://` namespace extraction, preventing `NotImplementedError` on Fabric profiles and enabling lineage tracking for Microsoft Fabric datasets.*
+* **Flink: Add ClickHouse JDBC support** [`#4495`](https://github.com/OpenLineage/OpenLineage/pull/4495) [@och5351](https://github.com/och5351)
+  *Add `ClickHouseJdbcExtractor` to enable lineage tracking for ClickHouse JDBC connections, supporting both `jdbc:clickhouse://` and `jdbc:ch://` URL schemes with optional protocol prefix removal.*
+* **Flink: Extract generic schema and config facet visitors** [`#4506`](https://github.com/OpenLineage/OpenLineage/pull/4506) [@jsingh-yelp](https://github.com/jsingh-yelp)
+  *Add `ConfigFacetVisitor` and `SchemaFacetVisitor` for non-Table API Flink 2 datasets, enabling schema and configuration metadata extraction for DataStream API connectors beyond the Table API.*
+* **Spec/Python: Extend DataQualityAssertionsDatasetFacet with new information** [`#4457`](https://github.com/OpenLineage/OpenLineage/pull/4457) [@kacpermuda](https://github.com/kacpermuda)
+  *Extend `DataQualityAssertionsDatasetFacet` with additional fields (actual value, expected value, severity) aligned with `TestRunFacet`, bumping the facet spec to 1-1-0.*
+
+### Changed
+
+* **dbt: Expose failure counts and thresholds on dbt test facets** [`#4500`](https://github.com/OpenLineage/OpenLineage/pull/4500) [@mobuchowski](https://github.com/mobuchowski)
+  *Populate `actual` and `expected` fields on `DataQualityAssertionsDatasetFacet` and `TestRunFacet` with the dbt test failure count and error threshold, enabling consumers to distinguish passing tests from failures and understand configured tolerances.*
+
+### Fixed
+
+* **Client/Java: Fix MySqlJdbcExtractor incorrectly includes URL database in qualified table names** [`#4497`](https://github.com/OpenLineage/OpenLineage/pull/4497) [@och5351](https://github.com/och5351)
+  *Fix MySQL JDBC extractor to not prepend the URL database to already-qualified table names, preventing invalid 3-level identifiers like `mydb.schema.table1` (MySQL treats DATABASE and SCHEMA as synonyms).*
+* **dbt: Allow retry command** [`#4520`](https://github.com/OpenLineage/OpenLineage/pull/4520) [@mobuchowski](https://github.com/mobuchowski)
+  *Fix dbt-ol to recognize `retry` as a valid dbt command so lineage is captured when re-running failed nodes.*
+* **dbt: Emit FAIL on aggregate test event when assertions failed** [`#4523`](https://github.com/OpenLineage/OpenLineage/pull/4523) [@mobuchowski](https://github.com/mobuchowski)
+  *Fix aggregate test events in the legacy `consume_local_artifacts` path that emitted COMPLETE (success) even when the embedded `DataQualityAssertions` facet showed error-severity assertion failures.*
+* **dbt: Fix race condition in dbt parsing** [`#4472`](https://github.com/OpenLineage/OpenLineage/pull/4472) [@mobuchowski](https://github.com/mobuchowski)
+  *Fix stale `manifest.json` from a prior invocation being loaded before dbt finishes its parse phase by subscribing to the `ArtifactWritten` structured log event (dbt ≥ 1.9) and lazy-loading for older versions.*
+* **dbt: Guard against None node_unique_id in get_job_type()** [`#4489`](https://github.com/OpenLineage/OpenLineage/pull/4489) [@hcthakur2004](https://github.com/hcthakur2004)
+  *Fix `AttributeError: 'NoneType' object has no attribute 'startswith'` crash when `node_info.unique_id` is absent from the event by adding an early `None` guard.*
+* **dbt: Handle dbt owner list** [`#4515`](https://github.com/OpenLineage/OpenLineage/pull/4515) [@mobuchowski](https://github.com/mobuchowski)
+  *Fix crash when the dbt `owner` metadata field is a list rather than a string, handling both single-owner and multi-owner configurations gracefully.*
+* **dbt: Handle missing "description" key in DbtArtifactProcessor for dbt-fusion support** [`#4499`](https://github.com/OpenLineage/OpenLineage/pull/4499) [@ichirotakami](https://github.com/ichirotakami)
+  *Fix `KeyError` in `extract_dataset_data()` for dbt-fusion manifests where source nodes omit the `description` key by using `.get()` with an empty string default.*
+* **dbt: Propagate root parent through dbt-run wrapper to child events** [`#4522`](https://github.com/OpenLineage/OpenLineage/pull/4522) [@mobuchowski](https://github.com/mobuchowski)
+  *Fix `root=None` in the parent facet for per-node events emitted via the legacy `consume_local_artifacts` path by propagating `root_parent_*` fields to `dbt_run_metadata`.*
+* **dbt: Specify utf-8 encoding when opening files** [`#4503`](https://github.com/OpenLineage/OpenLineage/pull/4503) [@hcthakur2004](https://github.com/hcthakur2004)
+  *Fix file reading in the dbt provider to explicitly specify UTF-8 encoding, preventing `UnicodeDecodeError` on systems where the default locale encoding is not UTF-8.*
+* **Hive: Fix NPE in Parsing.buildQueryTree for 3+ way set operations** [`#4498`](https://github.com/OpenLineage/OpenLineage/pull/4498) [@1fanwang](https://github.com/1fanwang)
+  *Fix `NullPointerException` when processing Hive queries with 3+ way `UNION ALL`, `INTERSECT`, or `EXCEPT` set operations by recursively descending through intermediate `QBExpr` nodes instead of assuming leaf-only structure.*
+* **Spark: Add support for SparkChangelogTable in IcebergHandler** [`#4439`](https://github.com/OpenLineage/OpenLineage/pull/4439) [@NETIZEN-11](https://github.com/NETIZEN-11)
+  *Fix `ClassCastException` when Iceberg returns `SparkChangelogTable` instead of `SparkTable` by replacing the unsafe direct cast with `instanceof` checks and graceful fallback handling.*
+* **Spark: Bump httpclient5 to 5.6.1 for CVE-2026-40542** [`#4521`](https://github.com/OpenLineage/OpenLineage/pull/4521) [@Poojitha-R-Rao](https://github.com/Poojitha-R-Rao)
+  *Upgrade `httpclient5` dependency to 5.6.1 to address security vulnerability CVE-2026-40542.*
+* **Spark: Fix PathUtils.reconstructDefaultLocation malformed URI for S3 paths** [`#4505`](https://github.com/OpenLineage/OpenLineage/pull/4505) [@creazyfrog](https://github.com/creazyfrog)
+  *Fix incorrect use of Hadoop's 3-argument `Path` constructor that produced malformed S3 URIs like `s3://bucket/prefix://database.db./table_name`, which caused `IllegalArgumentException` and silently dropped all lineage events.*
+* **Spark: Update AWS SDK to resolve CVE-2026-33871** [`#4427`](https://github.com/OpenLineage/OpenLineage/pull/4427) [@Poojitha-R-Rao](https://github.com/Poojitha-R-Rao)
+  *Upgrade AWS SDK version to address security vulnerability CVE-2026-33871 (netty-codec).*
 
 ## [1.46.0](https://github.com/OpenLineage/OpenLineage/compare/1.45.0...1.46.0)
 

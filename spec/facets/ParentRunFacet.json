@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://openlineage.io/spec/facets/1-1-0/ParentRunFacet.json",
+  "$id": "https://openlineage.io/spec/facets/1-2-0/ParentRunFacet.json",
   "$defs": {
     "RootRun": {
       "type": "object",
@@ -9,6 +9,16 @@
           "description": "The globally unique ID of the root run associated with the root job.",
           "type": "string",
           "format": "uuid"
+        },
+        "facets": {
+          "description": "Selected subset of facets of the root run (not the current run), forwarded here for convenience. See the root run's own event for full information.",
+          "type": "object",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": { "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunFacet" }
+            }
+          ]
         }
       },
       "required": ["runId"]
@@ -25,6 +35,16 @@
           "description": "The unique name containing root job within that namespace",
           "type": "string",
           "example": "myjob.mytask"
+        },
+        "facets": {
+          "description": "Selected subset of facets of the root job (not the current job), forwarded here for convenience. See the root job's own event for full information.",
+          "type": "object",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": { "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/JobFacet" }
+            }
+          ]
         }
       },
       "required": ["namespace", "name"]
@@ -45,6 +65,18 @@
                   "description": "The globally unique ID of the run associated with the job.",
                   "type": "string",
                   "format": "uuid"
+                },
+                "facets": {
+                  "description": "Selected subset of facets of the parent run (not the current run), forwarded here for convenience. See the parent run's own event for full information.",
+                  "type": "object",
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunFacet"
+                      }
+                    }
+                  ]
                 }
               },
               "required": ["runId"]
@@ -61,6 +93,18 @@
                   "description": "The unique name for that job within that namespace",
                   "type": "string",
                   "example": "myjob.mytask"
+                },
+                "facets": {
+                  "description": "Selected subset of facets of the parent job (not the current job), forwarded here for convenience. See the parent job's own event for full information.",
+                  "type": "object",
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": {
+                        "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/JobFacet"
+                      }
+                    }
+                  ]
                 }
               },
               "required": ["namespace", "name"]

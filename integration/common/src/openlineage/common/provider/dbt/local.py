@@ -89,6 +89,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         *args,
         **kwargs,
     ):
+        """Load the selected project and configure artifact paths and connection details."""
         super().__init__(*args, **kwargs)
         self.dbt_command_line = dbt_command_line
         if self.dbt_command_line is None:
@@ -96,6 +97,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         self.jinja_environment: Environment | None = None
 
         absolute_dir = os.path.abspath(project_dir)
+        self.project_dir = absolute_dir
         dbt_project = self.load_yaml_with_jinja(os.path.join(project_dir, "dbt_project.yml"))
         self.target_path = target_path
         target_path = self.build_target_path(dbt_project)
@@ -198,7 +200,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
     def load_metadata(
         cls, path: str, desired_schema_versions: list[int], logger: logging.Logger
     ) -> dict[Any, Any]:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             metadata = json.load(f)
             str_schema_version = get_from_nullable_chain(metadata, ["metadata", "dbt_schema_version"])
             schema_version = cls.get_schema_version(metadata)
@@ -233,7 +235,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
 
     @staticmethod
     def load_yaml(path: str) -> dict:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return yaml.safe_load(f)
 
     @staticmethod
@@ -289,8 +291,11 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         """
         from_command = parse_single_arg(command, ["--profiles-dir"])
         from_env_var = os.getenv("DBT_PROFILES_DIR")
-        default_dir = "~/.dbt/"
-        current_working_directory = os.getcwd()
+        default_dir = os.path.expanduser("~/.dbt/")
+        # dbt only falls back to the working directory when it actually holds a
+        # profiles.yml, otherwise it uses default_dir.
+        cwd = os.getcwd()
+        current_working_directory = cwd if os.path.exists(os.path.join(cwd, "profiles.yml")) else None
         return from_command or from_env_var or current_working_directory or default_dir
 
     def dbt_run_run_facet(self) -> dict[str, DbtRunRunFacet]:
@@ -304,5 +309,6 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
                 project_version=self.project_version,
                 profile_name=self.profile_name,
                 dbt_runtime="core",
+                full_refresh=self.full_refresh,
             )
         }

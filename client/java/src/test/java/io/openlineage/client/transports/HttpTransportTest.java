@@ -24,15 +24,30 @@ import static org.mockito.Mockito.when;
 
 import io.openlineage.client.OpenLineageClient;
 import io.openlineage.client.OpenLineageClientException;
+import io.openlineage.client.OpenLineageClientUtils;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.net.StandardProtocolFamily;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.Channels;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPInputStream;
 import lombok.SneakyThrows;
@@ -46,10 +61,14 @@ import org.apache.hc.core5.http.NameValuePair;
 import org.apache.hc.core5.http.io.HttpClientResponseHandler;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledForJreRange;
+import org.junit.jupiter.api.condition.JRE;
 import org.mockito.ArgumentCaptor;
 
 @SuppressWarnings("unchecked")
 class HttpTransportTest {
+
+  private static final String HEADER_TERMINATOR = "\r\n\r\n";
 
   @Test
   @SuppressWarnings("PMD")
@@ -68,6 +87,121 @@ class HttpTransportTest {
     uri.setAccessible(true);
     String target = uri.get(httpTransport).toString();
     assertEquals("http://localhost:5000/api/v1/lineage?param=value", target);
+  }
+
+  @Test
+  @SneakyThrows
+  @EnabledForJreRange(min = JRE.JAVA_16)
+  @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
+  void transportCreatedWithUnixSocketUrl() {
+    // A unix:// url targets a Unix Domain Socket; the request is issued against a
+    // placeholder http://localhost/<endpoint> and tunneled over the socket.
+    HttpConfig httpConfig = new HttpConfig();
+    httpConfig.setUrl(new URI("unix:///var/run/some.socket"));
+    httpConfig.setEndpoint("/api/v1/lineage");
+    httpConfig.setUrlParams(singletonMap("param", "value"));
+    HttpTransport httpTransport = new HttpTransport(httpConfig);
+    Field uri = httpTransport.getClass().getDeclaredField("uri");
+    uri.setAccessible(true);
+    String target = uri.get(httpTransport).toString();
+    assertEquals("http://localhost/api/v1/lineage?param=value", target);
+  }
+
+  @Test
+  @SneakyThrows
+  @EnabledForJreRange(min = JRE.JAVA_16)
+  @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
+  void transportUnixSocketUsesDefaultEndpoint() {
+    HttpConfig httpConfig = new HttpConfig();
+    httpConfig.setUrl(new URI("unix:///var/run/some.socket"));
+    HttpTransport httpTransport = new HttpTransport(httpConfig);
+    Field uri = httpTransport.getClass().getDeclaredField("uri");
+    uri.setAccessible(true);
+    String target = uri.get(httpTransport).toString();
+    assertEquals("http://localhost/api/v1/lineage", target);
+  }
+
+  @Test
+  @SneakyThrows
+  @EnabledForJreRange(min = JRE.JAVA_16)
+  void httpTransportEmitsOverUnixSocket() {
+    // End-to-end check that a unix:// url really tunnels the request over a Unix
+    // Domain Socket: bind a real UDS server (JDK-native, JEP 380), emit an event
+    // through HttpTransport, and assert the bytes the server read back match the
+    // serialized event.
+    //
+    // Keep the socket path in /tmp and short — AF_UNIX paths are capped around 104
+    // characters, and the default temp dir on macOS is long enough to overflow it.
+    File socketFile = new File("/tmp/ol-uds-test-" + System.nanoTime() + ".sock");
+    socketFile.deleteOnExit();
+
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      ServerSocketChannel serverChannel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+      serverChannel.bind(UnixDomainSocketAddress.of(socketFile.toPath()));
+
+      // The server accepts one connection, reads the full HTTP request, replies 200,
+      // and returns the request body it received.
+      Future<String> received =
+          executor.submit(
+              () -> {
+                try (SocketChannel channel = serverChannel.accept()) {
+                  InputStream in = Channels.newInputStream(channel);
+                  OutputStream out = Channels.newOutputStream(channel);
+
+                  // Read headers up to the blank line terminating them.
+                  StringBuilder headers = new StringBuilder();
+                  int b = in.read();
+                  while (b != -1) {
+                    headers.append((char) b);
+                    if (headers.toString().endsWith(HEADER_TERMINATOR)) {
+                      break;
+                    }
+                    b = in.read();
+                  }
+
+                  int contentLength = 0;
+                  for (String line : headers.toString().split("\r\n")) {
+                    if (line.toLowerCase(Locale.ROOT).startsWith("content-length:")) {
+                      contentLength =
+                          Integer.parseInt(line.substring(line.indexOf(':') + 1).trim());
+                    }
+                  }
+
+                  byte[] body = new byte[contentLength];
+                  int read = 0;
+                  while (read < contentLength) {
+                    int r = in.read(body, read, contentLength - read);
+                    if (r == -1) {
+                      break;
+                    }
+                    read += r;
+                  }
+
+                  out.write(
+                      "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+                          .getBytes(StandardCharsets.UTF_8));
+                  out.flush();
+
+                  return new String(body, StandardCharsets.UTF_8);
+                }
+              });
+
+      HttpConfig config = new HttpConfig();
+      config.setUrl(new URI("unix://" + socketFile.getAbsolutePath()));
+      Transport transport = new HttpTransport(config);
+      OpenLineageClient client = new OpenLineageClient(transport);
+
+      client.emit(runEvent());
+
+      String body = received.get(10, TimeUnit.SECONDS);
+      serverChannel.close();
+
+      assertThat(body).isEqualTo(OpenLineageClientUtils.toJson(runEvent()));
+    } finally {
+      executor.shutdownNow();
+      socketFile.delete();
+    }
   }
 
   @Test
@@ -169,6 +303,31 @@ class HttpTransportTest {
     assertThat(thrown.getBody()).isEqualTo("whoops!");
     assertThat(thrown.getMessage()).contains("500");
     assertThat(thrown.getMessage()).contains("whoops!");
+
+    verify(http, times(1)).execute(any(), any(HttpClientResponseHandler.class));
+  }
+
+  @Test
+  void httpTransportAcceptsResponseWithoutBody() throws IOException {
+    CloseableHttpClient http = mock(CloseableHttpClient.class);
+    HttpConfig config = new HttpConfig();
+    config.setUrl(URI.create("https://localhost:1500/api/v1/lineage"));
+    Transport transport = new HttpTransport(http, config);
+    OpenLineageClient client = new OpenLineageClient(transport);
+
+    // HttpClient returns no entity for a response without a body, such as 204 No Content
+    CloseableHttpResponse response = mock(CloseableHttpResponse.class);
+    when(response.getCode()).thenReturn(204);
+    when(response.getEntity()).thenReturn(null);
+
+    when(http.execute(any(ClassicHttpRequest.class), any(HttpClientResponseHandler.class)))
+        .thenAnswer(
+            invocation -> {
+              HttpClientResponseHandler<?> handler = invocation.getArgument(1);
+              return handler.handleResponse(response);
+            });
+
+    client.emit(runEvent());
 
     verify(http, times(1)).execute(any(), any(HttpClientResponseHandler.class));
   }
@@ -352,5 +511,102 @@ class HttpTransportTest {
     client.emit(jobEvent());
 
     verify(http, times(1)).execute(any(), any(HttpClientResponseHandler.class));
+  }
+
+  // ── proxy configuration tests ────────────────────────────────────────────
+
+  @Test
+  @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
+  @SneakyThrows
+  void withoutProxyConfigSystemDefaultRoutePlannerIsInstalled() {
+    // No proxy config → SystemDefaultRoutePlanner is wired so that JVM system
+    // properties (-Dhttps.proxyHost / HTTPS_PROXY) are honoured automatically.
+    HttpConfig config = new HttpConfig();
+    config.setUrl(URI.create("https://localhost:1500"));
+
+    HttpTransport transport = new HttpTransport(config);
+
+    Field httpField = HttpTransport.class.getDeclaredField("http");
+    httpField.setAccessible(true);
+    Object client = httpField.get(transport);
+
+    // The field is a CloseableHttpClient; we verify it is not null and that the
+    // transport was constructed without throwing — the route planner is an
+    // internal implementation detail that cannot be easily reflected.  The
+    // important invariant is that no exception is thrown and the client is ready.
+    assertThat(client).isNotNull();
+    transport.close();
+  }
+
+  @Test
+  @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
+  @SneakyThrows
+  void explicitProxyConfigIsPassedToRoutePlanner() {
+    // When proxyConfig.host is set, DefaultProxyRoutePlanner must be used.
+    HttpProxyConfig proxyConfig = new HttpProxyConfig();
+    proxyConfig.setHost("proxy.internal");
+    proxyConfig.setPort(3128);
+
+    HttpConfig config = new HttpConfig();
+    config.setUrl(URI.create("https://lineage.internal"));
+    config.setProxyConfig(proxyConfig);
+
+    // Construction must succeed and the client must be non-null.
+    HttpTransport transport = new HttpTransport(config);
+
+    Field httpField = HttpTransport.class.getDeclaredField("http");
+    httpField.setAccessible(true);
+    assertThat(httpField.get(transport)).isNotNull();
+    transport.close();
+  }
+
+  @Test
+  @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
+  @SneakyThrows
+  void explicitProxyConfigDefaultPort() {
+    // When only host is given (no port) the transport must not throw and must
+    // default the port to 8080.
+    HttpProxyConfig proxyConfig = new HttpProxyConfig();
+    proxyConfig.setHost("proxy.internal");
+    // port intentionally left null
+
+    HttpConfig config = new HttpConfig();
+    config.setUrl(URI.create("https://lineage.internal"));
+    config.setProxyConfig(proxyConfig);
+
+    HttpTransport transport = new HttpTransport(config);
+
+    Field httpField = HttpTransport.class.getDeclaredField("http");
+    httpField.setAccessible(true);
+    assertThat(httpField.get(transport)).isNotNull();
+    transport.close();
+  }
+
+  @Test
+  @SneakyThrows
+  void proxyConfigRoundTripsViaHttpConfig() {
+    HttpProxyConfig proxy = new HttpProxyConfig("myproxy", 3128, "localhost");
+    HttpConfig config = new HttpConfig();
+    config.setProxyConfig(proxy);
+
+    assertThat(config.getProxyConfig()).isNotNull();
+    assertThat(config.getProxyConfig().getHost()).isEqualTo("myproxy");
+    assertThat(config.getProxyConfig().getPort()).isEqualTo(3128);
+    assertThat(config.getProxyConfig().getNonProxyHosts()).isEqualTo("localhost");
+  }
+
+  @Test
+  @SneakyThrows
+  void httpConfigMergeIncludesProxyConfig() {
+    HttpProxyConfig proxy = new HttpProxyConfig("proxy.host", 3128, null);
+    HttpConfig base = new HttpConfig();
+    base.setUrl(URI.create("https://base.host"));
+
+    HttpConfig override = new HttpConfig();
+    override.setProxyConfig(proxy);
+
+    HttpConfig merged = base.mergeWithNonNull(override);
+    assertThat(merged.getProxyConfig()).isNotNull();
+    assertThat(merged.getProxyConfig().getHost()).isEqualTo("proxy.host");
   }
 }

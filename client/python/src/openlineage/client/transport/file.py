@@ -10,10 +10,12 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from openlineage.client.serde import Serde
 from openlineage.client.transport.transport import Config, Transport
-from openlineage.client.utils import import_from_string
+from openlineage.client.utils import config_value_to_str, import_from_string
 
 if TYPE_CHECKING:
     from openlineage.client.client import Event
@@ -73,7 +75,7 @@ class FileConfig(Config):
             raise RuntimeError(msg)
 
         config = cls(
-            log_file_path=params["log_file_path"],
+            log_file_path=config_value_to_str(params["log_file_path"]),
             append=params.get("append", False),
             storage_options=params.get("storage_options"),
             filesystem=params.get("filesystem"),
@@ -121,9 +123,19 @@ class FileHandler(ABC):
 class LocalFileHandler(FileHandler):
     """Handler for local filesystem operations."""
 
+    @staticmethod
+    def _to_local_path(file_path: str) -> str:
+        parsed = urlparse(file_path)
+        if parsed.scheme != "file":
+            return file_path
+
+        if parsed.netloc and parsed.netloc != "localhost":
+            return url2pathname(f"//{parsed.netloc}{parsed.path}")
+        return url2pathname(parsed.path)
+
     def open_file(self, file_path: str, mode: str) -> Any:
         """Open a file using built-in open for local filesystem."""
-        return open(file_path, mode)
+        return open(self._to_local_path(file_path), mode)
 
 
 class FsspecFileHandler(FileHandler):
@@ -241,7 +253,7 @@ class FileTransport(Transport):
 
         try:
             with self._file_handler.open_file(log_file_path, mode) as f:
-                kwargs = {"indent": 2} if self.config.debug_mode else {}
+                kwargs = {"indent": 2} if self.config.debug_mode and not self.config.append else {}
                 f.write(Serde.to_json(event, **kwargs) + "\n")
         except (PermissionError, io.UnsupportedOperation) as error:
             # If we lack write permissions or file is opened in wrong mode

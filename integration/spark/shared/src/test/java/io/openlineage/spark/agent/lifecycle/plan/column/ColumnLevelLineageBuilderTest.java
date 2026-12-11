@@ -15,6 +15,7 @@ import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineage.ColumnLineageDatasetFacetFields;
 import io.openlineage.client.dataset.DatasetConfig;
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.client.utils.TransformationInfo;
 import io.openlineage.spark.agent.Versions;
 import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
@@ -94,9 +95,9 @@ class ColumnLevelLineageBuilderTest {
     DatasetIdentifier di2 = new DatasetIdentifier("t2", DB);
 
     builder.addOutput(rootExprId, "a");
-    builder.addDependency(rootExprId, childExprId);
-    builder.addDependency(childExprId, grandChildExprId1);
-    builder.addDependency(childExprId, grandChildExprId2);
+    builder.addDependency(rootExprId, childExprId, "");
+    builder.addDependency(childExprId, grandChildExprId1, "");
+    builder.addDependency(childExprId, grandChildExprId2, "");
     builder.addInput(grandChildExprId1, di1, "input1");
     builder.addInput(grandChildExprId1, di2, "input2");
 
@@ -111,10 +112,49 @@ class ColumnLevelLineageBuilderTest {
   }
 
   @Test
+  void testNestedDependencyKeepsTransformation() {
+    // an aggregated column that reaches its input through an attribute passed on unchanged, like
+    // a column of the second child of a UNION below an Aggregate
+    DatasetIdentifier di = new DatasetIdentifier("t", DB);
+    builder.addOutput(rootExprId, "a");
+    builder.addDependency(rootExprId, childExprId, "", TransformationInfo.aggregation());
+    builder.addDependency(childExprId, grandChildExprId1, "", TransformationInfo.identity());
+    builder.addInput(grandChildExprId1, di, INPUT_A);
+
+    List<TransformedInput> inputs = builder.getInputsUsedFor("a");
+
+    assertEquals(1, inputs.size());
+    assertEquals(
+        TransformationInfo.Subtypes.AGGREGATION,
+        inputs.get(0).getTransformationInfo().getSubType());
+  }
+
+  @Test
+  void testNestedDatasetDependencyKeepsTransformation() {
+    DatasetIdentifier di = new DatasetIdentifier("t", DB);
+    builder.addDatasetDependency(childExprId, "");
+    builder.addDependency(
+        childExprId,
+        grandChildExprId1,
+        "",
+        TransformationInfo.indirect(TransformationInfo.Subtypes.GROUP_BY));
+    builder.addDependency(grandChildExprId1, grandChildExprId2, "", TransformationInfo.identity());
+    builder.addInput(grandChildExprId2, di, INPUT_A);
+
+    List<OpenLineage.InputField> datasetDependencies = builder.buildDatasetDependencies(true).get();
+
+    assertEquals(1, datasetDependencies.size());
+    assertEquals(INPUT_A, datasetDependencies.get(0).getField());
+    assertEquals(1, datasetDependencies.get(0).getTransformations().size());
+    assertEquals("INDIRECT", datasetDependencies.get(0).getTransformations().get(0).getType());
+    assertEquals("GROUP_BY", datasetDependencies.get(0).getTransformations().get(0).getSubtype());
+  }
+
+  @Test
   void testCycledExpressionDependency() {
     builder.addOutput(rootExprId, "a");
-    builder.addDependency(rootExprId, childExprId);
-    builder.addDependency(childExprId, rootExprId); // cycle that should not happen
+    builder.addDependency(rootExprId, childExprId, "");
+    builder.addDependency(childExprId, rootExprId, ""); // cycle that should not happen
 
     List<TransformedInput> inputs = builder.getInputsUsedFor("a");
     assertEquals(0, inputs.size());
@@ -146,7 +186,7 @@ class ColumnLevelLineageBuilderTest {
   @Test
   void testBuildFieldsWithEmptyInputs() {
     builder.addOutput(rootExprId, "a");
-    builder.addDependency(rootExprId, childExprId);
+    builder.addDependency(rootExprId, childExprId, "");
 
     // no inputs
     assertEquals(0, builder.buildFields(true).getAdditionalProperties().size());
@@ -159,7 +199,7 @@ class ColumnLevelLineageBuilderTest {
     builder.addOutput(rootExprId, "a");
     builder.addInput(rootExprId, di, INPUT_A);
     builder.addInput(childExprId, di, INPUT_A); // the same input with different exprId
-    builder.addDependency(rootExprId, childExprId);
+    builder.addDependency(rootExprId, childExprId, "");
 
     List<OpenLineage.InputField> facetFields =
         builder.buildFields(true).getAdditionalProperties().get("a").getInputFields();
@@ -258,7 +298,9 @@ class ColumnLevelLineageBuilderTest {
                   .forEach(
                       inputFieldIndex -> {
                         builder.addDependency(
-                            outputExprIds.get(outputFieldIndex), inputExprIds.get(inputFieldIndex));
+                            outputExprIds.get(outputFieldIndex),
+                            inputExprIds.get(inputFieldIndex),
+                            "");
                       });
             });
 

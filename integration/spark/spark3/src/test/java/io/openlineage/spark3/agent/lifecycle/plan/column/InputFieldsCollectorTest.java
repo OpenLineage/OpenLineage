@@ -29,13 +29,18 @@ import io.openlineage.sql.ColumnLineage;
 import io.openlineage.sql.DbTableMeta;
 import io.openlineage.sql.SqlMeta;
 import java.net.URI;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
 import lombok.SneakyThrows;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.spark.scheduler.SparkListenerEvent;
+import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.catalog.CatalogTable;
 import org.apache.spark.sql.catalyst.catalog.HiveTableRelation;
 import org.apache.spark.sql.catalyst.expressions.AttributeReference;
@@ -44,6 +49,7 @@ import org.apache.spark.sql.catalyst.expressions.NamedExpression;
 import org.apache.spark.sql.catalyst.plans.logical.CreateTableAsSelect;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.catalyst.plans.logical.Project;
+import org.apache.spark.sql.catalyst.plans.logical.ReplaceTableAsSelect;
 import org.apache.spark.sql.execution.datasources.HadoopFsRelation;
 import org.apache.spark.sql.execution.datasources.LogicalRelation;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions;
@@ -53,6 +59,7 @@ import org.apache.spark.sql.execution.datasources.v2.DataSourceV2ScanRelation;
 import org.apache.spark.sql.sources.BaseRelation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 import scala.Option;
 import scala.collection.immutable.Seq;
@@ -102,6 +109,51 @@ class InputFieldsCollectorTest {
       InputFieldsCollector.collect(context, plan);
     }
     verify(builder, times(1)).addInput(exprId, di, SOME_NAME);
+  }
+
+  @Test
+  void collectFromQueryWhenCreateTableAsSelectHasNoChildren() {
+    DataSourceV2Relation relation = mockRelationWithOutput();
+    CreateTableAsSelect ctas = mock(CreateTableAsSelect.class);
+    when(ctas.children()).thenReturn(ScalaConversionUtils.asScalaSeqEmpty());
+    when(ctas.query()).thenReturn(relation);
+
+    collectWithDatasetIdentifier(ctas, relation);
+
+    verify(builder, times(1)).addInput(exprId, di, SOME_NAME);
+  }
+
+  @Test
+  void collectFromQueryWhenReplaceTableAsSelectHasNoChildren() {
+    DataSourceV2Relation relation = mockRelationWithOutput();
+    ReplaceTableAsSelect rtas = mock(ReplaceTableAsSelect.class);
+    when(rtas.children()).thenReturn(ScalaConversionUtils.asScalaSeqEmpty());
+    when(rtas.query()).thenReturn(relation);
+
+    collectWithDatasetIdentifier(rtas, relation);
+
+    verify(builder, times(1)).addInput(exprId, di, SOME_NAME);
+  }
+
+  private DataSourceV2Relation mockRelationWithOutput() {
+    DataSourceV2Relation relation = mock(DataSourceV2Relation.class);
+    when(relation.output())
+        .thenReturn(
+            scala.collection.JavaConverters.collectionAsScalaIterableConverter(
+                    Arrays.asList(attributeReference))
+                .asScala()
+                .toSeq());
+    when(relation.children()).thenReturn(ScalaConversionUtils.asScalaSeqEmpty());
+    return relation;
+  }
+
+  private void collectWithDatasetIdentifier(LogicalPlan plan, DataSourceV2Relation relation) {
+    try (MockedStatic mocked = mockStatic(DataSourceV2RelationDatasetExtractor.class)) {
+      when(DataSourceV2RelationDatasetExtractor.getDatasetIdentifierExtended(
+              context.getOlContext(), relation))
+          .thenReturn(Collections.singletonList(di));
+      InputFieldsCollector.collect(context, plan);
+    }
   }
 
   @Test
@@ -238,8 +290,57 @@ class InputFieldsCollectorTest {
     verify(builder, times(1))
         .addInput(
             exprId,
-            new DatasetIdentifier("/path", "abfss://tmp@storage.dfs.core.windows.net"),
+            new DatasetIdentifier("path", "abfss://tmp@storage.dfs.core.windows.net"),
             SOME_NAME);
+  }
+
+  @Test
+  @SneakyThrows
+  void collectWhenHadoopRelationRootPathsAreFiles(@TempDir java.nio.file.Path dir) {
+    java.nio.file.Path dir1 = Files.createDirectory(dir.resolve("dir1"));
+    java.nio.file.Path dir2 = Files.createDirectory(dir.resolve("dir2"));
+    List<Path> files = new ArrayList<>();
+    for (java.nio.file.Path d : Arrays.asList(dir1, dir2)) {
+      for (int i = 0; i < 2; i++) {
+        files.add(new Path(Files.createFile(d.resolve("part-" + i + ".parquet")).toUri()));
+      }
+    }
+    LogicalRelation logicalRelation = mockHadoopRelation(files);
+    SparkSession session = mock(SparkSession.class, RETURNS_DEEP_STUBS);
+    when(session.sessionState().newHadoopConfWithOptions(any())).thenReturn(new Configuration());
+    when(openLineageContext.getSparkSession()).thenReturn(Optional.of(session));
+
+    InputFieldsCollector.collect(context, createPlanWithGrandChild(logicalRelation));
+
+    verify(builder, times(2)).addInput(any(), any(), any());
+    verify(builder).addInput(exprId, new DatasetIdentifier(dir1.toString(), FILE), SOME_NAME);
+    verify(builder).addInput(exprId, new DatasetIdentifier(dir2.toString(), FILE), SOME_NAME);
+  }
+
+  @Test
+  void collectWhenHadoopRelationPathsCannotBeResolved() {
+    Path file = new Path("s3://bucket/table/part-0.parquet");
+    LogicalRelation logicalRelation = mockHadoopRelation(Collections.singletonList(file));
+    SparkSession session = mock(SparkSession.class, RETURNS_DEEP_STUBS);
+    when(session.sessionState().newHadoopConfWithOptions(any()))
+        .thenThrow(new IllegalStateException("no credential scope"));
+    when(openLineageContext.getSparkSession()).thenReturn(Optional.of(session));
+
+    InputFieldsCollector.collect(context, createPlanWithGrandChild(logicalRelation));
+
+    verify(builder)
+        .addInput(exprId, new DatasetIdentifier("table/part-0.parquet", "s3://bucket"), SOME_NAME);
+  }
+
+  private LogicalRelation mockHadoopRelation(List<Path> rootPaths) {
+    LogicalRelation logicalRelation = mock(LogicalRelation.class);
+    when(logicalRelation.catalogTable()).thenReturn(Option.empty());
+    HadoopFsRelation relation = mock(HadoopFsRelation.class, RETURNS_DEEP_STUBS);
+    when(logicalRelation.relation()).thenReturn(relation);
+    when(relation.location().rootPaths()).thenReturn(ScalaConversionUtils.fromList(rootPaths));
+    when(logicalRelation.output())
+        .thenReturn(ScalaConversionUtils.fromList(Arrays.asList(attributeReference)));
+    return logicalRelation;
   }
 
   @Test
@@ -330,6 +431,9 @@ class InputFieldsCollectorTest {
       mockedJdbcUtils
           .when(() -> JdbcSparkUtils.extractQueryFromSpark(jdbcRelation))
           .thenReturn(Optional.of(sqlMeta));
+      mockedJdbcUtils
+          .when(() -> JdbcSparkUtils.getDatasetIdentifier(any(), any()))
+          .thenCallRealMethod();
 
       InputFieldsCollector.collect(context, plan);
     }
@@ -360,6 +464,9 @@ class InputFieldsCollectorTest {
       mockedJdbcUtils
           .when(() -> JdbcSparkUtils.extractQueryFromSpark(jdbcRelation))
           .thenReturn(Optional.of(sqlMeta));
+      mockedJdbcUtils
+          .when(() -> JdbcSparkUtils.getDatasetIdentifier(any(), any()))
+          .thenCallRealMethod();
 
       InputFieldsCollector.collect(context, plan);
     }

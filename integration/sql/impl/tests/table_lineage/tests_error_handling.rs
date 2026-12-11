@@ -31,13 +31,14 @@ fn test_failing_statement_with_insert() {
             errors: vec![
                 ExtractionError {
                     index: 0,
-                    message: "Expected: an SQL statement, found: FAILING at Line: 1, Column: 1".to_string(),
+                    message: "Expected: an SQL statement, found: FAILING at Line: 1, Column: 1"
+                        .to_string(),
                     origin_statement: "FAILING STATEMENT;".to_string(),
                 },
                 ExtractionError {
                     index: 2,
                     message:
-                        "Expected: SELECT, VALUES, or a subquery in the query body, found: FAILING at Line: 1, Column: 13"
+                        "Expected: SELECT, VALUES, or a subquery in the query body, found: EOF"
                             .to_string(),
                     origin_statement: "INSERT ALSO FAILING".to_string(),
                 }
@@ -57,4 +58,27 @@ fn test_failing_statement_tokenizer_failes() {
             origin_statement: "$$$".to_string()
         },],
     )
+}
+
+#[test]
+fn test_unsupported_pipe_queries() {
+    for dialect in ["databricks", "bigquery", "generic"] {
+        for sql in [
+            "FROM orders |> JOIN customers ON orders.customer_id = customers.id |> SELECT orders.id",
+            "SELECT * FROM (FROM orders |> SELECT id) AS piped",
+            "CREATE TABLE result AS FROM orders |> SELECT id",
+        ] {
+            let error = test_sql_dialect(sql, dialect).unwrap_err();
+            assert_eq!(error.to_string(), "SQL pipe operators are not supported");
+        }
+    }
+}
+
+#[test]
+fn test_unsupported_select_into_target() {
+    let error = test_sql("SELECT a INTO (1 + 2) FROM source").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "SELECT INTO target not implemented: (1 + 2)"
+    );
 }

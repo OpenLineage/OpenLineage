@@ -35,6 +35,16 @@ export const Producers: Array<Partner> = [
     org_url: "https://www.getdbt.com",
   },
   {
+    image: "docling_horizontal_logo.png",
+    org: "Docling pipelines",
+    full_name: "Docling pipelines",
+    description:
+      "Docling pipelines is an enterprise-grade document curation pipeline for Retrieval Augmented Generation (RAG) applications. Docling-pipelines can be configured to emit OpenLineage run events at two levels of detail: a single flow-level event sequence that summarises the entire pipeline run, and per-operator events that capture the input and output of each individual DAG node.",
+    docs_url:
+      "https://github.com/docling-project/docling-pipelines/blob/main/docs/integrations/openlineage/OPENLINEAGE_GUIDE.md",
+    org_url: "https://github.com/docling-project/docling-pipelines",
+  },
+  {
     image: "egeria_logo_new.svg",
     org: "Egeria",
     full_name: "Egeria",
@@ -107,6 +117,16 @@ export const Producers: Array<Partner> = [
       "https://docs.google.com/presentation/d/e/2PACX-1vTCfQcWUM_9e-lNlBqtaWLPjQ7ihvwHPjq0sJ47eJjjc0zNoLXlWOdcznE90t6IVNGBWFwGZBoU-d-o/pub?start=true&loop=true&delayms=3000&slide=id.g136261d2e68_0_1",
   },
   {
+    image: "prefect_logo.png",
+    org: "Prefect",
+    full_name: "Prefect",
+    description:
+      "OpenLineage-Prefect leverages the OpenLineage Python Client to collect, adapt and emit standard run-level information plus deployment, version, parent-run, and dataset information. Note: experimental and in active development.",
+    docs_url: "https://openlineage.io/docs/integrations/prefect/",
+    org_url: "https://github.com/PrefectHQ/prefect",
+  },
+
+  {
     image: "snowflake_logo.svg",
     org: "Snowflake",
     full_name: "Snowflake",
@@ -151,6 +171,15 @@ export const Producers: Array<Partner> = [
     org_url: "https://matillion.com/",
   },
   {
+    image: "provero_logo.svg",
+    org: "Provero",
+    full_name: "Provero",
+    description:
+      "Provero is a declarative data quality engine (Apache 2.0) that natively emits spec-compliant OpenLineage RunEvents with DataQualityAssertionsDatasetFacet and DataQualityMetricsInputDatasetFacet.",
+    docs_url: "https://github.com/provero-org/provero/blob/main/provero-core/src/provero/exporters/openlineage.py",
+    org_url: "https://github.com/provero-org/provero",
+  },
+  {
     image: "oleander_logo_full.png",
     org: "oleander",
     full_name: "oleander",
@@ -167,5 +196,14 @@ export const Producers: Array<Partner> = [
       "Debezium's OpenLineage integration automatically emits all connector information as OpenLineage metadata",
     docs_url: "https://debezium.io/documentation/reference/integrations/openlineage.html",
     org_url: "https://debezium.io/",
+  },
+  {
+    image: "foundational_logo.svg",
+    org: "Foundational",
+    full_name: "Foundational",
+    description:
+      "Foundational exports code-time lineage as OpenLineage events, derived from static analysis of pipeline code across any type of programming language such as Python, Java, COBOL, Scala and more, for consumption by any OpenLineage-compatible catalog.",
+    docs_url: "https://docs.foundational.io/en/articles/10304496-openlineage-support-in-foundational",
+    org_url: "https://www.foundational.io/",
   },
 ];

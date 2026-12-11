@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.common.io.Resources;
+import io.openlineage.client.LineageCompatibility;
 import io.openlineage.client.transports.HttpConfig;
 import io.openlineage.flink.config.FlinkConfigParser;
 import io.openlineage.flink.config.FlinkDatasetConfig;
@@ -38,11 +39,25 @@ class FlinkConfigParserTest {
       ConfigOptions.key("openlineage.transport.headers.testHeader").stringType().noDefaultValue();
   ConfigOption testCompressionOption =
       ConfigOptions.key("openlineage.transport.compression").stringType().noDefaultValue();
+  ConfigOption lineageCompatibilityOption =
+      ConfigOptions.key("openlineage.lineage.compatibility").stringType().noDefaultValue();
 
   ConfigOption facetXDisabled =
       ConfigOptions.key("openlineage.facets.facetX.disabled").booleanType().noDefaultValue();
   ConfigOption facetYDisabled =
       ConfigOptions.key("openlineage.facets.facetY.disabled").booleanType().noDefaultValue();
+  ConfigOption detachedStartEventEmitTimeoutOption =
+      ConfigOptions.key("openlineage.flink.detachedStartEventEmitTimeoutInSeconds")
+          .stringType()
+          .noDefaultValue();
+  ConfigOption enableDetachedJobTrackingOption =
+      ConfigOptions.key("openlineage.flink.enableDetachedJobTracking")
+          .booleanType()
+          .noDefaultValue();
+  ConfigOption disableCheckpointTrackingOption =
+      ConfigOptions.key("openlineage.flink.disableCheckpointTracking")
+          .booleanType()
+          .noDefaultValue();
 
   @BeforeEach
   void beforeEach() {
@@ -134,5 +149,44 @@ class FlinkConfigParserTest {
         false);
     config = FlinkConfigParser.parse(configuration);
     assertThat(config.getDatasetConfig().getKafkaConfig().getResolveTopicPattern()).isFalse();
+  }
+
+  @Test
+  void testDetachedStartEventEmitTimeout() {
+    FlinkOpenLineageConfig config = FlinkConfigParser.parse(configuration);
+    assertThat(config.getDetachedStartEventEmitTimeoutInSeconds()).isEqualTo(5);
+
+    configuration.set(detachedStartEventEmitTimeoutOption, "7");
+    config = FlinkConfigParser.parse(configuration);
+    assertThat(config.getDetachedStartEventEmitTimeoutInSeconds()).isEqualTo(7);
+  }
+
+  @Test
+  void testEnableDetachedJobTracking() {
+    FlinkOpenLineageConfig config = FlinkConfigParser.parse(configuration);
+    assertThat(config.getEnableDetachedJobTracking()).isFalse();
+
+    configuration.set(enableDetachedJobTrackingOption, true);
+    config = FlinkConfigParser.parse(configuration);
+    assertThat(config.getEnableDetachedJobTracking()).isTrue();
+  }
+
+  @Test
+  void testDisableCheckpointTracking() {
+    FlinkOpenLineageConfig config = FlinkConfigParser.parse(configuration);
+    assertThat(config.getDisableCheckpointTracking()).isFalse();
+
+    configuration.set(disableCheckpointTrackingOption, true);
+    config = FlinkConfigParser.parse(configuration);
+    assertThat(config.getDisableCheckpointTracking()).isTrue();
+  }
+
+  @Test
+  void testLineageCompatibility() {
+    configuration.set(lineageCompatibilityOption, "modern");
+
+    FlinkOpenLineageConfig config = FlinkConfigParser.parse(configuration);
+
+    assertThat(config.getLineageConfig().getCompatibility()).isEqualTo(LineageCompatibility.MODERN);
   }
 }

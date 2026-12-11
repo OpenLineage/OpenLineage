@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -10,7 +11,7 @@ import attr
 from openlineage.client.transport.async_http import AsyncHttpConfig, AsyncHttpTransport
 from openlineage.client.transport.http import HttpConfig, HttpTransport
 from openlineage.client.transport.transport import Config, Transport
-from openlineage.client.utils import get_only_specified_fields
+from openlineage.client.utils import config_value_to_str, first_config_value, get_only_specified_fields
 
 if TYPE_CHECKING:
     from openlineage.client.client import Event
@@ -24,10 +25,27 @@ SITE_MAPPING = {
     "us5.datadoghq.com": "https://data-obs-intake.us5.datadoghq.com",
     "datadoghq.eu": "https://data-obs-intake.datadoghq.eu",
     "ddog-gov.com": "https://data-obs-intake.ddog-gov.com",
+    "us2.ddog-gov.com": "https://data-obs-intake.us2.ddog-gov.com",
     "ap1.datadoghq.com": "https://data-obs-intake.ap1.datadoghq.com",
     "ap2.datadoghq.com": "https://data-obs-intake.ap2.datadoghq.com",
+    "uk1.datadoghq.com": "https://data-obs-intake.uk1.datadoghq.com",
     "datad0g.com": "https://data-obs-intake.datad0g.com",
 }
+
+
+def _default_retry() -> dict[str, Any]:
+    return {
+        "total": 5,
+        "read": 5,
+        "connect": 5,
+        "backoff_factor": 0.3,
+        "status_forcelist": [500, 502, 503, 504],
+        "allowed_methods": ["HEAD", "POST"],
+    }
+
+
+def _default_async_transport_rules() -> dict[str, dict[str, bool]]:
+    return {"dbt": {"*": True}}
 
 
 def _is_valid_url(url: str) -> bool:
@@ -40,27 +58,20 @@ def _is_valid_url(url: str) -> bool:
 
 @attr.define
 class DatadogConfig(Config):
-    apiKey: str = attr.field()  # noqa: N815
+    apiKey: str = attr.field(converter=config_value_to_str)  # noqa: N815
     site: str = attr.field(default="datadoghq.com")
     timeout: float = attr.field(default=5.0)
-    retry: dict[str, Any] = attr.field(
-        default={
-            "total": 5,
-            "read": 5,
-            "connect": 5,
-            "backoff_factor": 0.3,
-            "status_forcelist": [500, 502, 503, 504],
-            "allowed_methods": ["HEAD", "POST"],
-        }
-    )
+    retry: dict[str, Any] = attr.field(factory=_default_retry)
     max_queue_size: int = attr.field(default=10000)
     max_concurrent_requests: int = attr.field(default=100)
-    async_transport_rules: dict[str, dict[str, bool]] = attr.field(default={"dbt": {"*": True}})
+    async_transport_rules: dict[str, dict[str, bool]] = attr.field(factory=_default_async_transport_rules)
 
     @classmethod
     def from_dict(cls, params: dict[str, Any]) -> DatadogConfig:
-        api_key = params.get("apiKey") or params.get("apikey") or os.getenv("DD_API_KEY")
-        if not api_key:
+        api_key = first_config_value(params, "apiKey", "apikey")
+        if api_key is None:
+            api_key = os.getenv("DD_API_KEY")
+        if api_key is None or api_key == "":
             msg = (
                 "apiKey is required for DatadogTransport. "
                 "Provide it in config or set DD_API_KEY environment variable."
@@ -111,21 +122,31 @@ class DatadogTransport(Transport):
                 "max_concurrent_requests": config.max_concurrent_requests,
             }
         )
-        async_http_config = AsyncHttpConfig.from_dict(async_config)
-        self.async_http = AsyncHttpTransport(async_http_config)
+        self._async_http_config = AsyncHttpConfig.from_dict(async_config)
+        # AsyncHttpTransport spawns a worker thread on construction, so it's built lazily,
+        # on the first event that actually routes to it, instead of unconditionally here.
+        self.async_http: AsyncHttpTransport | None = None
+        self._async_http_lock = threading.Lock()
+
+    def _get_async_http(self) -> AsyncHttpTransport:
+        if self.async_http is None:
+            with self._async_http_lock:
+                if self.async_http is None:
+                    self.async_http = AsyncHttpTransport(self._async_http_config)
+        return self.async_http
 
     def emit(self, event: Event) -> Any:
         # Check if event has JobTypeJobFacet with integration = "dbt"
         should_use_async = self._should_use_async_transport(event)
 
         if should_use_async:
-            return self.async_http.emit(event)
+            return self._get_async_http().emit(event)
         else:
             return self.http.emit(event)
 
     def close(self, timeout: float = -1) -> bool:
         http_result = self.http.close(timeout)
-        async_result = self.async_http.close(timeout)
+        async_result = self.async_http.close(timeout) if self.async_http is not None else True
         return http_result and async_result
 
     def _should_use_async_transport(self, event: Event) -> bool:
@@ -150,8 +171,8 @@ class DatadogTransport(Transport):
         if not job_type_facet:
             return False
 
-        integration = getattr(job_type_facet, "integration", "").lower()
-        job_type = getattr(job_type_facet, "jobType", "").lower()
+        integration = (getattr(job_type_facet, "integration", "") or "").lower()
+        job_type = (getattr(job_type_facet, "jobType", "") or "").lower()
 
         if not integration:
             return False

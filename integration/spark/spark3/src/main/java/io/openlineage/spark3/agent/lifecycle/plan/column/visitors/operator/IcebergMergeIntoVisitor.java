@@ -5,6 +5,7 @@
 
 package io.openlineage.spark3.agent.lifecycle.plan.column.visitors.operator;
 
+import io.openlineage.client.utils.TransformationInfo;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilder;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark3.agent.lifecycle.plan.column.ExpressionTraverser;
@@ -16,7 +17,6 @@ import java.util.stream.IntStream;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.spark.sql.catalyst.expressions.Attribute;
 import org.apache.spark.sql.catalyst.expressions.Expression;
-import org.apache.spark.sql.catalyst.expressions.NamedExpression;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import scala.Option;
 import scala.collection.Seq;
@@ -153,19 +153,27 @@ public class IcebergMergeIntoVisitor implements OperatorVisitor {
               matched.stream()
                   .filter(exprs -> exprs.size() > position)
                   .map(exprs -> exprs.get(position))
-                  .filter(expr -> expr instanceof NamedExpression)
                   .forEach(
                       expr ->
-                          ExpressionTraverser.of(expr, output[position].exprId(), builder)
+                          ExpressionTraverser.of(
+                                  expr,
+                                  output[position].exprId(),
+                                  output[position].qualifiedName(),
+                                  TransformationInfo.identity(output[position].qualifiedName()),
+                                  builder)
                               .traverse());
 
               notMatched.stream()
                   .filter(exprs -> exprs.size() > position)
                   .map(exprs -> exprs.get(position))
-                  .filter(expr -> expr instanceof NamedExpression)
                   .forEach(
                       expr ->
-                          ExpressionTraverser.of(expr, output[position].exprId(), builder)
+                          ExpressionTraverser.of(
+                                  expr,
+                                  output[position].exprId(),
+                                  output[position].qualifiedName(),
+                                  TransformationInfo.identity(output[position].qualifiedName()),
+                                  builder)
                               .traverse());
             });
   }

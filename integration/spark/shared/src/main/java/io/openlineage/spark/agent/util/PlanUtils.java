@@ -233,21 +233,60 @@ public class PlanUtils {
       UUID rootParentRunId,
       String rootParentJobName,
       String rootParentJobNamespace) {
+    return parentRunFacet(
+        parentRunId,
+        parentJobName,
+        parentJobNamespace,
+        null,
+        null,
+        rootParentRunId,
+        rootParentJobName,
+        rootParentJobNamespace,
+        null,
+        null);
+  }
+
+  /**
+   * Construct a {@link OpenLineage.ParentRunFacet} given the parent job's parentRunId, job name,
+   * and namespace, along with any facets forwarded via {@code spark.openlineage.context} for the
+   * parent and root run/job.
+   */
+  public static OpenLineage.ParentRunFacet parentRunFacet(
+      UUID parentRunId,
+      String parentJobName,
+      String parentJobNamespace,
+      OpenLineage.ParentRunFacetRunFacets parentRunFacets,
+      OpenLineage.ParentRunFacetJobFacets parentJobFacets,
+      UUID rootParentRunId,
+      String rootParentJobName,
+      String rootParentJobNamespace,
+      OpenLineage.RootRunFacets rootRunFacets,
+      OpenLineage.RootJobFacets rootJobFacets) {
     return new OpenLineage(Versions.OPEN_LINEAGE_PRODUCER_URI)
         .newParentRunFacetBuilder()
-        .run(new OpenLineage.ParentRunFacetRunBuilder().runId(parentRunId).build())
+        .run(
+            new OpenLineage.ParentRunFacetRunBuilder()
+                .runId(parentRunId)
+                .facets(parentRunFacets)
+                .build())
         .job(
             new OpenLineage.ParentRunFacetJobBuilder()
                 .name(NameNormalizer.normalize(parentJobName))
                 .namespace(parentJobNamespace)
+                .facets(parentJobFacets)
                 .build())
         .root(
             new OpenLineage.ParentRunFacetRootBuilder()
-                .run(new OpenLineage.RootRunBuilder().runId(rootParentRunId).build())
+                .run(
+                    new OpenLineage.RootRunBuilder()
+                        .runId(rootParentRunId)
+                        .facets(rootRunFacets)
+                        .build())
                 .job(
                     new OpenLineage.RootJobBuilder()
                         .namespace(rootParentJobNamespace)
                         .name(rootParentJobName)
+                        .facets(rootJobFacets)
                         .build())
                 .build())
         .build();
@@ -273,6 +312,39 @@ public class PlanUtils {
       }
     }
     return new ArrayList<>(normalizedPaths);
+  }
+
+  /**
+   * Given root paths of a file-based relation, returns the locations to report as datasets: the
+   * path itself when it is a single file, otherwise the distinct data directories of {@link
+   * #getDirectoryPaths}. A filesystem root has no parent and is skipped by {@link
+   * #getDirectoryPaths}, so it is kept as is.
+   *
+   * @param rootPaths
+   * @param hadoopConf
+   * @return
+   */
+  public static List<Path> getRelationPaths(Collection<Path> rootPaths, Configuration hadoopConf) {
+    if (isSingleFile(rootPaths, hadoopConf)) {
+      return new ArrayList<>(rootPaths);
+    }
+    LinkedHashSet<Path> paths = new LinkedHashSet<>(getDirectoryPaths(rootPaths, hadoopConf));
+    rootPaths.stream().filter(p -> p.getParent() == null).forEach(paths::add);
+    return new ArrayList<>(paths);
+  }
+
+  @SuppressWarnings("PMD.AvoidLiteralsInIfCondition")
+  private static boolean isSingleFile(Collection<Path> paths, Configuration hadoopConf) {
+    if (paths.size() != 1) {
+      return false;
+    }
+
+    try {
+      Path path = paths.iterator().next();
+      return path.getFileSystem(hadoopConf).isFile(path);
+    } catch (IOException e) {
+      return false;
+    }
   }
 
   private static Path getDirectoryPath(Path p, Configuration hadoopConf) {

@@ -20,6 +20,8 @@ public class JdbcDatasetUtils {
     new PostgresJdbcExtractor(),
     new OracleJdbcExtractor(),
     new MySqlJdbcExtractor(),
+    // must come before SqlServerJdbcExtractor, because Fabric URLs are also SQL Server URLs
+    new FabricWarehouseJdbcExtractor(),
     new SqlServerJdbcExtractor(),
     new TeradataJdbcExtractor(),
     new DerbyJdbcExtractor(),
@@ -27,6 +29,8 @@ public class JdbcDatasetUtils {
     new Db2JdbcExtractor(),
     new TrinoJdbcExtractor(),
     new OceanBaseJdbcExtractor(),
+    new ClickHouseJdbcExtractor(),
+    new CassandraJdbcExtractor(),
     new GenericJdbcExtractor()
   };
 
@@ -61,7 +65,10 @@ public class JdbcDatasetUtils {
     try {
       JdbcExtractor extractor = getExtractor(uri);
       JdbcLocation location = extractor.extract(uri, properties);
-      return new DatasetIdentifier(location.toName(parts), location.toNamespace());
+      return extractor.enrich(
+          new DatasetIdentifier(location.toName(parts), location.toNamespace()),
+          location,
+          properties);
     } catch (URISyntaxException e) {
       log.debug("Failed to parse jdbc url", e);
       return new DatasetIdentifier(

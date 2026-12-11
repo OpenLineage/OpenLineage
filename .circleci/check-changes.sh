@@ -63,15 +63,17 @@ else
 
     check_change client/java/ true openlineage-java.yml openlineage-flink.yml openlineage-spark.yml
     check_change client/go/ true openlineage-go.yml
+    check_change generator/go/ true openlineage-go.yml
     check_change integration/spark/ true openlineage-java.yml openlineage-spark.yml
     check_change integration/spark-extension-interfaces/ true openlineage-java.yml openlineage-spark.yml
     check_change integration/flink/ true openlineage-java.yml openlineage-flink.yml
     check_change client/python/ true openlineage-python.yml
     check_change integration/common/ true openlineage-python.yml
     check_change integration/dbt/ true openlineage-python.yml
-    check_change proxy/fluentd/ true openlineage-proxy-fluentd.yml
+    check_change integration/odata/ true openlineage-odata.yml
     check_change website false openlineage-website.yml
     check_change integration/hive true openlineage-java.yml openlineage-hive.yml
+    check_change integration/prefect/ true openlineage-prefect.yml
 fi
 touch workflow_files.txt
 FILES=$(sort workflow_files.txt | uniq | tr "\n" " ")

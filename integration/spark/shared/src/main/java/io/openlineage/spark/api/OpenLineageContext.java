@@ -10,6 +10,7 @@ import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineage.InputDataset;
 import io.openlineage.client.OpenLineage.OutputDataset;
 import io.openlineage.client.utils.UUIDUtils;
+import io.openlineage.spark.agent.lifecycle.DatasetBuilderFactory;
 import io.openlineage.spark.agent.lifecycle.SparkOpenLineageExtensionVisitorWrapper;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageVisitor;
 import java.util.ArrayList;
@@ -19,11 +20,17 @@ import java.util.List;
 import java.util.Optional;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.Builder;
 import lombok.Builder.Default;
 import lombok.Getter;
 import lombok.NonNull;
 import lombok.Setter;
+import lombok.SneakyThrows;
 import org.apache.spark.SparkContext;
 import org.apache.spark.package$;
 import org.apache.spark.sql.SparkSession;
@@ -52,6 +59,12 @@ import scala.PartialFunction;
 public class OpenLineageContext {
   // filled up only for SparkListenerApplication{Start,End} events
   @Setter @Getter UUID applicationUuid;
+
+  // The Spark-version-specific DatasetBuilderFactory, used to source version-specific catalog
+  // handlers (see CatalogUtils). Defaults to a no-op factory when the context is not built via the
+  // agent's ContextFactory (e.g. some unit tests).
+  @Default @NonNull @Getter
+  DatasetBuilderFactory datasetBuilderFactory = DatasetBuilderFactory.EMPTY;
 
   // filled up for SparkListener non-application events
   @Default @NonNull @Getter final UUID runUuid = UUIDUtils.generateNewUUID();
@@ -116,6 +129,27 @@ public class OpenLineageContext {
   final List<ColumnLevelLineageVisitor> columnLevelLineageVisitors = new ArrayList<>();
 
   /**
+   * Builders that add facets to a dataset based on its name, namespace and symlinks; see {@link
+   * DatasetIdentityFacetBuilder}. Filled from the event handler factories.
+   */
+  @Default @NonNull @Getter
+  final List<DatasetIdentityFacetBuilder> datasetIdentityFacetBuilders = new ArrayList<>();
+
+  /**
+   * Resolvers that can report a different output for a file write; see {@link
+   * FileWriteTargetResolver}. Filled from the event handler factories.
+   */
+  @Default @NonNull @Getter
+  final List<FileWriteTargetResolver> fileWriteTargetResolvers = new ArrayList<>();
+
+  /**
+   * Resolvers that can rename datasets; see {@link DatasetIdentifierResolver}. Filled from the
+   * event handler factories.
+   */
+  @Default @NonNull @Getter
+  final List<DatasetIdentifierResolver> datasetIdentifierResolvers = new ArrayList<>();
+
+  /**
    * A {@link VisitedNodes} instance that tracks visited leaf nodes in a Spark LogicalPlan from
    * which InputDataset information has been extracted. This field is used to prevent duplicate
    * processing of nodes representing the same data source.
@@ -124,6 +158,10 @@ public class OpenLineageContext {
 
   /** Optional {@link QueryExecution} for runs that are Spark SQL queries. */
   private final QueryExecution queryExecution;
+
+  /** Whether this execution is nested under a root command; empty on pre-Spark 3.4 runtimes. */
+  @Default @NonNull @Getter @Setter
+  private Optional<Boolean> commandChildExecution = Optional.empty();
 
   /**
    * @deprecated Use the direct methods like {@link #getLogicalPlan()}, {@link #getAnalyzedPlan()},
@@ -213,7 +251,9 @@ public class OpenLineageContext {
    * @return An Optional containing the analyzed logical plan, or an empty Optional if not present.
    */
   public Optional<LogicalPlan> getAnalyzedPlanOptional() {
-    return Optional.ofNullable(queryExecution.analyzed());
+    return queryExecution == null
+        ? Optional.empty()
+        : Optional.ofNullable(queryExecution.analyzed());
   }
 
   /**
@@ -222,7 +262,9 @@ public class OpenLineageContext {
    * @return An Optional containing the optimized logical plan, or an empty Optional if not present.
    */
   public Optional<LogicalPlan> getOptimizedPlanOptional() {
-    return Optional.ofNullable(queryExecution.optimizedPlan());
+    return queryExecution == null
+        ? Optional.empty()
+        : Optional.ofNullable(queryExecution.optimizedPlan());
   }
 
   /**
@@ -308,6 +350,62 @@ public class OpenLineageContext {
    * detected
    */
   @Builder.Default @Getter final OpenLineageRunStatus lineageRunStatus = new OpenLineageRunStatus();
+
+  /** Run-scoped cache (lives for this {@link OpenLineageContext}, e.g. catalog handler lookups). */
+  @Default @NonNull @Getter private final Scope runScope = new Scope();
+
+  /** Event-scoped cache (active only during one {@code buildRun} call, e.g. loaded tables). */
+  private final AtomicReference<Scope> eventScope = new AtomicReference<>();
+
+  public Scope getEventScope() {
+    return eventScope.get();
+  }
+
+  /**
+   * Starts a fresh event-scoped cache for one {@code RunEvent} build and clears it when closed if
+   * it is still the active scope, so event-scoped objects (such as loaded catalog tables) are not
+   * retained across events and out-of-order closes can neither clobber a newer scope nor restore a
+   * closed one.
+   */
+  public EventScope openEventScope() {
+    Scope scope = new Scope();
+    eventScope.set(scope);
+    return () -> eventScope.compareAndSet(scope, null);
+  }
+
+  @FunctionalInterface
+  public interface EventScope extends AutoCloseable {
+    @Override
+    void close();
+  }
+
+  /** Thread-safe key-value cache scoped to either one run or one event build. */
+  public static final class Scope {
+    private final ConcurrentHashMap<Object, FutureTask<Object>> values = new ConcurrentHashMap<>();
+
+    @SuppressWarnings("unchecked")
+    @SneakyThrows
+    public <T> T computeIfAbsent(Object key, Callable<T> loader) {
+      FutureTask<Object> future = values.get(key);
+      if (future == null) {
+        FutureTask<Object> candidate = new FutureTask<>(loader::call);
+        future = values.putIfAbsent(key, candidate);
+        if (future == null) {
+          future = candidate;
+          candidate.run();
+        }
+      }
+      try {
+        return (T) future.get();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw e;
+      } catch (ExecutionException e) {
+        values.remove(key, future);
+        throw e.getCause();
+      }
+    }
+  }
 
   @Override
   public String toString() {

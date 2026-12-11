@@ -15,10 +15,10 @@ import static io.openlineage.spark.agent.SparkContainerProperties.HOST_LIB_DIR;
 import static io.openlineage.spark.agent.SparkContainerProperties.HOST_SCALA_FIXTURES_JAR_PATH;
 import static io.openlineage.spark.agent.SparkContainerProperties.SCALA_BINARY_VERSION;
 import static io.openlineage.spark.agent.SparkContainerProperties.SPARK_DOCKER_IMAGE;
-import static io.openlineage.spark.agent.SparkContainerUtils.SPARK_DOCKER_CONTAINER_WAIT_MESSAGE;
 import static io.openlineage.spark.agent.SparkContainerUtils.addSparkConfig;
 import static io.openlineage.spark.agent.SparkContainerUtils.mountFiles;
 import static io.openlineage.spark.agent.SparkContainerUtils.mountPath;
+import static io.openlineage.spark.agent.SparkContainerUtils.oneShotStartupCheckStrategy;
 import static io.openlineage.spark.agent.SparkTestUtils.mapToSchemaRecord;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -36,7 +36,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.time.Duration;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -82,7 +81,6 @@ class SparkScalaContainerTest {
   private static GenericContainer<?> spark;
   private static MockServerClient mockServerClient;
   private static final String SPARK_3_ONLY = "^3.*";
-  private static final String SPARK_1_TO_3 = "^[1-3].*";
   private static final String SCALA_2_12 = "^2.12.*";
   private static final String SCALA_VERSION = "scala.binary.version";
 
@@ -133,8 +131,7 @@ class SparkScalaContainerTest {
             .withNetwork(network)
             .withNetworkAliases("spark")
             .withLogConsumer(SparkContainerUtils::consumeOutput)
-            .waitingFor(Wait.forLogMessage(SPARK_DOCKER_CONTAINER_WAIT_MESSAGE, 1))
-            .withStartupTimeout(Duration.of(2, ChronoUnit.MINUTES))
+            .withStartupCheckStrategy(oneShotStartupCheckStrategy(Duration.ofMinutes(2)))
             .dependsOn(openLineageClientMockContainer)
             .withCommand(command);
 
@@ -167,7 +164,6 @@ class SparkScalaContainerTest {
         sparkSubmitCommand, "spark.driver.extraJavaOptions=-Dderby.system.home=/tmp/derby");
     addSparkConfig(sparkSubmitCommand, "spark.jars.ivy=/tmp/.ivy2/");
     addSparkConfig(sparkSubmitCommand, "spark.openlineage.facets.spark.logicalPlan.disabled=false");
-    addSparkConfig(sparkSubmitCommand, "spark.openlineage.facets.spark_unknown.disabled=false");
     addSparkConfig(sparkSubmitCommand, "spark.openlineage.facets.debug.disabled=false");
     addSparkConfig(sparkSubmitCommand, "spark.ui.enabled=false");
     // Last, but not least, we add the path to the JAR
@@ -178,10 +174,6 @@ class SparkScalaContainerTest {
 
   @Test
   @SuppressWarnings("PMD.JUnitTestsShouldIncludeAssert")
-  @EnabledIfSystemProperty(
-      named = SPARK_VERSION,
-      matches = SPARK_1_TO_3,
-      disabledReason = "Disabled for Spark 4.0 due to SparkSession API changes in preview version")
   void testScalaUnionRddToParquet() {
     spark = createSparkContainer("io.openlineage.spark.test.RddUnion");
     spark.start();
@@ -212,10 +204,6 @@ class SparkScalaContainerTest {
   }
 
   @Test
-  @EnabledIfSystemProperty(
-      named = SPARK_VERSION,
-      matches = SPARK_3_ONLY,
-      disabledReason = "Disabled for Spark 4.0 due to SparkSession API changes in preview version")
   void testKafka2KafkaStreamingProducesInputAndOutputDatasets() throws IOException {
     final Network network = newNetwork();
     final String className = "io.openlineage.spark.streaming.Kafka2KafkaJob";
@@ -265,7 +253,7 @@ class SparkScalaContainerTest {
     GenericContainer spark =
         new GenericContainer<>(DockerImageName.parse(SPARK_DOCKER_IMAGE))
             .dependsOn(kafkaContainer)
-            .waitingFor(Wait.forLogMessage(SPARK_DOCKER_CONTAINER_WAIT_MESSAGE, 1))
+            .withStartupCheckStrategy(oneShotStartupCheckStrategy(Duration.ofMinutes(2)))
             .withNetwork(network)
             .withLogConsumer(SparkContainerUtils::consumeOutput)
             .withStartupTimeout(Duration.ofMinutes(2));
@@ -402,7 +390,7 @@ class SparkScalaContainerTest {
     GenericContainer spark =
         new GenericContainer<>(DockerImageName.parse(SPARK_DOCKER_IMAGE))
             .dependsOn(localStack)
-            .waitingFor(Wait.forLogMessage(SPARK_DOCKER_CONTAINER_WAIT_MESSAGE, 1))
+            .withStartupCheckStrategy(oneShotStartupCheckStrategy(Duration.ofMinutes(2)))
             .withNetwork(localstackNetwork)
             .withLogConsumer(SparkContainerUtils::consumeOutput)
             .withEnv("AWS_ACCESS_KEY_ID", "test")
@@ -498,7 +486,7 @@ class SparkScalaContainerTest {
     GenericContainer spark =
         new GenericContainer<>(DockerImageName.parse(SPARK_DOCKER_IMAGE))
             .dependsOn(mongo1, mongo2, mongo3)
-            .waitingFor(Wait.forLogMessage(SPARK_DOCKER_CONTAINER_WAIT_MESSAGE, 1))
+            .withStartupCheckStrategy(oneShotStartupCheckStrategy(Duration.ofMinutes(2)))
             .withNetwork(containersNetwork)
             .withStartupTimeout(Duration.ofMinutes(2));
 
@@ -514,7 +502,6 @@ class SparkScalaContainerTest {
     addSparkConfig(command, "spark.driver.extraJavaOptions=-Dderby.system.home=/tmp/derby");
     addSparkConfig(command, "spark.extraListeners=" + OpenLineageSparkListener.class.getName());
     addSparkConfig(command, "spark.jars.ivy=/tmp/.ivy2/");
-    addSparkConfig(command, "spark.openlineage.facets.disabled=[spark_unknown]");
     addSparkConfig(command, "spark.openlineage.transport.type=file");
     addSparkConfig(command, "spark.openlineage.transport.location=/tmp/events.log");
     addSparkConfig(command, "spark.sql.shuffle.partitions=1");

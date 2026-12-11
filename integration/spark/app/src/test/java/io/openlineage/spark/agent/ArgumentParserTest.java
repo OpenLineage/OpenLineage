@@ -22,6 +22,7 @@ import io.openlineage.client.transports.CompositeConfig;
 import io.openlineage.client.transports.ConsoleConfig;
 import io.openlineage.client.transports.HttpConfig;
 import io.openlineage.client.transports.KafkaConfig;
+import io.openlineage.client.transports.TransformConfig;
 import io.openlineage.client.utils.TagField;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
 import io.openlineage.spark.api.SparkOpenLineageConfig.VendorsConfig.VendorConfig;
@@ -58,8 +59,7 @@ class ArgumentParserTest {
   void testDefaults() {
     config = ArgumentParser.parse(new SparkConf());
     assertThat(config.getFacetsConfig().getDisabledFacets())
-        .containsAllEntriesOf(
-            ImmutableMap.of("spark_unknown", true, "spark.logicalPlan", true, "debug", true));
+        .containsAllEntriesOf(ImmutableMap.of("spark.logicalPlan", true, "debug", true));
     assertThat(config.getTransportConfig()).isInstanceOf(ConsoleConfig.class);
   }
 
@@ -104,6 +104,146 @@ class ArgumentParserTest {
     assertEquals(ROOT_PARENT_JOB_NAME, config.getRootParentJobName());
     assertEquals(ROOT_PARENT_JOB_NAMESPACE, config.getRootParentJobNamespace());
     assertEquals(ROOT_PARENT_RUN_ID, config.getRootParentRunId());
+  }
+
+  @Test
+  void testLoadingSparkConfigFromContext() {
+    String context =
+        "{\"parent\":{"
+            + "\"run\":{\"runId\":\""
+            + RUN_ID
+            + "\"},"
+            + "\"job\":{\"namespace\":\""
+            + JOB_NAMESPACE
+            + "\",\"name\":\""
+            + JOB_NAME
+            + "\"},"
+            + "\"root\":{"
+            + "\"run\":{\"runId\":\""
+            + ROOT_PARENT_RUN_ID
+            + "\"},"
+            + "\"job\":{\"namespace\":\""
+            + ROOT_PARENT_JOB_NAMESPACE
+            + "\",\"name\":\""
+            + ROOT_PARENT_JOB_NAME
+            + "\"}}}}";
+
+    SparkConf sparkConf = new SparkConf().set(ArgumentParser.SPARK_CONF_CONTEXT, context);
+
+    config = ArgumentParser.parse(sparkConf);
+    assertEquals(JOB_NAMESPACE, config.getParentJobNamespace());
+    assertEquals(JOB_NAME, config.getParentJobName());
+    assertEquals(RUN_ID, config.getParentRunId());
+    assertEquals(ROOT_PARENT_JOB_NAME, config.getRootParentJobName());
+    assertEquals(ROOT_PARENT_JOB_NAMESPACE, config.getRootParentJobNamespace());
+    assertEquals(ROOT_PARENT_RUN_ID, config.getRootParentRunId());
+  }
+
+  @Test
+  void testContextTakesPrecedenceOverLegacyKeys() {
+    String contextJobNamespace = "context-namespace";
+    String contextJobName = "context-job";
+    String context =
+        "{\"parent\":{"
+            + "\"run\":{\"runId\":\""
+            + RUN_ID
+            + "\"},"
+            + "\"job\":{\"namespace\":\""
+            + contextJobNamespace
+            + "\",\"name\":\""
+            + contextJobName
+            + "\"}}}";
+
+    SparkConf sparkConf =
+        new SparkConf()
+            .set(ArgumentParser.SPARK_CONF_PARENT_JOB_NAMESPACE, JOB_NAMESPACE)
+            .set(ArgumentParser.SPARK_CONF_PARENT_JOB_NAME, JOB_NAME)
+            .set(ArgumentParser.SPARK_CONF_PARENT_RUN_ID, RUN_ID)
+            .set(ArgumentParser.SPARK_CONF_CONTEXT, context);
+
+    config = ArgumentParser.parse(sparkConf);
+    assertEquals(contextJobNamespace, config.getParentJobNamespace());
+    assertEquals(contextJobName, config.getParentJobName());
+  }
+
+  @Test
+  void testMalformedContextFallsBackToLegacyKeys() {
+    SparkConf sparkConf =
+        new SparkConf()
+            .set(ArgumentParser.SPARK_CONF_PARENT_JOB_NAMESPACE, JOB_NAMESPACE)
+            .set(ArgumentParser.SPARK_CONF_PARENT_JOB_NAME, JOB_NAME)
+            .set(ArgumentParser.SPARK_CONF_PARENT_RUN_ID, RUN_ID)
+            .set(ArgumentParser.SPARK_CONF_CONTEXT, "not valid json");
+
+    config = ArgumentParser.parse(sparkConf);
+    assertEquals(JOB_NAMESPACE, config.getParentJobNamespace());
+    assertEquals(JOB_NAME, config.getParentJobName());
+    assertEquals(RUN_ID, config.getParentRunId());
+  }
+
+  @Test
+  void testContextWithoutRoot() {
+    String context =
+        "{\"parent\":{"
+            + "\"run\":{\"runId\":\""
+            + RUN_ID
+            + "\"},"
+            + "\"job\":{\"namespace\":\""
+            + JOB_NAMESPACE
+            + "\",\"name\":\""
+            + JOB_NAME
+            + "\"}}}";
+
+    SparkConf sparkConf = new SparkConf().set(ArgumentParser.SPARK_CONF_CONTEXT, context);
+
+    config = ArgumentParser.parse(sparkConf);
+    assertEquals(JOB_NAMESPACE, config.getParentJobNamespace());
+    assertEquals(JOB_NAME, config.getParentJobName());
+    assertEquals(RUN_ID, config.getParentRunId());
+    assertThat(config.getRootParentJobName()).isNull();
+    assertThat(config.getRootParentJobNamespace()).isNull();
+    assertThat(config.getRootParentRunId()).isNull();
+  }
+
+  @Test
+  void testContextWithFacets() {
+    String context =
+        "{\"parent\":{"
+            + "\"run\":{\"runId\":\""
+            + RUN_ID
+            + "\",\"facets\":{\"processing_engine\":{\"version\":\"2.10.0\"}}},"
+            + "\"job\":{\"namespace\":\""
+            + JOB_NAMESPACE
+            + "\",\"name\":\""
+            + JOB_NAME
+            + "\",\"facets\":{\"jobType\":{\"processingType\":\"BATCH\",\"integration\":\"AIRFLOW\"}}}}}";
+
+    SparkConf sparkConf = new SparkConf().set(ArgumentParser.SPARK_CONF_CONTEXT, context);
+
+    config = ArgumentParser.parse(sparkConf);
+    assertThat(config.getParentRunFacets().getAdditionalProperties())
+        .containsKey("processing_engine");
+    assertThat(config.getParentJobFacets().getAdditionalProperties()).containsKey("jobType");
+  }
+
+  @Test
+  void testContextWithUnknownTopLevelKeysTolerated() {
+    String context =
+        "{\"someFutureField\":{\"anything\":\"goes\"},\"parent\":{"
+            + "\"run\":{\"runId\":\""
+            + RUN_ID
+            + "\"},"
+            + "\"job\":{\"namespace\":\""
+            + JOB_NAMESPACE
+            + "\",\"name\":\""
+            + JOB_NAME
+            + "\"}}}";
+
+    SparkConf sparkConf = new SparkConf().set(ArgumentParser.SPARK_CONF_CONTEXT, context);
+
+    config = ArgumentParser.parse(sparkConf);
+    assertEquals(JOB_NAMESPACE, config.getParentJobNamespace());
+    assertEquals(JOB_NAME, config.getParentJobName());
   }
 
   @Test
@@ -232,6 +372,103 @@ class ArgumentParserTest {
   }
 
   @Test
+  void testConfToTransformTransportWithKafkaSubTransportProperties() {
+    SparkConf sparkConf =
+        new SparkConf()
+            .set("spark.openlineage.transport.type", "transform")
+            .set("spark.openlineage.transport.transformClass", "my.pckg.Transformer")
+            .set("spark.openlineage.transport.transformerProperties.some_key", "some_value")
+            .set("spark.openlineage.transport.transport.type", "kafka")
+            .set("spark.openlineage.transport.transport.topicName", "ol-default")
+            .set(
+                "spark.openlineage.transport.transport.properties.bootstrap.servers", "myhost:9092")
+            .set(
+                "spark.openlineage.transport.transport.properties.key.serializer",
+                "org.apache.kafka.common.serialization.StringSerializer");
+
+    SparkOpenLineageConfig config = ArgumentParser.parse(sparkConf);
+    TransformConfig transformConfig = (TransformConfig) config.getTransportConfig();
+    assertEquals("my.pckg.Transformer", transformConfig.getTransformerClass());
+    assertEquals("some_value", transformConfig.getTransformerProperties().get("some_key"));
+    KafkaConfig kafkaConfig = (KafkaConfig) transformConfig.getTransport();
+    assertEquals("ol-default", kafkaConfig.getTopicName());
+    assertEquals("myhost:9092", kafkaConfig.getProperties().get("bootstrap.servers"));
+    assertEquals(
+        "org.apache.kafka.common.serialization.StringSerializer",
+        kafkaConfig.getProperties().get("key.serializer"));
+  }
+
+  @Test
+  void testConfToCompositeTransportWithDottedSubTransportProperties() {
+    SparkConf sparkConf =
+        new SparkConf()
+            .set("spark.openlineage.transport.type", "composite")
+            .set("spark.openlineage.transport.transports.kafka.type", "kafka")
+            .set("spark.openlineage.transport.transports.kafka.topicName", "test")
+            .set(
+                "spark.openlineage.transport.transports.kafka.properties.bootstrap.servers",
+                "myhost:9092")
+            .set("spark.openlineage.transport.transports.api.type", "http")
+            .set("spark.openlineage.transport.transports.api.url", "http://localhost:5000")
+            .set("spark.openlineage.transport.transports.api.headers.X-Custom.Header", "v")
+            .set("spark.openlineage.transport.transports.api.urlParams.a.b", "c");
+
+    SparkOpenLineageConfig config = ArgumentParser.parse(sparkConf);
+    CompositeConfig composite = (CompositeConfig) config.getTransportConfig();
+    // composite sorts sub-transports by name, so look them up by type instead of index
+    KafkaConfig kafkaConfig =
+        (KafkaConfig)
+            composite.getTransports().stream()
+                .filter(KafkaConfig.class::isInstance)
+                .findFirst()
+                .get();
+    assertEquals("myhost:9092", kafkaConfig.getProperties().get("bootstrap.servers"));
+    HttpConfig httpConfig =
+        (HttpConfig)
+            composite.getTransports().stream()
+                .filter(HttpConfig.class::isInstance)
+                .findFirst()
+                .get();
+    assertEquals("v", httpConfig.getHeaders().get("X-Custom.Header"));
+    assertEquals("c", httpConfig.getUrlParams().get("a.b"));
+  }
+
+  @Test
+  void testNestedTransportPropertyKeyEdgeCases() {
+    SparkConf sparkConf =
+        new SparkConf()
+            .set("spark.openlineage.transport.type", "composite")
+            // a sub-transport that happens to be named like a map field
+            .set("spark.openlineage.transport.transports.properties.type", "kafka")
+            .set("spark.openlineage.transport.transports.properties.topicName", "t")
+            .set(
+                "spark.openlineage.transport.transports.properties.properties.bootstrap.servers",
+                "myhost:9092")
+            .set("spark.openlineage.transport.transports.api.type", "http")
+            .set("spark.openlineage.transport.transports.api.url", "http://localhost:5000")
+            // trailing dot must survive, it is part of the configured header name
+            .set("spark.openlineage.transport.transports.api.headers.X-Trace.", "v");
+
+    SparkOpenLineageConfig config = ArgumentParser.parse(sparkConf);
+    CompositeConfig composite = (CompositeConfig) config.getTransportConfig();
+    KafkaConfig kafkaConfig =
+        (KafkaConfig)
+            composite.getTransports().stream()
+                .filter(KafkaConfig.class::isInstance)
+                .findFirst()
+                .get();
+    assertEquals("properties", kafkaConfig.getName());
+    assertEquals("myhost:9092", kafkaConfig.getProperties().get("bootstrap.servers"));
+    HttpConfig httpConfig =
+        (HttpConfig)
+            composite.getTransports().stream()
+                .filter(HttpConfig.class::isInstance)
+                .findFirst()
+                .get();
+    assertEquals("v", httpConfig.getHeaders().get("X-Trace."));
+  }
+
+  @Test
   void testCircuitBreakerConfig() {
     SparkConf sparkConf =
         new SparkConf()
@@ -263,7 +500,7 @@ class ArgumentParserTest {
     assertThat(config.getJobName().getAppendDatasetName()).isFalse();
     assertThat(config.getFacetsConfig().getDisabledFacets())
         .containsAllEntriesOf(
-            ImmutableMap.of("spark_unknown", false, "spark.logicalPlan", true, "debug", true));
+            ImmutableMap.of("spark.logicalPlan", false, "dataSource", true, "debug", true));
     assertThat(config.getJobConfig().getTags())
         .contains(new TagField("key", "value"), new TagField("tag2"));
     assertThat(config.getRunConfig().getTags())

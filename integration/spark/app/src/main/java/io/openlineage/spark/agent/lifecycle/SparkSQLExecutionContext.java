@@ -16,7 +16,6 @@ import io.openlineage.client.OpenLineage.RunEvent;
 import io.openlineage.client.OpenLineage.RunEvent.EventType;
 import io.openlineage.client.OpenLineageClientUtils;
 import io.openlineage.spark.agent.EventEmitter;
-import io.openlineage.spark.agent.JobMetricsHolder;
 import io.openlineage.spark.agent.filters.EventFilterUtils;
 import io.openlineage.spark.agent.util.PlanUtils;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
@@ -171,9 +170,6 @@ class SparkSQLExecutionContext implements ExecutionContext {
 
     RunEvent event = runEventBuilder.buildRun(contextBuilder.build());
 
-    if (eventType.equals(EventType.COMPLETE) || eventType.equals(EventType.FAIL)) {
-      olContext.getActiveJobId().ifPresent(i -> JobMetricsHolder.getInstance().cleanUp(i));
-    }
     if (log.isDebugEnabled()) {
       log.debug("Posting event for end {}: {}", executionId, OpenLineageClientUtils.toJson(event));
     }
@@ -296,6 +292,11 @@ class SparkSQLExecutionContext implements ExecutionContext {
   }
 
   @Override
+  public void setCommandChildExecution(boolean commandChildExecution) {
+    olContext.setCommandChildExecution(Optional.of(commandChildExecution));
+  }
+
+  @Override
   public void setActiveJob(ActiveJob activeJob) {
     olContext.setActiveJobId(activeJob.jobId());
     runEventBuilder.registerJob(activeJob);
@@ -346,58 +347,79 @@ class SparkSQLExecutionContext implements ExecutionContext {
 
   @Override
   public void end(SparkListenerJobEnd jobEnd) {
-    log.debug("SparkListenerJobEnd - executionId: {}", executionId);
-    olContext.setActiveJobId(jobEnd.jobId());
-    if (!finished.compareAndSet(false, true)) {
-      log.debug("Event already finished, returning");
-      return;
+    try {
+      log.debug("SparkListenerJobEnd - executionId: {}", executionId);
+      olContext.setActiveJobId(jobEnd.jobId());
+      if (!finished.compareAndSet(false, true)) {
+        log.debug("Event already finished, returning");
+        return;
+      }
+
+      if (!olContext.getQueryExecution().isPresent()) {
+        log.info(NO_EXECUTION_INFO, olContext);
+        return;
+      } else if (EventFilterUtils.isDisabled(olContext, jobEnd)) {
+        log.info(
+            "OpenLineage received Spark event that is configured to be skipped: SparkListenerJobEnd");
+        return;
+      }
+
+      // only one COMPLETE event is expected,
+      EventType eventType;
+      if (jobEnd.jobResult() instanceof JobFailed) {
+        eventType = FAIL;
+      } else if (emittedOnSqlExecutionStart && !emittedOnSqlExecutionEnd) {
+        // still waiting for sqlExecutionEnd event which will emit COMPLETE event
+        eventType = RUNNING;
+      } else {
+        eventType = COMPLETE;
+      }
+      emittedOnJobEnd = true;
+
+      RunEvent event =
+          runEventBuilder.buildRun(
+              OpenLineageRunEventContext.builder()
+                  .applicationParentRunFacet(buildApplicationParentFacet())
+                  .event(jobEnd)
+                  .runEventBuilder(
+                      olContext
+                          .getOpenLineage()
+                          .newRunEventBuilder()
+                          .eventTime(toZonedTime(jobEnd.time())))
+                  .eventType(eventType)
+                  .jobBuilder(buildJob())
+                  .jobFacetsBuilder(getJobFacetsBuilder(olContext.getQueryExecution().get()))
+                  .build());
+
+      if (log.isDebugEnabled()) {
+        log.debug(
+            "Posting event for end {}: {}", executionId, OpenLineageClientUtils.toJson(event));
+      }
+
+      eventEmitter.emit(event);
+    } finally {
+      runEventBuilder.evictJob(jobEnd.jobId());
     }
+  }
 
-    if (!olContext.getQueryExecution().isPresent()) {
-      log.info(NO_EXECUTION_INFO, olContext);
-      return;
-    } else if (EventFilterUtils.isDisabled(olContext, jobEnd)) {
-      log.info(
-          "OpenLineage received Spark event that is configured to be skipped: SparkListenerJobEnd");
-      return;
-    }
+  @Override
+  public void evictJob(int jobId) {
+    runEventBuilder.evictJob(jobId);
+  }
 
-    // only one COMPLETE event is expected,
-    EventType eventType;
-    if (jobEnd.jobResult() instanceof JobFailed) {
-      eventType = FAIL;
-    } else if (emittedOnSqlExecutionStart && !emittedOnSqlExecutionEnd) {
-      // still waiting for sqlExecutionEnd event which will emit COMPLETE event
-      eventType = RUNNING;
-    } else {
-      eventType = COMPLETE;
-    }
-    emittedOnJobEnd = true;
+  @Override
+  public void clearRetainedState() {
+    runEventBuilder.clearRetainedState();
+  }
 
-    RunEvent event =
-        runEventBuilder.buildRun(
-            OpenLineageRunEventContext.builder()
-                .applicationParentRunFacet(buildApplicationParentFacet())
-                .event(jobEnd)
-                .runEventBuilder(
-                    olContext
-                        .getOpenLineage()
-                        .newRunEventBuilder()
-                        .eventTime(toZonedTime(jobEnd.time())))
-                .eventType(eventType)
-                .jobBuilder(buildJob())
-                .jobFacetsBuilder(getJobFacetsBuilder(olContext.getQueryExecution().get()))
-                .build());
+  @Override
+  public int getRetainedJobCount() {
+    return runEventBuilder.getRetainedJobCount();
+  }
 
-    if (eventType.equals(EventType.COMPLETE) || eventType.equals(EventType.FAIL)) {
-      JobMetricsHolder.getInstance().cleanUp(jobEnd.jobId());
-    }
-
-    if (log.isDebugEnabled()) {
-      log.debug("Posting event for end {}: {}", executionId, OpenLineageClientUtils.toJson(event));
-    }
-
-    eventEmitter.emit(event);
+  @Override
+  public int getRetainedStageCount() {
+    return runEventBuilder.getRetainedStageCount();
   }
 
   @Override
@@ -411,6 +433,8 @@ class SparkSQLExecutionContext implements ExecutionContext {
         eventEmitter.getApplicationRunId(),
         eventEmitter.getApplicationJobName(),
         eventEmitter.getJobNamespace(),
+        null,
+        null,
         eventEmitter
             .getRootParentRunId()
             .orElse(eventEmitter.getParentRunId().orElse(eventEmitter.getApplicationRunId())),
@@ -419,7 +443,9 @@ class SparkSQLExecutionContext implements ExecutionContext {
             .orElse(eventEmitter.getParentJobName().orElse(eventEmitter.getApplicationJobName())),
         eventEmitter
             .getRootParentJobNamespace()
-            .orElse(eventEmitter.getParentJobNamespace().orElse(eventEmitter.getJobNamespace())));
+            .orElse(eventEmitter.getParentJobNamespace().orElse(eventEmitter.getJobNamespace())),
+        eventEmitter.getRootParentRunFacets().orElse(null),
+        eventEmitter.getRootParentJobFacets().orElse(null));
   }
 
   protected OpenLineage.JobBuilder buildJob() {

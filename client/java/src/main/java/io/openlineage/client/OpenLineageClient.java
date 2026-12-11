@@ -13,9 +13,12 @@ import io.openlineage.client.circuitBreaker.CircuitBreaker;
 import io.openlineage.client.metrics.MicrometerProvider;
 import io.openlineage.client.transports.ConsoleTransport;
 import io.openlineage.client.transports.Transport;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import lombok.NonNull;
@@ -28,6 +31,8 @@ public final class OpenLineageClient implements AutoCloseable {
   final Optional<CircuitBreaker> circuitBreaker;
   final MeterRegistry meterRegistry;
   final String[] disabledFacets;
+  final Set<String> disabledFacetsSet;
+  final LineageCompatibility lineageCompatibility;
 
   Counter emitStart;
   Counter emitComplete;
@@ -52,8 +57,21 @@ public final class OpenLineageClient implements AutoCloseable {
       CircuitBreaker circuitBreaker,
       MeterRegistry meterRegistry,
       String... disabledFacets) {
+    this(transport, circuitBreaker, meterRegistry, disabledFacets, LineageCompatibility.NONE);
+  }
+
+  private OpenLineageClient(
+      @NonNull final Transport transport,
+      CircuitBreaker circuitBreaker,
+      MeterRegistry meterRegistry,
+      String[] disabledFacets,
+      LineageCompatibility lineageCompatibility) {
     this.transport = transport;
     this.disabledFacets = Arrays.copyOf(disabledFacets, disabledFacets.length);
+    this.disabledFacetsSet =
+        Collections.unmodifiableSet(new HashSet<>(Arrays.asList(this.disabledFacets)));
+    this.lineageCompatibility =
+        lineageCompatibility == null ? LineageCompatibility.NONE : lineageCompatibility;
     this.circuitBreaker = Optional.ofNullable(circuitBreaker);
     if (meterRegistry == null) {
       this.meterRegistry = MicrometerProvider.getMeterRegistry();
@@ -72,19 +90,39 @@ public final class OpenLineageClient implements AutoCloseable {
    * @param runEvent The run event to emit.
    */
   public void emit(@NonNull OpenLineage.RunEvent runEvent) {
+    if (isCircuitBreakerClosed()) {
+      return;
+    }
+    OpenLineage.RunEvent translated =
+        LineageCompatibilityConverter.convert(runEvent, lineageCompatibility, disabledFacetsSet);
+    emitRunEvent(translated, () -> transport.emit(translated));
+  }
+
+  /**
+   * Emit the given run event with a bounded wait when supported by the configured transport.
+   *
+   * <p>Transports that do not support bounded delivery acknowledgement may fall back to regular
+   * asynchronous emit semantics.
+   *
+   * @param runEvent The run event to emit.
+   * @param timeout Maximum time to wait for transports that support bounded delivery.
+   */
+  public void emit(@NonNull OpenLineage.RunEvent runEvent, @NonNull Duration timeout) {
+    if (isCircuitBreakerClosed()) {
+      return;
+    }
+    OpenLineage.RunEvent translated =
+        LineageCompatibilityConverter.convert(runEvent, lineageCompatibility, disabledFacetsSet);
+    emitRunEvent(translated, () -> transport.emit(translated, timeout));
+  }
+
+  private void emitRunEvent(@NonNull OpenLineage.RunEvent runEvent, Runnable emit) {
     if (log.isDebugEnabled()) {
       log.debug(
           "OpenLineageClient will emit lineage event: {}", OpenLineageClientUtils.toJson(runEvent));
     }
-    if (circuitBreaker.isPresent() && circuitBreaker.get().currentState().isClosed()) {
-      engagedCircuitBreaker.set(1);
-      log.warn("OpenLineageClient disabled with circuit breaker");
-      return;
-    } else {
-      engagedCircuitBreaker.set(0);
-    }
     emitStart.increment();
-    emitTime.record(() -> transport.emit(runEvent));
+    emitTime.record(emit);
     emitComplete.increment();
   }
 
@@ -95,17 +133,13 @@ public final class OpenLineageClient implements AutoCloseable {
    * @param datasetEvent The dataset event to emit.
    */
   public void emit(@NonNull OpenLineage.DatasetEvent datasetEvent) {
+    if (isCircuitBreakerClosed()) {
+      return;
+    }
     if (log.isDebugEnabled()) {
       log.debug(
           "OpenLineageClient will emit lineage event: {}",
           OpenLineageClientUtils.toJson(datasetEvent));
-    }
-    if (circuitBreaker.isPresent() && circuitBreaker.get().currentState().isClosed()) {
-      engagedCircuitBreaker.set(1);
-      log.warn("OpenLineageClient disabled with circuit breaker");
-      return;
-    } else {
-      engagedCircuitBreaker.set(0);
     }
     emitStart.increment();
     emitTime.record(() -> transport.emit(datasetEvent));
@@ -119,20 +153,29 @@ public final class OpenLineageClient implements AutoCloseable {
    * @param jobEvent The job event to emit.
    */
   public void emit(@NonNull OpenLineage.JobEvent jobEvent) {
+    if (isCircuitBreakerClosed()) {
+      return;
+    }
+    OpenLineage.JobEvent translated =
+        LineageCompatibilityConverter.convert(jobEvent, lineageCompatibility, disabledFacetsSet);
     if (log.isDebugEnabled()) {
       log.debug(
-          "OpenLineageClient will emit lineage event: {}", OpenLineageClientUtils.toJson(jobEvent));
+          "OpenLineageClient will emit lineage event: {}",
+          OpenLineageClientUtils.toJson(translated));
     }
+    emitStart.increment();
+    emitTime.record(() -> transport.emit(translated));
+    emitComplete.increment();
+  }
+
+  private boolean isCircuitBreakerClosed() {
     if (circuitBreaker.isPresent() && circuitBreaker.get().currentState().isClosed()) {
       engagedCircuitBreaker.set(1);
       log.warn("OpenLineageClient disabled with circuit breaker");
-      return;
-    } else {
-      engagedCircuitBreaker.set(0);
+      return true;
     }
-    emitStart.increment();
-    emitTime.record(() -> transport.emit(jobEvent));
-    emitComplete.increment();
+    engagedCircuitBreaker.set(0);
+    return false;
   }
 
   public void initializeMetrics() {
@@ -192,10 +235,12 @@ public final class OpenLineageClient implements AutoCloseable {
     private String[] disabledFacets;
     private CircuitBreaker circuitBreaker;
     private MeterRegistry meterRegistry;
+    private LineageCompatibility lineageCompatibility;
 
     private Builder() {
       this.transport = DEFAULT_TRANSPORT;
       disabledFacets = new String[] {};
+      lineageCompatibility = LineageCompatibility.NONE;
     }
 
     public Builder transport(@NonNull Transport transport) {
@@ -218,12 +263,18 @@ public final class OpenLineageClient implements AutoCloseable {
       return this;
     }
 
+    public Builder lineageCompatibility(@NonNull LineageCompatibility lineageCompatibility) {
+      this.lineageCompatibility = lineageCompatibility;
+      return this;
+    }
+
     /**
      * @return an {@link OpenLineageClient} object with the properties of this {@link
      *     OpenLineageClient.Builder}.
      */
     public OpenLineageClient build() {
-      return new OpenLineageClient(transport, circuitBreaker, meterRegistry, disabledFacets);
+      return new OpenLineageClient(
+          transport, circuitBreaker, meterRegistry, disabledFacets, lineageCompatibility);
     }
   }
 }

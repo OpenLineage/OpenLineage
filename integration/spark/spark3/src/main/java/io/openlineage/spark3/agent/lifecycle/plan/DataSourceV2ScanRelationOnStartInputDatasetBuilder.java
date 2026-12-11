@@ -48,7 +48,7 @@ public final class DataSourceV2ScanRelationOnStartInputDatasetBuilder
     }
 
     DataSourceV2Relation relation = plan.relation();
-    return DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
+    return DataSourceV2RelationDatasetExtractor.extractIncludingLoadedVersionFacet(
         factory, context, relation);
   }
 

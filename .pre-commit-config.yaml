@@ -77,10 +77,10 @@ repos:
       - id: ruff
         name: ruff-lint
         args: [--fix]
-        files: ^client/python/|^dev/|^integration/common/|^integration/dbt/|^integration/spark/|^integration/sql/
+        files: ^client/python/|^dev/|^integration/common/|^integration/dbt/|^integration/odata/|^integration/spark/|^integration/sql/|^integration/prefect/
       - id: ruff-format
         name: ruff-format
-        files: ^client/python/|^dev/|^integration/common/|^integration/dbt/|^integration/spark/|^integration/sql/
+        files: ^client/python/|^dev/|^integration/common/|^integration/dbt/|^integration/odata/|^integration/spark/|^integration/sql/|^integration/prefect/
   - repo: https://github.com/codespell-project/codespell
     rev: v2.3.0
     hooks:
@@ -93,7 +93,7 @@ repos:
         types: [text]
         args:
           - --ignore-words=spelling_wordlist.txt
-          - --skip=*.css,*.js,*.svg,*.xml,*/**/test/*,*/**/tests/*,*/yarn.lock,**/openapi/*.html,*/package-lock.json,*/spec/*
+          - --skip=*.css,*.js,*.svg,*.xml,*/**/test/*,*/**/tests/*,*/**/testScala*/*,*/yarn.lock,**/openapi/*.html,*/package-lock.json,*/spec/*
   - repo: https://github.com/koalaman/shellcheck-precommit
     rev: v0.10.0
     hooks:
@@ -181,7 +181,7 @@ repos:
         files: ^spec/.*\.json$|^client/python/src/openlineage/client/facet.*\.py$|^client/python/src/openlineage/client/event_v2\.py$|^client/python/src/openlineage/client/generat.*|^client/python/redact_fields\.yml$
         exclude: ^spec/tests/.*$
         pass_filenames: false
-        additional_dependencies: ["ruff==0.12.10", "click", "datamodel-code-generator==0.33.0"]
+        additional_dependencies: ["ruff==0.12.10", "click", "datamodel-code-generator[http]==0.86.0"]
       - id: mypy-client-python
         name: mypy type check - Python client
         language: system

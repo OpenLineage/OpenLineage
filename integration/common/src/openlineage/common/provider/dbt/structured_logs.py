@@ -3,36 +3,32 @@
 import datetime
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 from collections import defaultdict
 from collections.abc import Generator
-from functools import cached_property, wraps
+from functools import cached_property
 from typing import NamedTuple, TextIO
 
-from openlineage.client.event_v2 import Dataset, RunEvent, RunState
-from openlineage.client.facet_v2 import (
-    data_quality_assertions_dataset as dq,
-)
+from openlineage.client.event_v2 import RunEvent, RunState
 from openlineage.client.facet_v2 import (
     error_message_run,
     external_query_run,
     extraction_error_run,
     job_type_job,
-    processing_engine_run,
     sql_job,
-    tags_run,
-    test_run,
 )
 from openlineage.client.uuid import generate_new_uuid
 from openlineage.common.provider.dbt.facets import (
     DbtNodeJobFacet,
-    DbtRunRunFacet,
-    DbtVersionRunFacet,
     ParentRunMetadata,
 )
-from openlineage.common.provider.dbt.local import DbtLocalArtifactProcessor
+from openlineage.common.provider.dbt.live_events import (  # noqa: F401 - re-exported for compatibility
+    DbtLiveProcessor,
+    handle_keyerror,
+)
 from openlineage.common.provider.dbt.processor import (
     ModelNode,
     UnsupportedDbtCommand,
@@ -41,7 +37,7 @@ from openlineage.common.provider.dbt.utils import (
     DBT_LOG_FILE_MAX_BYTES,
     HANDLED_COMMANDS,
     generate_run_event,
-    get_dbt_command,
+    get_current_event_timestamp,
     get_dbt_log_path,
     get_dbt_profiles_dir,
     get_event_timestamp,
@@ -49,9 +45,6 @@ from openlineage.common.provider.dbt.utils import (
     get_node_unique_id,
     get_parent_run_metadata,
     is_random_logfile,
-)
-from openlineage.common.provider.dbt.utils import (
-    __version__ as openlineage_version,
 )
 from openlineage.common.utils import (
     IncrementalFileReader,
@@ -83,34 +76,7 @@ class ManifestIntegrityResult(NamedTuple):
     available_nodes: int
 
 
-def handle_keyerror(func):
-    """
-    Handle KeyError exceptions when node_id was not found in the dbt manifest.
-    """
-
-    @wraps(func)
-    def wrapper(self, node_id: str, *args, **kwargs):
-        try:
-            return func(self, node_id, *args, **kwargs)
-        except KeyError:
-            self.logger.warning(
-                "Did not find node_id %s in the dbt manifest - did "
-                "the manifest change while the job was executing?",
-                node_id,
-            )
-            self._extraction_errors[node_id].append(
-                extraction_error_run.Error(
-                    errorMessage=f"Failed to extract metadata in {func.__name__}: "
-                    f"node_id '{node_id}' not found in manifest",
-                    task=func.__name__,
-                )
-            )
-            return None
-
-    return wrapper
-
-
-class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
+class DbtStructuredLogsProcessor(DbtLiveProcessor):
     should_raise_on_unsupported_command = True
 
     def __init__(
@@ -119,67 +85,40 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
         *args,
         **kwargs,
     ):
-        super().__init__(*args, **kwargs)
+        """Configure live log processing using the artifact processor's selected project directory."""
+        super().__init__(dbt_command_line, *args, **kwargs)
 
-        self.dbt_command_line: list[str] = dbt_command_line
-        self.profiles_dir: str = get_dbt_profiles_dir(command=self.dbt_command_line)
-        self.dbt_log_file_path: str = get_dbt_log_path(command=self.dbt_command_line)
+        self.profiles_dir = get_dbt_profiles_dir(command=self.dbt_command_line)
+        self.dbt_log_file_path: str = get_dbt_log_path(
+            command=self.dbt_command_line, project_dir=self.project_dir
+        )
         self.is_random_logfile: bool = is_random_logfile(command=self.dbt_command_line)
         self.dbt_log_dirname: str = os.path.dirname(self.dbt_log_file_path)
-        self.parent_run_metadata: ParentRunMetadata = get_parent_run_metadata()
-
-        self.node_id_to_ol_run_id: dict[str, str] = defaultdict(lambda: str(generate_new_uuid()))
 
         # sql query ids are incremented sequentially per node_id
         self.node_id_to_sql_query_id: dict[str, dict[str, int]] = defaultdict(lambda: {"next_id": 1})
         self.node_id_to_sql_start_event: dict[str, RunEvent] = {}
 
-        self.node_id_to_inputs: dict[str, list[ModelNode]] = {}
         self.node_id_to_output: dict[str, ModelNode] = {}
-        self._extraction_errors: dict[str, list[extraction_error_run.Error]] = defaultdict(list)
 
-        # will be populated when some dbt events are collected
-        self._compiled_manifest: dict = {}
-        self._dbt_started_at: float | None = None
-        self._dbt_version: str | None = None
-        self._dbt_invocation_id: str | None = None
+        # (mtime, size) of a manifest.json from another invocation: not read again until dbt rewrites it
+        self._rejected_manifest_state: tuple[int, int] | None = None
+        # nodes whose compiled SQL dbt wrote to <target>/compiled during this run
+        self._compiled_this_run: set[str] = set()
         self._dbt_log_file: TextIO | None = None
         self.received_dbt_command_completed = False
         self.processed_bytes = 0
+        # START events of runs that did not get a terminal event yet, in emission order
+        self._open_runs: dict[str, RunEvent] = {}
 
-        self.dbt_command_return_code = 0
-
-    @cached_property
-    def dbt_command(self) -> str | None:
-        return get_dbt_command(self.dbt_command_line)
-
-    @property
-    def dbt_version(self) -> str | None:
-        """
-        Extracted from the first structured log MainReportVersion
-        """
-        return self._dbt_version
-
-    @property
-    def invocation_id(self) -> str | None:
-        return self._dbt_invocation_id
+        # stays None until the dbt process has exited
+        self.dbt_command_return_code: int | None = None
 
     @cached_property
     def catalog(self) -> dict | None:
         if os.path.isfile(self.catalog_path):
             return self.load_metadata(self.catalog_path, [1], self.logger)
         return None
-
-    @cached_property
-    def profile(self):
-        profile_dict = self.load_yaml_with_jinja(
-            os.path.expanduser(os.path.join(self.profiles_dir, "profiles.yml"))
-        )[self.profile_name]
-        if not self.target:
-            self.target = profile_dict["target"]
-
-        current_profile = profile_dict["outputs"][self.target]
-        return current_profile
 
     @property
     def compiled_manifest(self) -> dict:
@@ -190,24 +129,66 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
         if self._compiled_manifest != {}:
             return self._compiled_manifest
         elif os.path.isfile(self.manifest_path):
-            if self._dbt_started_at is not None:
-                mtime = os.path.getmtime(self.manifest_path)
-                # Allow 2s tolerance for coarse filesystem mtime granularity.
-                if mtime < self._dbt_started_at - 2.0:
-                    self.logger.warning(
-                        "manifest.json at %s predates this dbt invocation (mtime=%.1f, started=%.1f); "
-                        "skipping load to avoid stale dataset identities",
-                        self.manifest_path,
-                        mtime,
-                        self._dbt_started_at,
-                    )
-                    return {}
-            self._compiled_manifest = self.load_metadata(self.manifest_path, list(range(2, 13)), self.logger)
+            # Read again only once dbt has rewritten a manifest that was rejected.
+            try:
+                stat = os.stat(self.manifest_path)
+                state: tuple[int, int] | None = (stat.st_mtime_ns, stat.st_size)
+            except OSError:
+                state = None
+            if state is not None and state == self._rejected_manifest_state:
+                return {}
+            try:
+                manifest = self.load_metadata(self.manifest_path, list(range(2, 13)), self.logger)
+            except (OSError, ValueError):
+                # dbt Core v1 writes manifest.json in place, so it may be read mid-write. Try again on the
+                # next event; the rejection state is left alone so the finished file is read.
+                self.logger.warning("Could not load manifest.json at %s", self.manifest_path, exc_info=True)
+                return {}
+            if not self._written_by_this_invocation(manifest):
+                self.logger.warning(
+                    "manifest.json at %s was written by another dbt invocation (%s, this one is %s); "
+                    "skipping load to avoid stale dataset identities",
+                    self.manifest_path,
+                    (manifest.get("metadata") or {}).get("invocation_id"),
+                    self.invocation_id,
+                )
+                self._rejected_manifest_state = state
+                return {}
+            self._compiled_manifest = manifest
             manifest_data = self._validate_manifest_integrity()
             self.logger.debug(manifest_data)
             return self._compiled_manifest
         else:
             return {}
+
+    def _compiled_test_sql(self, test_node_id: str) -> str | None:
+        """The SQL a data test ran, from the file dbt writes under ``<target>/compiled`` before running it.
+
+        The manifest is loaded when dbt writes it at the start of the run, before it compiles the tests, so
+        its test nodes hold Jinja instead of the SQL that ran. dbt writes no file for a test it does not run,
+        so the file is read only when this run logged writing it (``WritingInjectedSQLForNode``): any other
+        file is from an earlier run. Such a test falls back to the manifest's Jinja (``dbt_test_content``).
+        """
+        if test_node_id not in self._compiled_this_run:
+            return None
+        test_node = self._node_metadata(test_node_id)
+        package_name = test_node.get("package_name")
+        original_file_path = test_node.get("original_file_path")
+        path = test_node.get("path")
+        if not (package_name and original_file_path and path):
+            return None
+        # Mirrors dbt's ParsedNode.get_target_write_path: many nodes from one file (e.g. generic tests from a
+        # schema.yml) are written under a directory named after that file.
+        if os.path.basename(path) != os.path.basename(original_file_path):
+            original_file_path = os.path.join(original_file_path, path)
+        compiled_path = os.path.join(
+            os.path.dirname(self.manifest_path), "compiled", package_name, original_file_path
+        )
+        try:
+            with open(compiled_path, encoding="utf-8") as compiled_file:
+                return compiled_file.read() or None
+        except OSError:
+            return None
 
     def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore[override]
         """
@@ -224,12 +205,40 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
 
         self.extract_dataset_namespace(self.profile)
 
+        parsing_error: extraction_error_run.ExtractionErrorRunFacet | None = None
         for line in self._run_dbt_command():
-            ol_event = self._parse_structured_log_event(line)
+            # keep consuming the logs after a parsing error so that dbt is waited for
+            if parsing_error:
+                continue
+            try:
+                ol_event = self._parse_structured_log_event(line)
+            except Exception as e:
+                self.logger.exception(
+                    "OpenLineage failed to parse a dbt log event. Further dbt log events won't be parsed, "
+                    "runs already started will be closed when dbt exits. dbt execution continues unaffected."
+                )
+                parsing_error = extraction_error_run.ExtractionErrorRunFacet(
+                    totalTasks=1,
+                    failedTasks=1,
+                    errors=[
+                        extraction_error_run.Error(
+                            errorMessage=f"Failed to parse a dbt log event, lineage of this dbt execution "
+                            f"is incomplete: {e!r}",
+                            task="_parse_structured_log_event",
+                        )
+                    ],
+                )
+                continue
             if ol_event:
+                if ol_event.eventType == RunState.START:
+                    self._open_runs[ol_event.run.runId] = ol_event
+                elif ol_event.eventType in (RunState.COMPLETE, RunState.FAIL, RunState.ABORT):
+                    self._open_runs.pop(ol_event.run.runId, None)
                 yield ol_event
 
-        if not self.received_dbt_command_completed:
+        if parsing_error:
+            yield from self._close_open_runs(parsing_error)
+        elif not self.received_dbt_command_completed:
             # We did not receive the CommandCompleted event, so we emit an abort event
             self.logger.debug("CommandCompleted event was not received. ABORT event will be send.")
             ol_event = self._get_dbt_command_abort_event()
@@ -274,10 +283,22 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
             # dbt >= 1.9 emits this after writing each artifact. Load the manifest as soon as
             # dbt confirms it wrote a fresh one so we don't have to wait until the first NodeStart.
             if dbt_event.get("data", {}).get("artifact_type") == "WritableManifest":
+                # dbt just wrote it, so read it even if its mtime and size match a rejected one: on a
+                # filesystem with coarse mtimes, an unchanged project's manifest can match on both.
+                self._rejected_manifest_state = None
                 _ = self.compiled_manifest
             return None
 
-        if get_node_unique_id(dbt_event) is None:
+        if (node_unique_id := get_node_unique_id(dbt_event)) is None:
+            return None
+        if dbt_event_name == "WritingInjectedSQLForNode":
+            # A debug event dbt logs as it writes a node's compiled SQL under <target>/compiled.
+            self._compiled_this_run.add(node_unique_id)
+            return None
+
+        # Exposures describe downstream consumers, not executable jobs. Their metadata
+        # is attached to datasets through the dbt_exposures facet instead.
+        if get_from_nullable_chain(dbt_event, ["data", "node_info", "resource_type"]) == "exposure":
             return None
 
         ol_event = None
@@ -326,6 +347,42 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
 
         return start_event
 
+    def _close_open_runs(
+        self, extraction_error: extraction_error_run.ExtractionErrorRunFacet
+    ) -> Generator[RunEvent, None, None]:
+        """
+        After a parsing error the remaining dbt log events are not interpreted, so every run that
+        emitted START gets its terminal event here: node and sql runs first, the dbt command run last.
+        """
+        dbt_command_run_id = self.dbt_run_metadata.run_id if self.dbt_run_metadata else None
+        # sql runs start after their node, so reversed emission order closes children before parents
+        for run_id, start_event in reversed(self._open_runs.items()):
+            if run_id == dbt_command_run_id:
+                # dbt exited on its own, so its outcome is known even though its logs weren't parsed
+                event_type = RunState.COMPLETE if self.dbt_command_return_code == 0 else RunState.FAIL
+            else:
+                # the node or sql query result was never observed. dbt exiting 0 implies it succeeded,
+                # but a non-zero exit doesn't say which node failed, and a COMPLETE built here would
+                # lack what the finished event carries (status, outputs, test results), so it's ABORT
+                event_type = RunState.ABORT
+            run_facets = {
+                **self.dbt_version_facet(),
+                **self.processing_engine_facet(),
+                **self.dbt_run_run_facet(),
+                "extractionError": extraction_error,
+            }
+            if parent := (start_event.run.facets or {}).get("parent"):
+                run_facets["parent"] = parent
+            yield generate_run_event(
+                event_type=event_type,
+                event_time=get_current_event_timestamp(),
+                run_id=run_id,
+                job_name=start_event.job.name,
+                job_namespace=start_event.job.namespace,
+                job_facets=start_event.job.facets,
+                run_facets=run_facets,
+            )
+
     def _get_dbt_command_abort_event(self):
         run_facets = {
             **self.dbt_version_facet(),
@@ -349,7 +406,7 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
             return None
         return generate_run_event(
             event_type=RunState.ABORT,
-            event_time=datetime.datetime.now().isoformat(),  # Current time - no other data source
+            event_time=get_current_event_timestamp(),  # Current time - no other data source
             run_id=self.dbt_run_metadata.run_id,
             job_name=self.dbt_run_metadata.job_name,
             job_namespace=self.dbt_run_metadata.job_namespace,
@@ -369,15 +426,15 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
             "parent": self.dbt_run_metadata.to_openlineage(),
         }
 
-        # Add tags if they exist for this node
-        if tags := self._get_node_tags(node_unique_id):
-            run_facets["tags"] = tags_run.TagsRunFacet(
-                tags=[tags_run.TagsRunFacetFields(key=tag, value="true", source="DBT") for tag in tags]
-            )
+        # Add tags (dbt tags + meta) if they exist for this node
+        if tags_facet := self._build_tags_run_facet(
+            self._get_node_tags(node_unique_id), self._get_node_meta(node_unique_id)
+        ):
+            run_facets["tags"] = tags_facet
 
         resource_type = event["data"]["node_info"]["resource_type"]
         job_name = self._get_job_name(event)
-        node_metadata = self.compiled_manifest.get("nodes", {}).get(node_unique_id, {})
+        node_metadata = self._node_metadata(node_unique_id)
         test_type = None
         if resource_type == "test":
             test_type = "singular" if not node_metadata.get("test_metadata") else "generic"
@@ -395,16 +452,20 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
                 alias=node_metadata.get("alias"),
                 unique_id=node_metadata.get("unique_id"),
                 test_type=test_type,
+                tested_node_unique_id=self._tested_node_unique_id(node_unique_id),
             ),
         }
 
-        inputs = [
-            self.node_to_dataset(node=model_input, has_facets=True)
-            for model_input in self._get_model_inputs(node_unique_id)
-        ]
+        inputs = []
         outputs = []
-        if node := self._get_model_node(node_unique_id):
-            outputs = [self.node_to_output_dataset(node=node, has_facets=True)]
+        # A unit test runs against mocked rows in a temporary relation: it reads and writes no dataset.
+        if resource_type != "unit_test":
+            inputs = [
+                self.node_to_dataset(node=model_input, has_facets=True)
+                for model_input in self._get_model_inputs(node_unique_id)
+            ]
+            if node := self._get_output_node(node_unique_id):
+                outputs = [self.node_to_output_dataset(node=node, has_facets=True)]
 
         if extraction_error := self._get_extraction_error_facet(node_unique_id):
             run_facets["extractionError"] = extraction_error
@@ -437,14 +498,22 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
             "parent": self.dbt_run_metadata.to_openlineage(),
         }
 
-        # Add tags if they exist for this node
-        if tags := self._get_node_tags(node_unique_id):
-            run_facets["tags"] = tags_run.TagsRunFacet(
-                tags=[tags_run.TagsRunFacetFields(key=tag, value="true", source="DBT") for tag in tags]
-            )
+        if resource_type in ("model", "snapshot"):
+            run_result = get_from_nullable_chain(event, ["data", "run_result"]) or {}
+            if query_id := self.get_query_id(run_result):
+                run_facets["externalQuery"] = external_query_run.ExternalQueryRunFacet(
+                    externalQueryId=query_id,
+                    source=self.dataset_namespace,
+                )
+
+        # Add tags (dbt tags + meta) if they exist for this node
+        if tags_facet := self._build_tags_run_facet(
+            self._get_node_tags(node_unique_id), self._get_node_meta(node_unique_id)
+        ):
+            run_facets["tags"] = tags_facet
 
         job_name = self._get_job_name(event)
-        node_metadata = self.compiled_manifest.get("nodes", {}).get(node_unique_id, {})
+        node_metadata = self._node_metadata(node_unique_id)
         test_type = None
         if resource_type == "test":
             test_type = "singular" if not node_metadata.get("test_metadata") else "generic"
@@ -462,6 +531,7 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
                 alias=node_metadata.get("alias"),
                 unique_id=node_metadata.get("unique_id"),
                 test_type=test_type,
+                tested_node_unique_id=self._tested_node_unique_id(node_unique_id),
             ),
         }
 
@@ -480,48 +550,27 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
         else:
             self.logger.info("Node %s has an unknown node status %s", node_unique_id, node_status)
 
-        inputs = [
-            self.node_to_dataset(node=model_input, has_facets=True)
-            for model_input in self._get_model_inputs(node_unique_id)
-        ]
-        outputs = []
-        if node := self._get_model_node(node_unique_id):
-            outputs = [self.node_to_output_dataset(node=node, has_facets=True)]
+        inputs: list = []
+        outputs: list = []
+        if resource_type != "unit_test":
+            inputs, outputs = self._node_end_datasets(
+                node_unique_id, self._get_output_node(node_unique_id), event_type
+            )
 
         if resource_type == "test":
             success = node_status == "pass"
-            test_node = self.compiled_manifest.get("nodes", {}).get(node_unique_id, {})
-            config = test_node.get("config", {})
-            severity = (config.get("severity") or "error").lower()
-
-            if assertion := self._get_assertion(node_unique_id, success):
-                assertion_facet = dq.DataQualityAssertionsDatasetFacet(assertions=[assertion])
-                inputs = []
-                for attached_dataset in self._get_attached_datasets(node_unique_id):
-                    inputs.append(
-                        Dataset(
-                            name=attached_dataset.name,
-                            namespace=attached_dataset.namespace,
-                            facets={**attached_dataset.facets, "dataQualityAssertions": assertion_facet},  # type: ignore[dict-item]
-                        )
-                    )
-
-            # Singular tests have no test_metadata (plain SQL files).
-            # Generic tests (not_null, unique, etc.) have test_metadata with a name and
-            # are covered by the DataQualityAssertions facet on the dataset above.
-            test_metadata = test_node.get("test_metadata")
-            if test_metadata is None:
-                test_obj = test_run.TestExecution(
-                    name=node_unique_id,
-                    status="pass" if success else "fail",
-                    severity=severity,
+            # Structured-log NodeFinished events name the count `num_failures`
+            # (run_results.json calls the same value `failures`).
+            num_failures = (event["data"].get("run_result") or {}).get("num_failures")
+            compiled_sql = self._compiled_test_sql(node_unique_id)
+            if (
+                test_inputs := self._test_datasets_with_assertion(
+                    node_unique_id, success, num_failures, compiled_sql
                 )
-                test_obj.type = "singular"
-                test_obj.content = test_node.get("compiled_code") or test_node.get("raw_code")
-                test_obj.contentType = "sql"
-                if desc := test_node.get("description"):
-                    test_obj.description = desc
-                run_facets["test"] = test_run.TestRunFacet(tests=[test_obj])
+            ) is not None:
+                inputs = test_inputs
+            if test_facet := self._singular_test_facet(node_unique_id, success, num_failures, compiled_sql):
+                run_facets["test"] = test_facet
 
         if extraction_error := self._get_extraction_error_facet(node_unique_id):
             run_facets["extractionError"] = extraction_error
@@ -536,56 +585,6 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
             job_facets=job_facets,
             inputs=inputs,  # type: ignore[arg-type]
             outputs=outputs,
-        )
-
-    @handle_keyerror
-    def _get_attached_datasets(self, test_node_id: str) -> list[Dataset]:
-        """
-        Gets the input datasets the data test is attached to.
-
-        For generic tests, returns the single dataset referenced by attached_node.
-        For singular tests (no attached_node), returns all parent datasets from
-        parent_map — these are models/sources referenced via ref() and source()
-        in the singular test's SQL.
-        """
-        all_nodes = {**self.compiled_manifest["nodes"], **self.compiled_manifest["sources"]}
-        test_node = all_nodes[test_node_id]
-        attached_node_id = test_node.get("attached_node")
-        if attached_node_id:
-            attached_model_node = self._get_model_node(attached_node_id)
-            if attached_model_node:
-                return [self.node_to_dataset(node=attached_model_node, has_facets=True)]
-            return []
-        # Singular test: use parent_map to find all referenced models/sources
-        return [
-            self.node_to_dataset(node=model_node, has_facets=True)
-            for model_node in self._get_model_inputs(test_node_id)
-        ]
-
-    @handle_keyerror
-    def _get_assertion(self, node_id: str, success: bool) -> dq.Assertion | None:
-        manifest_test_node = self.compiled_manifest["nodes"][node_id]
-        test_metadata = manifest_test_node.get("test_metadata")
-        if test_metadata:
-            name = test_metadata["name"]
-            column = get_from_nullable_chain(test_metadata, ["kwargs", "column_name"])
-        else:
-            # Singular test — no test_metadata, use node name directly
-            name = manifest_test_node["name"]
-            column = None
-
-        config = manifest_test_node.get("config", {})
-
-        # Extract severity, normalize to lowercase
-        severity = config.get("severity")
-        if severity:
-            severity = severity.lower()
-
-        return dq.Assertion(
-            assertion=name,
-            success=success,
-            column=column,
-            severity=severity,
         )
 
     def _parse_sql_query_event(self, event) -> RunEvent:
@@ -644,7 +643,14 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
         # We are heavily relying here on the fact that sql events for sql executions for
         # given node are run sequentially, as there is no information in a log
         # event that would allow us to distinguish different sql events for a single model
-        sql_ol_run_event = self.node_id_to_sql_start_event[node_unique_id]
+        sql_ol_run_event = self.node_id_to_sql_start_event.pop(node_unique_id, None)
+        if sql_ol_run_event is None:
+            # dbt logs CatchableExceptionOnRun without a SQLQuery when a node fails before running any
+            # SQL, e.g. at compilation. The node's NodeFinished carries the error.
+            self.logger.debug(
+                "Ignoring %s for node %s: it has no open SQL query run", event["info"]["name"], node_unique_id
+            )
+            return None
 
         dbt_node_type = event["info"]["name"]
         run_state = RunState.OTHER
@@ -663,7 +669,7 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
 
             if query_id := get_from_nullable_chain(event, ["data", "query_id"]):
                 run_facets["externalQuery"] = external_query_run.ExternalQueryRunFacet(
-                    externalQueryId=query_id, source="source"
+                    externalQueryId=query_id, source=self.dataset_namespace
                 )
 
         return generate_run_event(
@@ -716,67 +722,6 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
             job_facets=job_facets,
             run_facets=run_facets,
         )
-
-    def _setup_dbt_run_metadata(self, start_event):
-        """
-        The dbt command defines the parent run metadata of
-        all subsequent OL events (NodeStart, NodeFinish ...)
-        """
-        root_parent_run_id = start_event.run.runId
-        root_parent_job_name = start_event.job.name
-        root_parent_job_namespace = start_event.job.namespace
-        if start_event.run.facets.get("parent"):
-            parent_facet = start_event.run.facets.get("parent")
-            if hasattr(parent_facet, "root"):
-                root_parent_run_id = parent_facet.root.run.runId
-                root_parent_job_name = parent_facet.root.job.name
-                root_parent_job_namespace = parent_facet.root.job.namespace
-            else:
-                root_parent_run_id = parent_facet.run.runId
-                root_parent_job_name = parent_facet.job.name
-                root_parent_job_namespace = parent_facet.job.namespace
-        self.dbt_run_metadata = ParentRunMetadata(
-            run_id=start_event.run.runId,
-            job_name=start_event.job.name,
-            job_namespace=start_event.job.namespace,
-            root_parent_run_id=root_parent_run_id,
-            root_parent_job_name=root_parent_job_name,
-            root_parent_job_namespace=root_parent_job_namespace,
-        )
-
-    # TODO: remove after deprecation period
-    def dbt_version_facet(self) -> dict[str, DbtVersionRunFacet]:
-        if not self.dbt_version:
-            return {}
-        self.logger.debug(
-            "dbt_version facet is deprecated, and will be removed in future versions. "
-            "Use processing_engine facet instead."
-        )
-        return {"dbt_version": DbtVersionRunFacet(version=self.dbt_version)}
-
-    def dbt_run_run_facet(self) -> dict[str, DbtRunRunFacet]:
-        if not self.invocation_id:
-            return {}
-        return {
-            "dbt_run": DbtRunRunFacet(
-                invocation_id=self.invocation_id,
-                project_name=self.project_name,
-                project_version=self.project_version,
-                profile_name=self.profile_name,
-                dbt_runtime="core",
-            )
-        }
-
-    def processing_engine_facet(self) -> dict[str, processing_engine_run.ProcessingEngineRunFacet]:
-        if not self.dbt_version:
-            return {}
-        return {
-            "processing_engine": processing_engine_run.ProcessingEngineRunFacet(
-                name="dbt",
-                version=self.dbt_version,
-                openlineageAdapterVersion=openlineage_version,
-            )
-        }
 
     def _get_sql_query_id(self, timestamp: str, node_id: str) -> int:
         """
@@ -833,7 +778,6 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
         last_size = os.stat(self.dbt_log_file_path).st_size
         self.logger.debug("Running dbt command: %s", " ".join(dbt_command_line))
 
-        self._dbt_started_at = time.time()
         process = subprocess.Popen(dbt_command_line, stdout=sys.stdout, stderr=sys.stderr, text=True)
         last_log = datetime.datetime.now()
 
@@ -879,29 +823,23 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
                 "An exception occurred in OpenLineage dbt wrapper. "
                 "It should not affect underlying dbt execution that is still running."
             )
-            last_log = datetime.datetime.now()
-
-            while process.poll() is None:
-                if (datetime.datetime.now() - last_log) >= datetime.timedelta(seconds=10):
-                    self.logger.debug("dbt process is still running. Further logs won't be processed")
-                    last_log = datetime.datetime.now()
-                time.sleep(0.1)
-                pass
-            self.logger.debug("dbt process has finished")
         finally:
+            # also runs when the consumer closes this generator early: never leave dbt running untracked
+            self.logger.debug("Waiting for the dbt process to finish")
+            self.dbt_command_return_code = process.wait()
+            self.logger.debug("dbt process has finished")
             if self._dbt_log_file is not None:
                 self._dbt_log_file.close()
                 if self.is_random_logfile:
                     try:
-                        self.logger.debug("Removing log file: %s", self.dbt_log_file_path)
-                        os.remove(self.dbt_log_file_path)
+                        # The directory has a random name and was created for this run only.
+                        self.logger.debug("Removing log directory: %s", self.dbt_log_dirname)
+                        shutil.rmtree(self.dbt_log_dirname)
                     except Exception:
                         self.logger.warning(
-                            "Failed to remove log file: %s. Leftover logs can consume disk space.",
-                            self.dbt_log_file_path,
+                            "Failed to remove log directory: %s. Leftover logs can consume disk space.",
+                            self.dbt_log_dirname,
                         )
-            # process.returncode can be None if the process hasn't terminated properly
-            self.dbt_command_return_code = process.returncode if process.returncode is not None else -1
 
     def _open_dbt_log_file(self):
         """
@@ -915,69 +853,12 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
         if not os.path.exists(self.dbt_log_file_path):
             logs_directory = os.path.dirname(self.dbt_log_file_path)
             os.makedirs(logs_directory, exist_ok=True)
-            with open(self.dbt_log_file_path, "w"):
+            with open(self.dbt_log_file_path, "w", encoding="utf-8"):
                 pass
 
-        self._dbt_log_file = open(self.dbt_log_file_path)
+        self._dbt_log_file = open(self.dbt_log_file_path, encoding="utf-8")
         while self._dbt_log_file.readlines():
             pass
-
-    def _get_extraction_error_facet(
-        self, node_id: str
-    ) -> extraction_error_run.ExtractionErrorRunFacet | None:
-        errors = self._extraction_errors.pop(node_id, [])
-        if not errors:
-            return None
-        return extraction_error_run.ExtractionErrorRunFacet(
-            totalTasks=len(errors),
-            failedTasks=len(errors),
-            errors=errors,
-        )
-
-    @handle_keyerror
-    def _get_model_node(self, node_id) -> ModelNode | None:
-        """
-        Builds a ModelNode of a given node_id
-        """
-        if node_id in self.compiled_manifest["nodes"]:
-            node_type = "model"
-            manifest_node = self.compiled_manifest["nodes"][node_id]
-        elif node_id in self.compiled_manifest["sources"]:
-            node_type = "source"
-            manifest_node = self.compiled_manifest["sources"][node_id]
-        else:
-            raise KeyError(node_id)
-        catalog_node = get_from_nullable_chain(self.catalog, ["nodes", node_id])
-        return ModelNode(type=node_type, metadata_node=manifest_node, catalog_node=catalog_node)
-
-    @handle_keyerror
-    def _get_node_tags(self, node_id: str) -> list[str]:
-        """
-        Extract tags from a dbt node in the compiled manifest
-        """
-        all_nodes = {**self.compiled_manifest["nodes"], **self.compiled_manifest["sources"]}
-        manifest_node = all_nodes[node_id]
-        return manifest_node.get("tags", [])
-
-    def _get_model_inputs(self, node_id) -> list[ModelNode]:
-        """
-        Builds the model's upstream inputs
-        """
-        if node_id in self.node_id_to_inputs:
-            return self.node_id_to_inputs[node_id]
-
-        try:
-            input_node_ids = self.compiled_manifest["parent_map"][node_id]
-            inputs = [node for n in input_node_ids if (node := self._get_model_node(n)) is not None]
-            self.node_id_to_inputs[node_id] = inputs
-            return inputs
-        except KeyError:
-            self.logger.warning(
-                "Did not find node_id %s in the dbt manifest - did "
-                "the manifest change while the job was executing?",
-                node_id,
-            )
-        return []
 
     def _validate_manifest_integrity(self) -> ManifestIntegrityResult:
         """
@@ -1042,32 +923,3 @@ class DbtStructuredLogsProcessor(DbtLocalArtifactProcessor):
             parent_map_size=len(parent_map),
             available_nodes=len(all_nodes),
         )
-
-    def get_dbt_metadata(
-        self,
-    ):
-        """
-        Replaced by properties
-        """
-        pass
-
-    def get_root_parent_run_id(self):
-        if self.parent_run_metadata is not None:
-            return self.parent_run_metadata.root_parent_run_id
-        if self.dbt_run_metadata is not None:
-            return self.dbt_run_metadata.root_parent_run_id
-        return None
-
-    def get_root_parent_job_namespace(self):
-        if self.parent_run_metadata is not None:
-            return self.parent_run_metadata.root_parent_job_namespace
-        if self.dbt_run_metadata is not None:
-            return self.dbt_run_metadata.root_parent_job_namespace
-        return None
-
-    def get_root_parent_job_name(self):
-        if self.parent_run_metadata is not None:
-            return self.parent_run_metadata.root_parent_job_name
-        if self.dbt_run_metadata is not None:
-            return self.dbt_run_metadata.root_parent_job_name
-        return None

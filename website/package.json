@@ -17,26 +17,27 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@babel/runtime": "^7.29.2",
-    "@docusaurus/core": "^3.9.2",
-    "@docusaurus/plugin-content-blog": "^3.9.2",
-    "@docusaurus/plugin-content-docs": "^3.9.2",
-    "@docusaurus/preset-classic": "^3.9.2",
-    "@docusaurus/theme-common": "^3.9.2",
+    "@babel/runtime": "^8.1.4",
+    "@docusaurus/core": "^3.10.2",
+    "@docusaurus/plugin-client-redirects": "^3.10.2",
+    "@docusaurus/plugin-content-blog": "^3.10.2",
+    "@docusaurus/plugin-content-docs": "^3.10.2",
+    "@docusaurus/preset-classic": "^3.10.2",
+    "@docusaurus/theme-common": "^3.10.2",
     "@emotion/react": "^11.13.3",
     "@emotion/styled": "^11.13.0",
-    "@fontsource/roboto": "^5.2.10",
+    "@fontsource/roboto": "^5.3.0",
     "@mdx-js/mdx": "^3.1.0",
     "@mdx-js/react": "^3.1.0",
     "@mui/icons-material": "^5.14.19",
     "@mui/material": "^5.14.18",
-    "autoprefixer": "^10.4.27",
+    "autoprefixer": "^10.7.1",
     "classnames": "^2.5.1",
     "docusaurus-lunr-search": "^3.5.0",
     "lodash": "^4.18.1",
     "lunr": "^2.3.9",
-    "motion": "^12.38.0",
-    "postcss": "^8.5.8",
+    "motion": "^14.14.0",
+    "postcss": "^8.5.33",
     "prism-react-renderer": "^2.4.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -47,10 +48,10 @@
     "tailwindcss": "^2.2.16"
   },
   "devDependencies": {
-    "@docusaurus/module-type-aliases": "^3.9.2",
-    "@tsconfig/docusaurus": "^2.0.8",
+    "@docusaurus/module-type-aliases": "^3.10.2",
+    "@tsconfig/docusaurus": "^2.0.10",
     "@types/react": "^18.3.12",
-    "typescript": "^6.0.2"
+    "typescript": "^6.0.3"
   },
   "browserslist": {
     "production": [
@@ -69,5 +70,15 @@
   },
   "workspaces": [
     "argos"
-  ]
+  ],
+  "resolutions": {
+    "tar": "^8.0.2",
+    "websocket-driver": "^0.8.3",
+    "serialize-javascript": "^7.1.3",
+    "tinypool": "^2.1.2",
+    "uuid": "^11.1.1",
+    "glob@npm:^13.0.0": "^14.0.6",
+    "minimatch@npm:^10.2.2": "^11.0.8",
+    "qs@npm:~6.15.1": "~6.16.2"
+  }
 }

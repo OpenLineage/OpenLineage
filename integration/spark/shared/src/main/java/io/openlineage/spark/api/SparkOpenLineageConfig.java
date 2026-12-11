@@ -8,6 +8,7 @@ package io.openlineage.spark.api;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.collect.ImmutableList;
+import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineageConfig;
 import io.openlineage.client.circuitBreaker.CircuitBreakerConfig;
 import io.openlineage.client.dataset.DatasetConfig;
@@ -31,8 +32,7 @@ import lombok.ToString;
 @NoArgsConstructor
 @ToString
 public class SparkOpenLineageConfig extends OpenLineageConfig<SparkOpenLineageConfig> {
-  public static List<String> DISABLED_BY_DEFAULT =
-      ImmutableList.of("spark_unknown", "spark.logicalPlan", "debug");
+  public static List<String> DISABLED_BY_DEFAULT = ImmutableList.of("spark.logicalPlan", "debug");
 
   public static final String DEFAULT_NAMESPACE = "default";
 
@@ -43,6 +43,10 @@ public class SparkOpenLineageConfig extends OpenLineageConfig<SparkOpenLineageCo
   private String rootParentJobName;
   private String rootParentJobNamespace;
   private String rootParentRunId;
+  private OpenLineage.ParentRunFacetJobFacets parentJobFacets;
+  private OpenLineage.ParentRunFacetRunFacets parentRunFacets;
+  private OpenLineage.RootJobFacets rootParentJobFacets;
+  private OpenLineage.RootRunFacets rootParentRunFacets;
   private String overriddenAppName;
   private String overriddenApplicationRunId;
   private String testExtensionProvider;
@@ -71,6 +75,10 @@ public class SparkOpenLineageConfig extends OpenLineageConfig<SparkOpenLineageCo
       String rootParentJobName,
       String rootParentJobNamespace,
       String rootParentRunId,
+      OpenLineage.ParentRunFacetJobFacets parentJobFacets,
+      OpenLineage.ParentRunFacetRunFacets parentRunFacets,
+      OpenLineage.RootJobFacets rootParentJobFacets,
+      OpenLineage.RootRunFacets rootParentRunFacets,
       String overriddenAppName,
       String overriddenApplicationRunId,
       String testExtensionProvider,
@@ -93,6 +101,10 @@ public class SparkOpenLineageConfig extends OpenLineageConfig<SparkOpenLineageCo
     this.rootParentJobName = rootParentJobName;
     this.rootParentJobNamespace = rootParentJobNamespace;
     this.rootParentRunId = rootParentRunId;
+    this.parentJobFacets = parentJobFacets;
+    this.parentRunFacets = parentRunFacets;
+    this.rootParentJobFacets = rootParentJobFacets;
+    this.rootParentRunFacets = rootParentRunFacets;
     this.overriddenAppName = overriddenAppName;
     this.overriddenApplicationRunId = overriddenApplicationRunId;
     this.testExtensionProvider = testExtensionProvider;
@@ -173,27 +185,34 @@ public class SparkOpenLineageConfig extends OpenLineageConfig<SparkOpenLineageCo
 
   @Override
   public SparkOpenLineageConfig mergeWithNonNull(SparkOpenLineageConfig other) {
-    return new SparkOpenLineageConfig(
-        mergeWithDefaultValue(namespace, other.namespace, DEFAULT_NAMESPACE),
-        mergePropertyWith(parentJobName, other.parentJobName),
-        mergePropertyWith(parentJobNamespace, other.parentJobNamespace),
-        mergePropertyWith(parentRunId, other.parentRunId),
-        mergePropertyWith(rootParentJobName, other.rootParentJobName),
-        mergePropertyWith(rootParentJobNamespace, other.rootParentJobNamespace),
-        mergePropertyWith(rootParentRunId, other.rootParentRunId),
-        mergePropertyWith(overriddenAppName, other.overriddenAppName),
-        mergePropertyWith(overriddenApplicationRunId, other.overriddenApplicationRunId),
-        mergePropertyWith(testExtensionProvider, other.testExtensionProvider),
-        mergePropertyWith(jobName, other.jobName),
-        mergePropertyWith(jobConfig, other.jobConfig),
-        mergePropertyWith(transportConfig, other.transportConfig),
-        mergePropertyWith(facetsConfig, other.facetsConfig),
-        mergePropertyWith(datasetConfig, other.datasetConfig),
-        mergePropertyWith(circuitBreaker, other.circuitBreaker),
-        mergePropertyWith(metricsConfig, other.metricsConfig),
-        mergePropertyWith(columnLineageConfig, other.columnLineageConfig),
-        mergePropertyWith(vendors, other.vendors),
-        mergePropertyWith(filterConfig, other.filterConfig),
-        mergePropertyWith(runConfig, other.runConfig));
+    SparkOpenLineageConfig merged =
+        new SparkOpenLineageConfig(
+            mergeWithDefaultValue(namespace, other.namespace, DEFAULT_NAMESPACE),
+            mergePropertyWith(parentJobName, other.parentJobName),
+            mergePropertyWith(parentJobNamespace, other.parentJobNamespace),
+            mergePropertyWith(parentRunId, other.parentRunId),
+            mergePropertyWith(rootParentJobName, other.rootParentJobName),
+            mergePropertyWith(rootParentJobNamespace, other.rootParentJobNamespace),
+            mergePropertyWith(rootParentRunId, other.rootParentRunId),
+            mergePropertyWith(parentJobFacets, other.parentJobFacets),
+            mergePropertyWith(parentRunFacets, other.parentRunFacets),
+            mergePropertyWith(rootParentJobFacets, other.rootParentJobFacets),
+            mergePropertyWith(rootParentRunFacets, other.rootParentRunFacets),
+            mergePropertyWith(overriddenAppName, other.overriddenAppName),
+            mergePropertyWith(overriddenApplicationRunId, other.overriddenApplicationRunId),
+            mergePropertyWith(testExtensionProvider, other.testExtensionProvider),
+            mergePropertyWith(jobName, other.jobName),
+            mergePropertyWith(jobConfig, other.jobConfig),
+            mergePropertyWith(transportConfig, other.transportConfig),
+            mergePropertyWith(facetsConfig, other.facetsConfig),
+            mergePropertyWith(datasetConfig, other.datasetConfig),
+            mergePropertyWith(circuitBreaker, other.circuitBreaker),
+            mergePropertyWith(metricsConfig, other.metricsConfig),
+            mergePropertyWith(columnLineageConfig, other.columnLineageConfig),
+            mergePropertyWith(vendors, other.vendors),
+            mergePropertyWith(filterConfig, other.filterConfig),
+            mergePropertyWith(runConfig, other.runConfig));
+    merged.setLineageConfig(mergePropertyWith(lineageConfig, other.lineageConfig));
+    return merged;
   }
 }
