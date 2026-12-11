@@ -364,12 +364,15 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
     return return_code
 
 
-def get_return_code_from_run_results(run_results: dict) -> int:
-    """Work out dbt's exit code from run_results.json, for when dbt was not run by dbt-ol.
+def run_results_show_failure(run_results: dict) -> bool:
+    """Tell from run_results.json whether the dbt run it describes failed.
+
+    Used by send-events, which does not run dbt, only to choose between a COMPLETE and a FAIL
+    wrapping event. It does not change the exit code of dbt-ol, which stays 0 once the events are sent.
 
     Mirrors dbt's interpret_results (dbt/task/runnable.py): any error, fail, runtime error or
-    partial success result, or any skipped result other than an exposure, means exit code 1.
-    warn does not.
+    partial success result, or any skipped result other than an exposure, is a failure.
+    warn is not.
 
     run_results.json does not store the exit code itself, so this is a best guess. If dbt crashed
     (exit code 2), the file can be partial or left over from an earlier run, and we can't tell.
@@ -377,10 +380,10 @@ def get_return_code_from_run_results(run_results: dict) -> int:
     for result in run_results.get("results") or []:
         status = result.get("status")
         if status in {"error", "fail", "runtime error", "partial success"}:
-            return 1
+            return True
         if status == "skipped" and not str(result.get("unique_id", "")).startswith("exposure."):
-            return 1
-    return 0
+            return True
+    return False
 
 
 def consume_local_artifacts(
@@ -469,8 +472,8 @@ def consume_local_artifacts(
             return_code = process.wait()
     else:
         logger.warning("Sending events for the last run without running the job")
-        # dbt was not run here, so the exit code is worked out from run_results.json below,
-        # after parse() has read it. If the file is missing, no events are sent and this stays 0.
+        # dbt was not run here, so there is no dbt exit code to pass on. dbt-ol exits 0 once the events
+        # are sent, even when the run failed: send-events usually runs as a post-step after dbt failed.
         return_code = 0
 
     # If run_result has modification time before dbt command
@@ -495,10 +498,13 @@ def consume_local_artifacts(
         logger.info(e)
         events = []
 
-    if force_send_events:
-        return_code = get_return_code_from_run_results(processor.run_results)
+    # Only picks the wrapping event. For send-events it comes from the run_results.json that parse()
+    # loaded, and it is kept apart from return_code, which is what dbt-ol exits with.
+    dbt_run_failed = (
+        run_results_show_failure(processor.run_results) if force_send_events else return_code != 0
+    )
 
-    if return_code == 0:
+    if not dbt_run_failed:
         terminal_event = dbt_run_event_end(
             run_id=dbt_run_metadata.run_id,
             job_namespace=dbt_run_metadata.job_namespace,
