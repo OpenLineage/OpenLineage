@@ -61,6 +61,26 @@ public final class HttpConfig implements TransportConfig, MergeConfig<HttpConfig
   @Setter
   private @Nullable HttpProxyConfig proxyConfig;
 
+  @JsonProperty("maxRetries")
+  @Getter
+  @Setter
+  private @Nullable Integer maxRetries;
+
+  @JsonProperty("retryIntervalMillis")
+  @Getter
+  @Setter
+  private @Nullable Integer retryIntervalMillis;
+
+  @JsonProperty("retryIntervalMultiplier")
+  @Getter
+  @Setter
+  private @Nullable Double retryIntervalMultiplier;
+
+  @JsonProperty("maxRetryIntervalMillis")
+  @Getter
+  @Setter
+  private @Nullable Integer maxRetryIntervalMillis;
+
   @Override
   public HttpConfig mergeWithNonNull(HttpConfig other) {
     return new HttpConfig(
@@ -72,6 +92,10 @@ public final class HttpConfig implements TransportConfig, MergeConfig<HttpConfig
         mergePropertyWith(headers, other.headers),
         mergePropertyWith(compression, other.compression),
         mergePropertyWith(sslContextConfig, other.sslContextConfig),
-        mergePropertyWith(proxyConfig, other.proxyConfig));
+        mergePropertyWith(proxyConfig, other.proxyConfig),
+        mergePropertyWith(maxRetries, other.maxRetries),
+        mergePropertyWith(retryIntervalMillis, other.retryIntervalMillis),
+        mergePropertyWith(retryIntervalMultiplier, other.retryIntervalMultiplier),
+        mergePropertyWith(maxRetryIntervalMillis, other.maxRetryIntervalMillis));
   }
 }
