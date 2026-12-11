@@ -179,20 +179,7 @@ class SparkSQLExecutionContext implements ExecutionContext {
   }
 
   private Throwable getExecutionFailure(SparkListenerSQLExecutionEnd endEvent) {
-    try {
-      // Use reflection to stay compatible with older Spark versions that may not have
-      // executionFailure() on SparkListenerSQLExecutionEnd.
-      java.lang.reflect.Method method = endEvent.getClass().getMethod("executionFailure");
-      scala.Option<?> failure = (scala.Option<?>) method.invoke(endEvent);
-      if (failure != null && failure.isDefined()) {
-        return (Throwable) failure.get();
-      }
-    } catch (NoSuchMethodException e) {
-      log.debug("executionFailure() not available on this Spark version");
-    } catch (Exception e) {
-      log.debug("Unable to check executionFailure: {}", e.getMessage());
-    }
-    return null;
+    return ScalaConversionUtils.asJavaOptional(endEvent.executionFailure()).orElse(null);
   }
 
   private OpenLineage.RunFacetsBuilder addErrorMessageRunFacet(Throwable executionFailure) {
