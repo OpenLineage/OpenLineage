@@ -35,7 +35,7 @@ Allows sending events to HTTP endpoint, using [ApacheHTTPClient](https://hc.apac
 
 Events are serialized to JSON, and then are send as HTTP POST request with `Content-Type: application/json`.
 
-Failed requests are retried up to `maxRetries` times. A request is retried when the server responds with `500`, `502`, `503` or `504`,
+Failed requests are retried up to `maxRetries` times. A request is retried when the server responds with `429`, `500`, `502`, `503` or `504`,
 or when it fails with an I/O error such as a refused connection, a reset connection or a timeout. Unknown hosts and TLS errors are not retried.
 Retrying can deliver the same event twice; consumers are expected to tolerate duplicates.
 

@@ -503,7 +503,8 @@ class HttpTransportTest {
     assertStatusRetry(strategy, 502, true);
     assertStatusRetry(strategy, 503, true);
     assertStatusRetry(strategy, 504, true);
-    assertStatusRetry(strategy, 429, false);
+    assertStatusRetry(strategy, 429, true);
+    assertStatusRetry(strategy, 400, false);
   }
 
   @Test
@@ -580,6 +581,21 @@ class HttpTransportTest {
 
     assertThat(strategy.getRetryInterval(response, 1, null))
         .isEqualTo(TimeValue.ofMilliseconds(5_000L));
+  }
+
+  @Test
+  void retryAfterIsIgnoredWhenMaxRetryIntervalIsNotPositive() {
+    HttpResponse response = mock(HttpResponse.class);
+    when(response.getFirstHeader("Retry-After")).thenReturn(new BasicHeader("Retry-After", "3600"));
+
+    assertThat(
+            new HttpTransport.ExponentialJitterRetryStrategy(1, 1000L, 2.0, 0L)
+                .getRetryInterval(response, 1, null))
+        .isEqualTo(TimeValue.ZERO_MILLISECONDS);
+    assertThat(
+            new HttpTransport.ExponentialJitterRetryStrategy(1, 1000L, 2.0, -1L)
+                .getRetryInterval(response, 1, null))
+        .isEqualTo(TimeValue.ZERO_MILLISECONDS);
   }
 
   @Test
