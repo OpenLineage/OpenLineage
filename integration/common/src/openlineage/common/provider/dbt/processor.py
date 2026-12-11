@@ -1028,7 +1028,9 @@ class DbtArtifactProcessor:
             if not run["unique_id"].startswith("test."):
                 continue
             message = run.get("message")
-            if run["status"] == "pass" or not message:
+            # dbt gives "warn" (with a message) to an error-severity test that only crossed warn_if.
+            # It does not fail the run, so it is not a failed test here either.
+            if run["status"] in ("pass", "warn") or not message:
                 continue
             test_node = nodes[run["unique_id"]]
             if ((test_node.get("config") or {}).get("severity") or "").lower() == "warn":
