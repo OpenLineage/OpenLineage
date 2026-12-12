@@ -155,7 +155,17 @@ impl Visit for Expr {
     fn visit(&self, context: &mut Context) -> Result<()> {
         match self {
             Expr::Subquery(query) => {
-                query.visit(context)?;
+                // A scalar subquery returns one value, which belongs to the
+                // column being computed rather than to a column of its own.
+                let column = context.column_context().clone();
+                context.push_frame();
+                let result = query.visit(context);
+                let frame = context.pop_frame().unwrap();
+                result?;
+                match column {
+                    Some(column) => context.collect_into_column(frame, column),
+                    None => context.collect(frame),
+                }
             }
             Expr::In { expr, target, .. } => match target {
                 InTarget::Subquery(subquery) => {

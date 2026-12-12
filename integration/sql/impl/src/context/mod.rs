@@ -600,6 +600,22 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// Merges the frame of a scalar subquery into `column`, the column its
+    /// value is written to: the ancestors of the subquery's output column
+    /// become ancestors of `column`. The ancestors were already resolved
+    /// inside the subquery, so the enclosing aliases are not applied to them.
+    pub fn collect_into_column(&mut self, old: ContextFrame, column: ColumnMeta) {
+        if let Some(frame) = self.frames.last_mut() {
+            let ancestors = old.column_ancestry.into_values().flatten();
+            frame
+                .column_ancestry
+                .entry(column)
+                .or_default()
+                .extend(ancestors);
+            frame.dependencies.extend(old.dependencies);
+        }
+    }
+
     /// Resolves a finished `Query`'s `WITH` registrations against its body and
     /// enclosing scopes before `body_frame` merges outward. Call with both
     /// `body_frame` and `with_frame` already popped so `self.frames` holds only
