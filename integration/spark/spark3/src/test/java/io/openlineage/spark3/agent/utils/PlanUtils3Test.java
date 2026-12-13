@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.UnsupportedCatalogException;
 import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark3.agent.lifecycle.plan.catalog.MissingDatasetIdentifierCatalogException;
@@ -52,9 +53,7 @@ class PlanUtils3Test {
   void testGetDatasetIdentifier() {
     DatasetIdentifier di = mock(DatasetIdentifier.class);
     try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetIdentifier(
-              openLineageContext, tableCatalog, identifier, tableProperties))
-          .thenReturn(di);
+      when(CatalogUtils.getDatasetIdentifier(ctx())).thenReturn(di);
 
       assertEquals(
           di,
@@ -67,8 +66,7 @@ class PlanUtils3Test {
   @Test
   void testGetDatasetIdentifierWhenCatalogUnsupported() {
     try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetIdentifier(
-              openLineageContext, tableCatalog, identifier, tableProperties))
+      when(CatalogUtils.getDatasetIdentifier(ctx()))
           .thenThrow(new UnsupportedCatalogException("exception"));
 
       assertEquals(
@@ -81,8 +79,7 @@ class PlanUtils3Test {
   @Test
   void testGetDatasetIdentifierWhenMissingDatasetIdentifier() {
     try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetIdentifier(
-              openLineageContext, tableCatalog, identifier, tableProperties))
+      when(CatalogUtils.getDatasetIdentifier(ctx()))
           .thenThrow(new MissingDatasetIdentifierCatalogException("exception"));
 
       assertEquals(
@@ -100,5 +97,14 @@ class PlanUtils3Test {
         () ->
             PlanUtils3.getDatasetIdentifier(
                 openLineageContext, tableCatalog, identifier, tableProperties));
+  }
+
+  private DatasetIdentifierContext ctx() {
+    return DatasetIdentifierContext.builder()
+        .context(openLineageContext)
+        .catalog(tableCatalog)
+        .identifier(identifier)
+        .properties(tableProperties)
+        .build();
   }
 }

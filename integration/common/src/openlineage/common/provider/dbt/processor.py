@@ -6,6 +6,7 @@ import collections
 import datetime
 import json
 import logging
+import re
 from abc import abstractmethod
 from collections.abc import Sequence
 from enum import Enum
@@ -109,6 +110,77 @@ def expected_from_test_config(config: dict | None, severity: str | None) -> str:
     if threshold is None or "".join(str(threshold).split()) == "!=0":
         return "0"
     return str(threshold)
+
+
+def dbt_test_content(test_node: dict, run: dict | None = None) -> str | None:
+    """The SQL a dbt test ran: compiled code from run results, then from the manifest, then raw code.
+
+    Manifests before v7 (dbt < 1.3) name them ``compiled_sql`` and ``raw_sql``.
+
+    A test dbt never compiled, e.g. one skipped because an upstream node failed, has no compiled code
+    anywhere, so its content is the uncompiled Jinja from ``raw_code``. That is expected, not a bug: it is
+    the only SQL there is for that test.
+    """
+    return (
+        (run or {}).get("compiled_code")
+        or test_node.get("compiled_code")
+        or test_node.get("compiled_sql")
+        or test_node.get("raw_code")
+        or test_node.get("raw_sql")
+        or None
+    )
+
+
+def dbt_test_params(test_node: dict) -> dict[str, Any]:
+    """The arguments of a generic dbt test (``test_metadata.kwargs`` without the internal ``model`` one).
+
+    Singular tests have no arguments, so they get an empty dict.
+    """
+    kwargs = (test_node.get("test_metadata") or {}).get("kwargs") or {}
+    return {k: v for k, v in kwargs.items() if k != "model"}
+
+
+def dbt_test_type(test_node: dict) -> str:
+    """The classification of a dbt test, for ``Assertion.assertion`` and ``TestExecution.type``.
+
+    Generic tests use their test name, prefixed with the package that defines it: an installed package
+    (``dbt_utils.accepted_range``) or the project itself (``jaffle_shop.is_even``). dbt Core's tests are not
+    prefixed (``not_null``). Singular tests (plain SQL files) are ``singular``; their name is in ``name``.
+    """
+    test_metadata = test_node.get("test_metadata")
+    if not test_metadata:
+        return "singular"
+    name = test_metadata["name"]
+    package = _dbt_test_macro_package(test_node, name) or test_metadata.get("namespace")
+    if package and package != "dbt":
+        return f"{package}.{name}"
+    return name
+
+
+def _dbt_test_macro_package(test_node: dict, test_name: str) -> str | None:
+    """The package whose ``test_<name>`` macro a generic test runs, from the node's macro dependencies.
+
+    dbt finds a generic test whether or not the YAML writes its package prefix, so the prefix
+    (``test_metadata.namespace``) alone does not tell where the test comes from. The macro does.
+
+    When several packages' ``test_<name>`` macros are listed, e.g. a project's test that calls the package
+    test it overrides, the one dbt resolves first wins: the written prefix, then the package that declares
+    the test, then any other package before dbt Core.
+    """
+    packages = []
+    for macro_id in (test_node.get("depends_on") or {}).get("macros") or []:
+        parts = macro_id.split(".")
+        if len(parts) == 3 and parts[0] == "macro" and parts[1] and parts[2] == f"test_{test_name}":
+            packages.append(parts[1])
+    for preferred in ((test_node.get("test_metadata") or {}).get("namespace"), test_node.get("package_name")):
+        if preferred and preferred in packages:
+            return preferred
+    return next((p for p in packages if p != "dbt"), packages[0] if packages else None)
+
+
+def dbt_test_severity(test_node: dict) -> str:
+    """The configured severity of a dbt test in lower case, ``error`` (dbt's default) when not set."""
+    return ((test_node.get("config") or {}).get("severity") or "error").lower()
 
 
 @attr.define
@@ -448,11 +520,8 @@ class DbtArtifactProcessor:
         events = DbtEvents()
         manifest_nodes = {**context.manifest["nodes"], **context.manifest["sources"]}
         for unique_id, node in manifest_nodes.items():
-            if unique_id.startswith("model."):
-                node_type = "model"
-            elif unique_id.startswith("source."):
-                node_type = "source"
-            else:
+            node_type = self._tested_node_type(unique_id)
+            if node_type is None:
                 continue
             node_assertions = assertions[unique_id]
             if len(node_assertions) == 0:
@@ -462,18 +531,36 @@ class DbtArtifactProcessor:
                 assertions=node_assertions
             )
 
+            # The assertions belong in the dataset's facets. The inputFacets copy is only kept for
+            # compatibility and will be dropped soon (#4845), so fields added since are not repeated there.
+            input_assertion_facet = data_quality_assertions_dataset.DataQualityAssertionsDatasetFacet(
+                assertions=[
+                    data_quality_assertions_dataset.Assertion(
+                        assertion=a.assertion,
+                        success=a.success,
+                        column=a.column,
+                        severity=a.severity,
+                        name=a.name,
+                        expected=a.expected,
+                        actual=a.actual,
+                    )
+                    for a in node_assertions
+                ]
+            )
             namespace, name, dataset_facets, _ = self.extract_dataset_data(
                 ModelNode(type=node_type, metadata_node=node), assertion_facet, has_facets=False
             )
-            # Keep the assertion facet in both locations for compatibility, while
-            # retaining dataset facets such as the Athena Glue symlink.
+            # Retains dataset facets such as the Athena Glue symlink.
             dataset_facets["dataQualityAssertions"] = assertion_facet  # type: ignore[assignment]
 
-            job_name = self._format_dataset_name(
-                node["database"],
-                node["schema"],
-                self.removeprefix(node["unique_id"], "model."),
-            ) + (".build.test" if self.command == "build" else ".test")
+            # Sources keep their "source." prefix in the job name, as they always have. Only the node's own
+            # prefix is removed: a project can be named "seed" or "snapshot".
+            job_node_id = node["unique_id"]
+            if node_type != "source":
+                job_node_id = self.removeprefix(job_node_id, f"{node_type}.")
+            job_name = self._format_dataset_name(node["database"], node["schema"], job_node_id) + (
+                ".build.test" if self.command == "build" else ".test"
+            )
 
             job_facets: dict[str, JobFacet] = {
                 "jobType": job_type_job.JobTypeJobFacet(
@@ -515,8 +602,8 @@ class DbtArtifactProcessor:
                         InputDataset(
                             namespace=namespace,
                             name=name,
-                            inputFacets={"dataQualityAssertions": assertion_facet},
-                            # TODO: remove this next release
+                            # TODO: drop inputFacets, keep the assertions in facets only (#4845)
+                            inputFacets={"dataQualityAssertions": input_assertion_facet},
                             facets=dataset_facets,  # type: ignore
                         )
                     ],
@@ -587,14 +674,14 @@ class DbtArtifactProcessor:
     def _resolve_test_inputs(
         self, unique_id: str, parent_map: dict, manifest_nodes: dict
     ) -> list[InputDataset]:
-        """Return InputDatasets for the model/source/seed parents of a test node."""
+        """Return InputDatasets for the model/source/seed/snapshot parents of a test node."""
         inputs: list[InputDataset] = []
         for parent_id in parent_map.get(unique_id, []):
-            if not any(parent_id.startswith(p) for p in ["model.", "source.", "seed."]):
+            ptype = self._tested_node_type(parent_id)
+            if ptype is None:
                 continue
             parent_node = manifest_nodes.get(parent_id)
             if parent_node:
-                ptype = "source" if parent_id.startswith("source.") else "model"
                 ns, nm, facets, _ = self.extract_dataset_data(
                     ModelNode(type=ptype, metadata_node=parent_node), None, has_facets=False
                 )
@@ -602,22 +689,29 @@ class DbtArtifactProcessor:
         return inputs
 
     def _build_test_execution(
-        self, run: dict, test_node: dict, inputs: list[InputDataset]
+        self,
+        run: dict,
+        test_node: dict,
+        inputs: list[InputDataset],
     ) -> test_run.TestExecution:
         """Build a TestExecution from a run result and its manifest node.
 
-        When no input datasets could be resolved (e.g. singular tests), enriches
-        the object with type, SQL content, params, and description.
+        Type, SQL content, params and description are set whether or not the test
+        has parent datasets; ``inputs`` is kept for backwards compatibility.
         """
-        config = test_node.get("config", {})
-        severity = (config.get("severity") or "error").lower()
-        test_metadata = test_node.get("test_metadata")
+        config = test_node.get("config") or {}
+        severity = dbt_test_severity(test_node)
 
         obj = test_run.TestExecution(
-            name=run["unique_id"],
+            # A singular test's unique_id is the job name of its run and is in the dbt_node job facet.
+            name=test_node.get("name") or run["unique_id"],
             status="pass" if run["status"] == "pass" else "fail",
             severity=severity,
+            type=dbt_test_type(test_node),
+            content=dbt_test_content(test_node, run),
         )
+        if obj.content:
+            obj.contentType = "sql"
 
         # dbt reports the count of violating rows as `failures` in run_results.json.
         # `expected` mirrors the test's error_if/warn_if threshold (default "!= 0" → "0").
@@ -626,20 +720,54 @@ class DbtArtifactProcessor:
             obj.actual = str(failures)
             obj.expected = expected_from_test_config(config, severity)
 
-        if not inputs:
-            obj.type = test_metadata["name"] if test_metadata else "singular"
-            obj.content = (
-                run.get("compiled_code") or test_node.get("compiled_code") or test_node.get("raw_code")
-            )
-            obj.contentType = "sql"
-            if test_metadata:
-                params = {k: v for k, v in test_metadata.get("kwargs", {}).items() if k != "model"}
-                if params:
-                    obj.params = params
-            if desc := test_node.get("description"):
-                obj.description = desc
+        if params := dbt_test_params(test_node):
+            obj.params = params
+        if desc := test_node.get("description"):
+            obj.description = desc
 
         return obj
+
+    @staticmethod
+    def _tested_node_type(unique_id: str) -> str | None:
+        """The ModelNode type of a resource a data test can check, or None for other resources."""
+        for node_type in ("model", "source", "seed", "snapshot"):
+            if unique_id.startswith(f"{node_type}."):
+                return node_type
+        return None
+
+    @staticmethod
+    def _tested_source_id(test_node: dict, parents: list[str]) -> str | None:
+        """The parent source named by the ``source()`` call dbt renders into a generic test's ``model``
+        argument; None unless exactly one parent matches. Table names may contain dots."""
+        model = get_from_nullable_chain(test_node, ["test_metadata", "kwargs", "model"])
+        if not isinstance(model, str):
+            return None
+        call = re.search(r"""\bsource\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)""", model)
+        if not call:
+            return None
+        source_and_table = "{}.{}".format(*call.groups())
+        matches = [
+            p for p in parents if p.startswith("source.") and p.split(".", 2)[2:] == [source_and_table]
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    @classmethod
+    def _tested_node_ids(cls, test_id: str, test_node: dict, parent_map: dict) -> list[str]:
+        """The models, sources, seeds and snapshots a data test checks; shared by artifact and live mode.
+
+        Singular tests check every such parent. Generic tests check ``attached_node`` (none if it is not a
+        dataset); dbt leaves it empty for tests on a source, so those use the ``source()`` call, and older
+        manifests fall back to the last parent by id.
+        """
+        parents = [p for p in parent_map.get(test_id, []) if cls._tested_node_type(p)]
+        if test_node.get("test_metadata") is None:
+            return parents
+        attached = test_node.get("attached_node")
+        if attached:
+            return [attached] if cls._tested_node_type(attached) else []
+        if source_id := cls._tested_source_id(test_node, parents):
+            return [source_id]
+        return parents[-1:]
 
     def parse_assertions(
         self, context: DbtRunContext, nodes: dict
@@ -650,48 +778,42 @@ class DbtArtifactProcessor:
                 continue
             test_node = nodes[run["unique_id"]]
 
-            model_node = None
-            for node in context.manifest["parent_map"][run["unique_id"]]:
-                if any(node.startswith(prefix) for prefix in ["model.", "source.", "seed."]):
-                    model_node = node
+            tested_node_ids = self._tested_node_ids(
+                run["unique_id"], test_node, context.manifest["parent_map"]
+            )
+            if not tested_node_ids:
+                # e.g. a singular test that reads no model; its test facet still has the result
+                self.logger.warning(
+                    "Data test %s checks no model, source, seed or snapshot", run["unique_id"]
+                )
+                continue
 
-            # test_metadata presence is the canonical dbt discriminator between generic tests
-            # (always have test_metadata, regardless of manifest version) and singular tests
-            # (plain SQL files, never have it). Do not gate this on manifest_version.
-            test_metadata = test_node.get("test_metadata")
-            if test_metadata:
-                name = test_metadata["name"]
-                node_columns = test_metadata
-            else:
-                # Singular test — no test_metadata, use node name directly
-                name = test_node["name"]
-                node_columns = test_node
-
-            # Extract severity from config, normalize to lowercase
-            config = test_node.get("config", {})
-            severity = config.get("severity")
-            if severity:
-                severity = severity.lower()
+            config = test_node.get("config") or {}
+            severity = dbt_test_severity(test_node)
 
             failures = run.get("failures")
             actual = str(failures) if failures is not None else None
             expected = expected_from_test_config(config, severity) if failures is not None else None
 
-            assertions[model_node].append(
-                data_quality_assertions_dataset.Assertion(
-                    assertion=name,
-                    name=test_node.get("name"),
-                    success=True if run["status"] == "pass" else False,
-                    column=get_from_nullable_chain(node_columns, ["kwargs", "column_name"])
-                    or test_node.get("column_name"),
-                    severity=severity,
-                    actual=actual,
-                    expected=expected,
-                )
+            assertion = data_quality_assertions_dataset.Assertion(
+                assertion=dbt_test_type(test_node),
+                # The unique_id stands in for a name, as in the test facet, so both facets join on it.
+                name=test_node.get("name") or run["unique_id"],
+                success=True if run["status"] == "pass" else False,
+                column=get_from_nullable_chain(test_node, ["test_metadata", "kwargs", "column_name"])
+                or test_node.get("column_name"),
+                severity=severity,
+                actual=actual,
+                expected=expected,
+                description=test_node.get("description") or None,
+                content=dbt_test_content(test_node, run),
             )
-
-            if not model_node:
-                self.logger.warning(f"Model node connected to test {nodes[run['unique_id']]} not found")
+            if assertion.content:
+                assertion.contentType = "sql"
+            if params := dbt_test_params(test_node):
+                assertion.params = params
+            for tested_node_id in tested_node_ids:
+                assertions[tested_node_id].append(assertion)
         return assertions  # type: ignore
 
     def to_openlineage_events(self, *args, **kwargs) -> DbtRunResult | None:

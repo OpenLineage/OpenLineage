@@ -133,8 +133,8 @@ def match(expected, result, ordered_list=False) -> bool:
                                 if not match(x, y, ordered_list):
                                     log.error("List not matched %s where %s", x, y)
                                     return False
-                        matched = True
-                        break
+                                matched = True
+                                break
                     if not matched:
                         log.error(
                             "List not matched - no same stuff for %s.\nExpected: %s\nGot: %s",

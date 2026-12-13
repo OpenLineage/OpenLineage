@@ -11,7 +11,16 @@ import pytest
 from openlineage.client.facet_v2 import external_query_run, processing_engine_run
 from openlineage.client.uuid import generate_new_uuid
 from openlineage.common.provider.dbt.facets import DbtRunRunFacet, DbtVersionRunFacet
-from openlineage.common.provider.dbt.processor import Adapter, DbtArtifactProcessor, DbtRunContext, ModelNode
+from openlineage.common.provider.dbt.processor import (
+    Adapter,
+    DbtArtifactProcessor,
+    DbtRunContext,
+    ModelNode,
+    dbt_test_content,
+    dbt_test_severity,
+    dbt_test_type,
+)
+from openlineage.common.provider.dbt.structured_logs import DbtStructuredLogsProcessor
 from openlineage.common.provider.dbt.utils import __version__ as openlineage_version
 from openlineage.common.provider.dbt.utils import get_dbt_command, get_dbt_profiles_dir
 
@@ -517,67 +526,22 @@ class TestParseSeverity:
         assertion = assertions["model.project.my_model"][0]
         assert assertion.severity == "warn"
 
-    def test_severity_none_when_not_in_config(self, processor):
-        """Test that severity is None when not present in config."""
+    @pytest.mark.parametrize("node", [{"config": {}}, {}], ids=["no-severity", "no-config"])
+    def test_severity_defaults_to_error(self, processor, node):
+        """Severity falls back to dbt's default, error, when it is not configured."""
         nodes = {
             "test.project.test_unique_model_id": {
-                "test_metadata": {
-                    "name": "unique",
-                    "kwargs": {"column_name": "id"},
-                },
-                "config": {},  # No severity
+                "test_metadata": {"name": "unique", "kwargs": {"column_name": "id"}},
+                **node,
             }
         }
-        manifest = {
-            "parent_map": {
-                "test.project.test_unique_model_id": ["model.project.my_model"],
-            }
-        }
-        run_results = {
-            "results": [
-                {
-                    "unique_id": "test.project.test_unique_model_id",
-                    "status": "pass",
-                }
-            ]
-        }
+        manifest = {"parent_map": {"test.project.test_unique_model_id": ["model.project.my_model"]}}
+        run_results = {"results": [{"unique_id": "test.project.test_unique_model_id", "status": "pass"}]}
         context = DbtRunContext(manifest=manifest, run_results=run_results)
 
-        assertions = processor.parse_assertions(context, nodes)
+        assertion = processor.parse_assertions(context, nodes)["model.project.my_model"][0]
 
-        assertion = assertions["model.project.my_model"][0]
-        assert assertion.severity is None
-
-    def test_severity_none_when_config_missing(self, processor):
-        """Test that severity is None when config key is missing entirely."""
-        nodes = {
-            "test.project.test_unique_model_id": {
-                "test_metadata": {
-                    "name": "unique",
-                    "kwargs": {"column_name": "id"},
-                },
-                # No config key at all
-            }
-        }
-        manifest = {
-            "parent_map": {
-                "test.project.test_unique_model_id": ["model.project.my_model"],
-            }
-        }
-        run_results = {
-            "results": [
-                {
-                    "unique_id": "test.project.test_unique_model_id",
-                    "status": "pass",
-                }
-            ]
-        }
-        context = DbtRunContext(manifest=manifest, run_results=run_results)
-
-        assertions = processor.parse_assertions(context, nodes)
-
-        assertion = assertions["model.project.my_model"][0]
-        assert assertion.severity is None
+        assert assertion.severity == "error"
 
 
 class TestParseSingularTests:
@@ -620,7 +584,9 @@ class TestParseSingularTests:
         assert "model.project.my_model" in assertions
         assert len(assertions["model.project.my_model"]) == 1
         assertion = assertions["model.project.my_model"][0]
-        assert assertion.assertion == "assert_no_future_dates"
+        # The classification of a singular test is "singular"; its name is in `name`.
+        assert assertion.assertion == "singular"
+        assert assertion.name == "assert_no_future_dates"
         assert assertion.success is True
         assert assertion.column is None
 
@@ -1295,3 +1261,781 @@ def test_unknown_engine_project_directory_fallback(monkeypatch, tmp_path, legacy
         monkeypatch.setenv("DBT_PROJECT_DIR", legacy)
     monkeypatch.setenv("DBT_ENGINE_PROJECT_DIR", "engine")
     assert get_dbt_project_dir(["send-events"]) == str(tmp_path / expected)
+
+
+def _test_on(model, attached_node: str | None = None) -> dict:
+    """A generic test node with the given ``model`` argument."""
+    return {
+        "name": "t",
+        "test_metadata": {"name": "relationships", "kwargs": {"model": model}},
+        "attached_node": attached_node,
+    }
+
+
+def _on_source(source: str, table: str) -> str:
+    """The ``model`` argument dbt renders for a test on a source."""
+    return f"{{{{ get_where_subquery(source('{source}', '{table}')) }}}}"
+
+
+CUSTOMERS_SRC = "source.project.raw.customers"
+ORDERS_SRC = "source.project.raw.orders"
+ORDERS_MODEL = "model.project.orders"
+CUSTOMERS_MODEL = "model.project.customers"
+
+# (test node, parent_map entry or None, nodes it checks). Source-lookup rows list the tested source first,
+# so the last-parent fallback can't pass them.
+TESTED_NODE_CASES = [
+    pytest.param(
+        _test_on(_on_source("raw", "customers"), attached_node=ORDERS_MODEL),
+        [ORDERS_MODEL, CUSTOMERS_SRC],
+        [ORDERS_MODEL],
+        id="attached_node wins over the source call",
+    ),
+    pytest.param(
+        _test_on(_on_source("raw", "customers"), attached_node="function.project.f"),
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [],
+        id="attached_node that is not a dataset checks none",
+    ),
+    pytest.param(
+        _test_on(_on_source("raw", "customers")),
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [CUSTOMERS_SRC],
+        id="test on a source lands on it, not on the source it references",
+    ),
+    pytest.param(
+        _test_on('{{ get_where_subquery(source( "raw" ,"customers" )) }}'),
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [CUSTOMERS_SRC],
+        id="source call with double quotes and spaces",
+    ),
+    pytest.param(
+        _test_on(_on_source("raw", "customers")),
+        [CUSTOMERS_SRC, "source.project.xraw.customers"],
+        [CUSTOMERS_SRC],
+        id="source whose id ends like another source's",
+    ),
+    pytest.param(
+        _test_on(_on_source("a", "b.c")),
+        ["source.project.a.b.c", "source.project.b.c"],
+        ["source.project.a.b.c"],
+        id="dotted table name",
+    ),
+    pytest.param(
+        _test_on(_on_source("b", "c")),
+        ["source.project.b.c", "source.project.x.b.c"],
+        ["source.project.b.c"],
+        id="source not mistaken for one with a dotted table name",
+    ),
+    pytest.param(
+        _test_on(_on_source("other", "customers")),
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [ORDERS_SRC],
+        id="source not among parents falls back to last parent",
+    ),
+    pytest.param(
+        _test_on(_on_source("raw", "customers")),
+        ["source.a.raw.customers", "source.b.raw.customers", "source.b.raw.orders"],
+        ["source.b.raw.orders"],
+        id="source in two packages falls back to last parent",
+    ),
+    pytest.param(
+        _test_on("{{ get_where_subquery(ref('orders')) }}"),
+        [ORDERS_MODEL, CUSTOMERS_MODEL],
+        [CUSTOMERS_MODEL],
+        id="manifest before v10 without attached_node falls back to last parent",
+    ),
+    pytest.param(
+        {"name": "t", "test_metadata": {"name": "custom"}},
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [ORDERS_SRC],
+        id="no kwargs falls back to last parent",
+    ),
+    pytest.param(
+        _test_on({"source": "raw"}),
+        [CUSTOMERS_SRC, ORDERS_SRC],
+        [ORDERS_SRC],
+        id="non-string model argument falls back to last parent",
+    ),
+    pytest.param(
+        _test_on(_on_source("raw", "customers")),
+        [CUSTOMERS_SRC, "function.project.f"],
+        [CUSTOMERS_SRC],
+        id="non-testable parents are ignored",
+    ),
+    pytest.param(
+        {"name": "t"},
+        ["function.project.f", ORDERS_MODEL, CUSTOMERS_SRC],
+        [ORDERS_MODEL, CUSTOMERS_SRC],
+        id="singular test checks every model and source it reads",
+    ),
+    pytest.param({"name": "t"}, [], [], id="singular test that reads nothing"),
+    pytest.param(_test_on(_on_source("raw", "customers")), None, [], id="test missing from parent_map"),
+]
+
+
+class TestTestedNodes:
+    """Artifact and live mode pick the nodes a data test checks the same way."""
+
+    TEST_ID = "test.project.t"
+
+    @pytest.fixture
+    def live_processor(self):
+        processor = DbtStructuredLogsProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="dbt-test-namespace",
+            project_dir=os.path.join(os.path.dirname(__file__), "structured_logs"),
+            target="postgres",
+            dbt_command_line=["dbt", "test"],
+        )
+        processor.adapter_type = Adapter.POSTGRES
+        processor.dataset_namespace = "postgres://host:5432"
+        return processor
+
+    def _live_manifest(self, test_node: dict, parents: list[str] | None) -> tuple[dict, dict[str, str]]:
+        """A manifest with the test and its parents, and each parent's dataset name."""
+        nodes, sources, names = {self.TEST_ID: test_node}, {}, {}
+        for uid in parents or []:
+            resource_type, package, name = uid.split(".", 2)
+            if resource_type == "source":
+                source_name, table = name.split(".", 1)
+                schema = f"{package}_{source_name}"
+                sources[uid] = {"database": "db", "schema": schema, "identifier": table, "columns": {}}
+                names[uid] = f"db.{schema}.{table}"
+            elif resource_type != "function":  # functions are not in nodes
+                nodes[uid] = {"database": "db", "schema": "sch", "alias": name, "columns": {}}
+                names[uid] = f"db.sch.{name}"
+        parent_map = {} if parents is None else {self.TEST_ID: parents}
+        return {"nodes": nodes, "sources": sources, "parent_map": parent_map}, names
+
+    @pytest.mark.parametrize("test_node, parents, expected", TESTED_NODE_CASES)
+    def test_artifact_mode(self, test_node, parents, expected):
+        parent_map = {} if parents is None else {self.TEST_ID: parents}
+
+        assert DbtArtifactProcessor._tested_node_ids(self.TEST_ID, test_node, parent_map) == expected
+
+    @pytest.mark.parametrize("test_node, parents, expected", TESTED_NODE_CASES)
+    def test_live_mode(self, live_processor, test_node, parents, expected):
+        live_processor._compiled_manifest, names = self._live_manifest(test_node, parents)
+
+        datasets = live_processor._get_attached_datasets(self.TEST_ID)
+
+        assert [d.name for d in datasets] == [names[uid] for uid in expected]
+
+    @pytest.mark.parametrize(
+        "missing, expected",
+        [(TEST_ID, None), (CUSTOMERS_SRC, ["db.project_raw.orders"])],
+        ids=["test not in manifest", "a parent not in manifest is skipped"],
+    )
+    def test_live_mode_manifest_missing_a_node(self, live_processor, missing, expected):
+        # the missing node gets an extraction error
+        manifest, _ = self._live_manifest({"name": "t"}, [CUSTOMERS_SRC, ORDERS_SRC])
+        manifest["nodes"].pop(missing, None)
+        manifest["sources"].pop(missing, None)
+        live_processor._compiled_manifest = manifest
+
+        datasets = live_processor._get_attached_datasets(self.TEST_ID)
+
+        assert (None if datasets is None else [d.name for d in datasets]) == expected
+        assert list(live_processor._extraction_errors) == [missing]
+
+    def test_live_mode_manifest_without_parent_map(self, live_processor):
+        manifest, names = self._live_manifest(_test_on("ref('orders')", ORDERS_MODEL), [ORDERS_MODEL])
+        del manifest["parent_map"]
+        live_processor._compiled_manifest = manifest
+
+        datasets = live_processor._get_attached_datasets(self.TEST_ID)
+
+        assert [d.name for d in datasets] == [names[ORDERS_MODEL]]
+        assert not live_processor._extraction_errors
+
+
+class TestDataTestFacetFields:
+    """The dataQualityAssertions and test facets carry every field dbt has for a data test."""
+
+    @pytest.fixture
+    def processor(self):
+        p = DbtArtifactProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="ns",
+        )
+        p.manifest_version = 12
+        p.command = "build"
+        p.dataset_namespace = "postgres://host:5432"
+        p.dbt_run_run_facet = MagicMock(return_value={})
+        return p
+
+    @staticmethod
+    def _resource(unique_id: str, alias: str) -> dict:
+        return {"database": "db", "schema": "sch", "alias": alias, "unique_id": unique_id, "columns": {}}
+
+    def _context(
+        self, tests: dict, results: list, parent_map: dict, sources: dict | None = None
+    ) -> tuple[DbtRunContext, dict]:
+        manifest = {
+            "nodes": {
+                "model.project.orders": self._resource("model.project.orders", "orders"),
+                "model.project.customers": self._resource("model.project.customers", "customers"),
+                "seed.project.raw_payments": self._resource("seed.project.raw_payments", "raw_payments"),
+                "snapshot.project.orders_snap": self._resource("snapshot.project.orders_snap", "orders_snap"),
+                **tests,
+            },
+            "sources": sources or {},
+            "parent_map": parent_map,
+        }
+        return DbtRunContext(manifest=manifest, run_results={"results": results}, catalog=None), tests
+
+    def test_generic_assertion_has_description_content_and_params(self, processor):
+        tests = {
+            "test.project.accepted_values_orders_status": {
+                "name": "accepted_values_orders_status",
+                "description": "Only known order statuses.",
+                "compiled_code": "select status from orders where status not in ('placed', 'shipped')",
+                "test_metadata": {
+                    "name": "accepted_values",
+                    "kwargs": {
+                        "column_name": "status",
+                        "values": ["placed", "shipped"],
+                        "model": "{{ get_where_subquery(ref('orders')) }}",
+                    },
+                },
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [
+            {"unique_id": "test.project.accepted_values_orders_status", "status": "pass", "failures": 0}
+        ]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.accepted_values_orders_status": ["model.project.orders"]}
+        )
+
+        assertion = processor.parse_assertions(ctx, nodes)["model.project.orders"][0]
+
+        assert assertion.assertion == "accepted_values"
+        assert assertion.name == "accepted_values_orders_status"
+        assert assertion.description == "Only known order statuses."
+        assert assertion.content == "select status from orders where status not in ('placed', 'shipped')"
+        assert assertion.contentType == "sql"
+        assert assertion.params == {"column_name": "status", "values": ["placed", "shipped"]}
+
+    def test_new_assertion_fields_are_only_in_facets(self, processor):
+        # inputFacets is kept for compatibility and will be dropped, so it gets only the fields it had.
+        tests = {
+            "test.project.accepted_values_orders_status": {
+                "name": "accepted_values_orders_status",
+                "description": "Only known order statuses.",
+                "compiled_code": "select status from orders where status not in ('placed')",
+                "test_metadata": {
+                    "name": "accepted_values",
+                    "kwargs": {"column_name": "status", "values": ["placed"], "model": "ref('orders')"},
+                },
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [
+            {"unique_id": "test.project.accepted_values_orders_status", "status": "fail", "failures": 2}
+        ]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.accepted_values_orders_status": ["model.project.orders"]}
+        )
+
+        (dataset,) = processor.parse_test(ctx, nodes).fails[0].inputs
+
+        (full,) = dataset.facets["dataQualityAssertions"].assertions
+        assert full.content == "select status from orders where status not in ('placed')"
+        assert full.params == {"column_name": "status", "values": ["placed"]}
+        assert full.description == "Only known order statuses."
+        (legacy,) = dataset.inputFacets["dataQualityAssertions"].assertions
+        assert (legacy.assertion, legacy.name, legacy.success, legacy.column) == (
+            "accepted_values",
+            "accepted_values_orders_status",
+            False,
+            "status",
+        )
+        assert (legacy.severity, legacy.expected, legacy.actual) == ("error", "0", "2")
+        assert (legacy.content, legacy.contentType, legacy.description) == (None, None, None)
+        assert not legacy.params
+
+    def test_compiled_code_from_run_results_wins(self, processor):
+        tests = {
+            "test.project.t": {"name": "t", "raw_code": "select 1 from {{ ref('orders') }}", "config": {}},
+        }
+        results = [{"unique_id": "test.project.t", "status": "pass", "compiled_code": "select 1 from orders"}]
+        ctx, nodes = self._context(tests, results, {"test.project.t": ["model.project.orders"]})
+
+        assertion = processor.parse_assertions(ctx, nodes)["model.project.orders"][0]
+
+        assert assertion.content == "select 1 from orders"
+        assert assertion.params == {}
+        assert assertion.description is None
+
+    def test_assertion_without_code_has_no_content_type(self, processor):
+        tests = {"test.project.t": {"name": "t", "config": {}}}
+        results = [{"unique_id": "test.project.t", "status": "pass"}]
+        ctx, nodes = self._context(tests, results, {"test.project.t": ["model.project.orders"]})
+
+        assertion = processor.parse_assertions(ctx, nodes)["model.project.orders"][0]
+
+        assert assertion.content is None
+        assert assertion.contentType is None
+
+    def test_relationships_test_attaches_to_tested_model(self, processor):
+        # parent_map lists the tested model first, so the last parent is the referenced one.
+        tests = {
+            "test.project.relationships_orders_customer_id": {
+                "name": "relationships_orders_customer_id",
+                "test_metadata": {
+                    "name": "relationships",
+                    "kwargs": {"column_name": "customer_id", "to": "ref('customers')", "field": "id"},
+                },
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [{"unique_id": "test.project.relationships_orders_customer_id", "status": "pass"}]
+        ctx, nodes = self._context(
+            tests,
+            results,
+            {
+                "test.project.relationships_orders_customer_id": [
+                    "model.project.orders",
+                    "model.project.customers",
+                ]
+            },
+        )
+
+        assertions = processor.parse_assertions(ctx, nodes)
+
+        assert [a.name for a in assertions["model.project.orders"]] == ["relationships_orders_customer_id"]
+        assert assertions["model.project.customers"] == []
+
+    def test_generic_test_on_source_is_emitted_for_tested_source_only(self, processor):
+        test_id = "test.project.source_relationships_raw_customers_id"
+        tests = {
+            test_id: {
+                "name": "source_relationships_raw_customers_id",
+                "test_metadata": {
+                    "name": "relationships",
+                    "kwargs": {
+                        "column_name": "id",
+                        "to": "source('raw', 'orders')",
+                        "field": "customer_id",
+                        "model": "{{ get_where_subquery(source('raw', 'customers')) }}",
+                    },
+                },
+                "attached_node": None,
+                "config": {},
+            }
+        }
+        sources = {
+            uid: {"database": "db", "schema": "raw", "identifier": uid.split(".")[-1], "unique_id": uid}
+            for uid in ("source.project.raw.customers", "source.project.raw.orders")
+        }
+        results = [{"unique_id": test_id, "status": "pass", "failures": 0}]
+        ctx, nodes = self._context(tests, results, {test_id: sorted(sources)}, sources=sources)
+
+        events = processor.parse_test(ctx, nodes)
+
+        assert [d.name for e in events.completes for d in e.inputs] == ["db.raw.customers"]
+
+    def test_singular_test_is_reported_on_every_model_it_reads(self, processor):
+        # as in live mode: a singular test checks all the models it reads, not only the last one
+        tests = {"test.project.assert_orders_match_customers": {"name": "assert_orders_match_customers"}}
+        results = [
+            {"unique_id": "test.project.assert_orders_match_customers", "status": "fail", "failures": 1}
+        ]
+        ctx, nodes = self._context(
+            tests,
+            results,
+            {
+                "test.project.assert_orders_match_customers": [
+                    "model.project.orders",
+                    "model.project.customers",
+                ]
+            },
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        per_model = {e.job.name: e.inputs[0] for e in events.fails if e.job.name.endswith(".build.test")}
+        assert sorted(per_model) == [
+            "db.sch.project.customers.build.test",
+            "db.sch.project.orders.build.test",
+        ]
+        for dataset in per_model.values():
+            (assertion,) = dataset.facets["dataQualityAssertions"].assertions
+            assert assertion.name == "assert_orders_match_customers"
+
+    def test_test_that_reads_no_model_is_skipped_with_a_short_warning(self, processor, caplog):
+        tests = {
+            "test.project.assert_constant": {"name": "assert_constant", "raw_code": "select 1 where false"}
+        }
+        results = [{"unique_id": "test.project.assert_constant", "status": "pass", "failures": 0}]
+        ctx, nodes = self._context(tests, results, {"test.project.assert_constant": []})
+
+        assertions = processor.parse_assertions(ctx, nodes)
+
+        assert dict(assertions) == {}
+        assert (
+            "Data test test.project.assert_constant checks no model, source, seed or snapshot" in caplog.text
+        )
+        assert "select 1 where false" not in caplog.text
+        # the result is still reported in the test's own run facet
+        (event,) = processor.parse_test(ctx, nodes).completes
+        assert event.run.facets["test"].tests[0].name == "assert_constant"
+
+    @pytest.mark.parametrize(
+        "tested_id, expected_job",
+        [
+            ("seed.project.raw_payments", "db.sch.project.raw_payments.build.test"),
+            ("snapshot.project.orders_snap", "db.sch.project.orders_snap.build.test"),
+        ],
+    )
+    def test_seed_and_snapshot_tests_are_emitted(self, processor, tested_id, expected_job):
+        tests = {
+            "test.project.not_null_id": {
+                "name": "not_null_id",
+                "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}},
+                "attached_node": tested_id,
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [{"unique_id": "test.project.not_null_id", "status": "pass", "failures": 0}]
+        ctx, nodes = self._context(tests, results, {"test.project.not_null_id": [tested_id]})
+
+        events = processor.parse_test(ctx, nodes)
+
+        assert [e.job.name for e in events.completes] == [expected_job]
+        (dataset,) = events.completes[0].inputs
+        assert dataset.name == f"db.sch.{tested_id.split('.')[-1]}"
+        assert [a.name for a in dataset.inputFacets["dataQualityAssertions"].assertions] == ["not_null_id"]
+
+    def test_singular_test_with_parent_has_all_test_fields(self, processor):
+        tests = {
+            "test.project.assert_positive_amounts": {
+                "name": "assert_positive_amounts",
+                "description": "Ensures all order amounts are positive.",
+                "raw_code": "select * from {{ ref('orders') }} where amount < 0",
+                "config": {"severity": "WARN", "warn_if": "> 10"},
+            }
+        }
+        results = [
+            {
+                "unique_id": "test.project.assert_positive_amounts",
+                "status": "warn",
+                "failures": 12,
+                "compiled_code": "select * from db.sch.orders where amount < 0",
+            }
+        ]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.assert_positive_amounts": ["model.project.orders"]}
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        per_test = [e for e in events.completes if e.job.name == "test.project.assert_positive_amounts"]
+        assert [i.name for i in per_test[0].inputs] == ["db.sch.orders"]
+        (execution,) = per_test[0].run.facets["test"].tests
+        # The unique_id is the job name; the test facet names the test as dbt does.
+        assert execution.name == "assert_positive_amounts"
+        assert execution.status == "fail"
+        assert execution.severity == "warn"
+        assert execution.type == "singular"
+        assert execution.description == "Ensures all order amounts are positive."
+        assert execution.content == "select * from db.sch.orders where amount < 0"
+        assert execution.contentType == "sql"
+        assert execution.expected == "> 10"
+        assert execution.actual == "12"
+        assert execution.params == {}
+
+    @pytest.mark.parametrize(
+        "tested_id, expected_job",
+        [
+            # A project named like a resource type keeps its name in the job name.
+            ("model.seed.orders", "db.sch.seed.orders.build.test"),
+            ("seed.snapshot.raw_payments", "db.sch.snapshot.raw_payments.build.test"),
+        ],
+    )
+    def test_job_name_removes_only_the_resource_prefix(self, processor, tested_id, expected_job):
+        tests = {
+            "test.project.not_null_id": {
+                "name": "not_null_id",
+                "test_metadata": {"name": "not_null", "kwargs": {"column_name": "id"}},
+                "attached_node": tested_id,
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [{"unique_id": "test.project.not_null_id", "status": "pass", "failures": 0}]
+        ctx, nodes = self._context(tests, results, {"test.project.not_null_id": [tested_id]})
+        alias = tested_id.split(".")[-1]
+        ctx.manifest["nodes"][tested_id] = self._resource(tested_id, alias)
+
+        events = processor.parse_test(ctx, nodes)
+
+        assert [e.job.name for e in events.completes] == [expected_job]
+
+    def test_legacy_manifest_sql_keys_are_read(self, processor):
+        # Manifests before v7 (dbt < 1.3) name the test SQL compiled_sql and raw_sql.
+        tests = {
+            "test.project.compiled": {
+                "name": "compiled",
+                "compiled_sql": "select 1",
+                "raw_sql": "raw",
+                "config": {},
+            },
+            "test.project.raw_only": {"name": "raw_only", "raw_sql": "select {{ 2 }}", "config": {}},
+        }
+        results = [
+            {"unique_id": "test.project.compiled", "status": "pass"},
+            {"unique_id": "test.project.raw_only", "status": "pass"},
+        ]
+        ctx, nodes = self._context(
+            tests,
+            results,
+            {
+                "test.project.compiled": ["model.project.orders"],
+                "test.project.raw_only": ["model.project.orders"],
+            },
+        )
+
+        assertions = processor.parse_assertions(ctx, nodes)["model.project.orders"]
+
+        assert [(a.content, a.contentType) for a in assertions] == [
+            ("select 1", "sql"),
+            ("select {{ 2 }}", "sql"),
+        ]
+
+    def test_package_test_written_without_prefix_is_prefixed_in_both_assertion_facets(self, processor):
+        # `- accepted_range:` in YAML: dbt leaves namespace empty but runs dbt_utils' macro.
+        tests = {
+            "test.project.dbt_utils_accepted_range_orders_amount": {
+                "name": "dbt_utils_accepted_range_orders_amount",
+                "package_name": "project",
+                "test_metadata": {
+                    "name": "accepted_range",
+                    "namespace": None,
+                    "kwargs": {"column_name": "amount"},
+                },
+                "depends_on": {
+                    "macros": ["macro.dbt_utils.test_accepted_range", "macro.dbt.get_where_subquery"]
+                },
+                "attached_node": "model.project.orders",
+                "config": {"severity": "ERROR"},
+            }
+        }
+        results = [{"unique_id": "test.project.dbt_utils_accepted_range_orders_amount", "status": "pass"}]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.dbt_utils_accepted_range_orders_amount": ["model.project.orders"]}
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        (dataset,) = events.completes[0].inputs
+        assert dataset.facets["dataQualityAssertions"].assertions[0].assertion == "dbt_utils.accepted_range"
+        assert (
+            dataset.inputFacets["dataQualityAssertions"].assertions[0].assertion == "dbt_utils.accepted_range"
+        )
+
+    def test_singular_test_is_described_the_same_way_in_both_facets(self, processor):
+        tests = {
+            "test.project.assert_positive_amounts": {
+                "name": "assert_positive_amounts",
+                "unique_id": "test.project.assert_positive_amounts",
+                "raw_code": "select * from {{ ref('orders') }} where amount < 0",
+                # No severity: an error test, so its threshold is error_if (default "0"), not warn_if.
+                "config": {"warn_if": "> 5"},
+            }
+        }
+        results = [{"unique_id": "test.project.assert_positive_amounts", "status": "fail", "failures": 3}]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.assert_positive_amounts": ["model.project.orders"]}
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        aggregate = next(e for e in events.fails if e.job.name == "db.sch.project.orders.build.test")
+        per_test = next(e for e in events.fails if e.job.name == "test.project.assert_positive_amounts")
+        (execution,) = per_test.run.facets["test"].tests
+        for assertion in (
+            aggregate.inputs[0].facets["dataQualityAssertions"].assertions[0],
+            aggregate.inputs[0].inputFacets["dataQualityAssertions"].assertions[0],
+        ):
+            assert (assertion.assertion, assertion.name, assertion.severity) == (
+                execution.type,
+                execution.name,
+                execution.severity,
+            )
+            assert (assertion.expected, assertion.actual) == (execution.expected, execution.actual)
+        assert (execution.type, execution.name, execution.severity) == (
+            "singular",
+            "assert_positive_amounts",
+            "error",
+        )
+        assert (execution.expected, execution.actual) == ("0", "3")
+        # The unique_id stays the job name of the test's run and is in its dbt_node job facet.
+        assert per_test.job.facets["dbt_node"].unique_id == "test.project.assert_positive_amounts"
+
+    def test_test_facet_name_falls_back_to_unique_id_without_a_node_name(self, processor):
+        tests = {"test.project.assert_positive_amounts": {"raw_code": "select 1", "config": {}}}
+        results = [{"unique_id": "test.project.assert_positive_amounts", "status": "pass"}]
+        ctx, nodes = self._context(
+            tests, results, {"test.project.assert_positive_amounts": ["model.project.orders"]}
+        )
+
+        events = processor.parse_test(ctx, nodes)
+
+        # Both facets fall back to the unique_id, so they still join on name.
+        per_test = next(e for e in events.completes if e.job.name.startswith("test."))
+        aggregate = next(e for e in events.completes if not e.job.name.startswith("test."))
+        assert per_test.run.facets["test"].tests[0].name == "test.project.assert_positive_amounts"
+        assertion = aggregate.inputs[0].facets["dataQualityAssertions"].assertions[0]
+        assert assertion.name == "test.project.assert_positive_amounts"
+
+
+def _generic_test(name, namespace=None, macros=None, package_name="project", **node):
+    test_node = {
+        "package_name": package_name,
+        "test_metadata": {"name": name, "namespace": namespace},
+        **node,
+    }
+    if macros is not None:
+        test_node["depends_on"] = {"macros": macros}
+    return test_node
+
+
+@pytest.mark.parametrize(
+    "test_node, expected",
+    [
+        # Singular tests
+        pytest.param({"name": "assert_positive_amounts"}, "singular", id="singular"),
+        # dbt Core tests
+        pytest.param(_generic_test("not_null", macros=["macro.dbt.test_not_null"]), "not_null", id="core"),
+        pytest.param(_generic_test("not_null"), "not_null", id="no-depends-on"),
+        # Installed packages
+        pytest.param(
+            _generic_test("accepted_range", "dbt_utils", ["macro.dbt_utils.test_accepted_range"]),
+            "dbt_utils.accepted_range",
+            id="package-test-written-with-prefix",
+        ),
+        pytest.param(
+            _generic_test("accepted_range", macros=["macro.dbt_utils.test_accepted_range"]),
+            "dbt_utils.accepted_range",
+            id="package-test-written-without-prefix",
+        ),
+        pytest.param(
+            _generic_test(
+                "expect_column_values_to_be_between",
+                macros=[
+                    "macro.dbt.get_where_subquery",
+                    "macro.dbt_expectations.expression_between",
+                    "macro.dbt_expectations.test_expect_column_values_to_be_between",
+                    "macro.dbt_expectations.default__test_expect_column_values_to_be_between",
+                ],
+            ),
+            "dbt_expectations.expect_column_values_to_be_between",
+            id="package-test-among-other-macros",
+        ),
+        pytest.param(
+            _generic_test(
+                "accepted_range",
+                macros=[
+                    "macro.spark_utils.spark__test_accepted_range",
+                    "macro.dbt_utils.test_accepted_range",
+                ],
+            ),
+            "dbt_utils.accepted_range",
+            id="dispatched-implementation-is-not-the-test-macro",
+        ),
+        pytest.param(
+            _generic_test("accepted_range", "dbt_utils", ["macro.other_pkg.test_accepted_range"]),
+            "other_pkg.accepted_range",
+            id="macro-package-wins-over-written-prefix",
+        ),
+        pytest.param(
+            _generic_test("accepted_range", "dbt_utils"),
+            "dbt_utils.accepted_range",
+            id="no-macro-dependency-falls-back-to-prefix",
+        ),
+        pytest.param(
+            _generic_test("accepted_range", "dbt_utils", None, depends_on={"macros": None}),
+            "dbt_utils.accepted_range",
+            id="null-macro-list",
+        ),
+        pytest.param(
+            _generic_test(
+                "accepted_range",
+                "dbt_utils",
+                [
+                    "dbt_utils.test_accepted_range",
+                    "test_accepted_range",
+                    "foo.other_pkg.test_accepted_range",
+                    "macro..test_accepted_range",
+                ],
+            ),
+            "dbt_utils.accepted_range",
+            id="malformed-macro-ids-are-ignored",
+        ),
+        # The project's own tests carry its name, so they are not confused with dbt Core's.
+        pytest.param(
+            _generic_test("is_even", macros=["macro.project.test_is_even"]),
+            "project.is_even",
+            id="project-own-test",
+        ),
+        pytest.param(
+            _generic_test("is_even", macros=["macro.project.test_is_even"], package_name="pkg_a"),
+            "project.is_even",
+            id="project-test-on-a-package-model",
+        ),
+        pytest.param(
+            _generic_test("not_null", macros=["macro.project.test_not_null"]),
+            "project.not_null",
+            id="project-overrides-core-test",
+        ),
+        # Several test_<name> macros: the one dbt resolves first wins.
+        pytest.param(
+            _generic_test(
+                "accepted_range",
+                macros=["macro.dbt_utils.test_accepted_range", "macro.project.test_accepted_range"],
+            ),
+            "project.accepted_range",
+            id="declaring-package-override-wins-over-the-package-it-calls",
+        ),
+        pytest.param(
+            _generic_test(
+                "accepted_range",
+                "dbt_utils",
+                ["macro.project.test_accepted_range", "macro.dbt_utils.test_accepted_range"],
+            ),
+            "dbt_utils.accepted_range",
+            id="written-prefix-wins",
+        ),
+        pytest.param(
+            _generic_test("unique", macros=["macro.dbt.test_unique", "macro.my_pkg.test_unique"]),
+            "my_pkg.unique",
+            id="package-wins-over-dbt-core",
+        ),
+    ],
+)
+def test_dbt_test_type(test_node, expected):
+    assert dbt_test_type(test_node) == expected
+
+
+def test_dbt_test_content_is_none_when_empty():
+    assert (
+        dbt_test_content({"compiled_code": "", "raw_code": "", "raw_sql": ""}, {"compiled_code": ""}) is None
+    )
+
+
+@pytest.mark.parametrize(
+    "test_node, expected",
+    [
+        pytest.param({"config": {"severity": "WARN"}}, "warn", id="upper-warn"),
+        pytest.param({"config": {"severity": None}}, "error", id="null-severity"),
+        pytest.param({"config": {}}, "error", id="no-severity"),
+        pytest.param({}, "error", id="no-config"),
+    ],
+)
+def test_dbt_test_severity(test_node, expected):
+    assert dbt_test_severity(test_node) == expected

@@ -75,7 +75,7 @@ class DataSourceV2ScanRelationOnStartInputDatasetBuilderTest {
 
     try (MockedStatic<DataSourceV2RelationDatasetExtractor> ignored =
         mockStatic(DataSourceV2RelationDatasetExtractor.class)) {
-      when(DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
+      when(DataSourceV2RelationDatasetExtractor.extractIncludingLoadedVersionFacet(
               factory, context, relation))
           .thenReturn(datasets);
 

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Literal, Union
+from typing import Any, ClassVar, Literal, TypeAlias
 
 import attr
 from openlineage.client.generated.base import DatasetFacet, JobFacet
@@ -23,7 +23,7 @@ class LineageDatasetEntry(RedactMixin):
     name: str
     """The name of the target dataset."""
 
-    type: Literal["DATASET"]  # noqa: A003
+    type: Literal["DATASET"] = "DATASET"  # noqa: A003
     """The target entity type. Must be DATASET."""
 
     inputs: list[LineageInput] | None = attr.field(default=None)
@@ -71,7 +71,7 @@ class LineageDatasetInput(RedactMixin):
     name: str
     """The name of the source dataset."""
 
-    type: Literal["DATASET"]  # noqa: A003
+    type: Literal["DATASET"] = "DATASET"  # noqa: A003
     """The source entity type. Must be DATASET."""
 
     field: str | None = attr.field(default=None)
@@ -89,9 +89,6 @@ class LineageDatasetInput(RedactMixin):
         return "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageDatasetInput"
 
 
-LineageEntry = Union["LineageDatasetEntry", "LineageJobEntry"]
-
-
 @attr.define
 class LineageFieldEntry(RedactMixin):
     """Field-level lineage for a single target field."""
@@ -104,9 +101,6 @@ class LineageFieldEntry(RedactMixin):
         return "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageFieldEntry"
 
 
-LineageInput = Union["LineageDatasetInput", "LineageJobInput"]
-
-
 @attr.define
 class LineageJobEntry(RedactMixin):
     """
@@ -114,7 +108,7 @@ class LineageJobEntry(RedactMixin):
     job.
     """
 
-    type: Literal["JOB"]  # noqa: A003
+    type: Literal["JOB"] = "JOB"  # noqa: A003
     """The target entity type. Must be JOB."""
 
     namespace: str | None = attr.field(default=None)
@@ -162,6 +156,12 @@ class LineageJobEntry(RedactMixin):
             raise ValueError(msg)
 
 
+LineageEntry: TypeAlias = LineageDatasetEntry | LineageJobEntry
+"""
+A target dataset or job in an explicit lineage relationship.
+"""
+
+
 @attr.define
 class LineageJobFacet(JobFacet):
     """
@@ -184,7 +184,7 @@ class LineageJobInput(RedactMixin):
     event's own job.
     """
 
-    type: Literal["JOB"]  # noqa: A003
+    type: Literal["JOB"] = "JOB"  # noqa: A003
     """The source entity type. Must be JOB."""
 
     namespace: str | None = attr.field(default=None)
@@ -230,6 +230,12 @@ class LineageJobInput(RedactMixin):
         if missing:
             msg = f"{', '.join(missing)} required when namespace is set"
             raise ValueError(msg)
+
+
+LineageInput: TypeAlias = LineageDatasetInput | LineageJobInput
+"""
+A source dataset or job in an explicit lineage relationship.
+"""
 
 
 @attr.define

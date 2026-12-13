@@ -8,6 +8,7 @@ package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogHandler;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.api.OpenLineageContext;
 import java.util.ArrayList;
@@ -25,6 +26,7 @@ import org.apache.iceberg.Table;
 import org.apache.iceberg.spark.SparkCatalog;
 import org.apache.iceberg.spark.SparkSessionCatalog;
 import org.apache.spark.sql.SparkSession;
+import org.apache.spark.sql.catalyst.analysis.NoSuchTableException;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.jspecify.annotations.NonNull;
@@ -125,15 +127,30 @@ public class IcebergHandler implements CatalogHandler {
       TableCatalog tableCatalog,
       Identifier identifier,
       Map<String, String> properties) {
+    return getDatasetIdentifier(
+        DatasetIdentifierContext.builder()
+            .context(context)
+            .sparkSession(session)
+            .catalog(tableCatalog)
+            .identifier(identifier)
+            .properties(properties)
+            .build());
+  }
 
-    Map<String, String> catalogConf = getCatalogConf(session, tableCatalog);
-    BaseCatalogTypeHandler catalogTypeHandler =
-        getCatalogTypeHandler(getCatalogConf(session, tableCatalog));
+  @Override
+  public DatasetIdentifier getDatasetIdentifier(DatasetIdentifierContext ctx) {
+    DatasetIdentifierContext resolved =
+        ctx.getContext() == null && context != null
+            ? ctx.toBuilder().context(context).build()
+            : ctx;
+    SparkSession session = resolved.resolveSparkSession();
+    Map<String, String> catalogConf = getCatalogConf(session, resolved.getCatalog());
+    BaseCatalogTypeHandler catalogTypeHandler = getCatalogTypeHandler(catalogConf);
     DatasetIdentifier primaryIdentifier =
-        catalogTypeHandler.getPrimaryIdentifier(session, catalogConf, identifier, tableCatalog);
+        catalogTypeHandler.getPrimaryIdentifier(resolved, catalogConf);
 
     return catalogTypeHandler
-        .getSymlinkIdentifiers(session, catalogConf, identifier.toString())
+        .getSymlinkIdentifiers(session, catalogConf, resolved.getIdentifier().toString())
         .map(primaryIdentifier::withSymlink)
         .orElse(primaryIdentifier);
   }
@@ -189,10 +206,48 @@ public class IcebergHandler implements CatalogHandler {
   @Override
   public Optional<String> getDatasetVersion(
       TableCatalog tableCatalog, Identifier identifier, Map<String, String> properties) {
-    return getCatalogTypeHandler(getCatalogProperties(properties, tableCatalog.name()))
-        .getIcebergTable(tableCatalog, identifier)
+    return getDatasetVersion(
+        DatasetIdentifierContext.builder()
+            .context(context)
+            .catalog(tableCatalog)
+            .identifier(identifier)
+            .properties(properties)
+            .build());
+  }
+
+  @Override
+  public Optional<String> getDatasetVersion(DatasetIdentifierContext ctx) {
+    Optional<Table> loadedTable =
+        ctx.getLoadedTable().flatMap(IcebergSparkTables::fromIcebergSparkTable);
+    if (loadedTable.isPresent()) {
+      return loadedTable
+          .map(Table::currentSnapshot)
+          .map(snapshot -> Long.toString(snapshot.snapshotId()));
+    }
+    DatasetIdentifierContext resolved =
+        ctx.getContext() == null && context != null
+            ? ctx.toBuilder().context(context).build()
+            : ctx;
+    return getCatalogTypeHandler(
+            getCatalogProperties(resolved.getProperties(), resolved.getCatalog().name()))
+        .getIcebergTable(resolved)
         .map(Table::currentSnapshot)
         .map(snapshot -> Long.toString(snapshot.snapshotId()));
+  }
+
+  @Override
+  public org.apache.spark.sql.connector.catalog.Table loadTable(DatasetIdentifierContext ctx)
+      throws NoSuchTableException {
+    TableCatalog catalog = ctx.getCatalog();
+    if (catalog instanceof SparkCatalog) {
+      return IsolatedSparkCatalog.loadTable(
+          (SparkCatalog) catalog, ctx.getIdentifier(), ctx.resolveSparkSession());
+    }
+    if (catalog instanceof SparkSessionCatalog) {
+      return IsolatedSparkCatalog.loadTable(
+          (SparkSessionCatalog<?>) catalog, ctx.getIdentifier(), ctx.resolveSparkSession());
+    }
+    return catalog.loadTable(ctx.getIdentifier());
   }
 
   @Override

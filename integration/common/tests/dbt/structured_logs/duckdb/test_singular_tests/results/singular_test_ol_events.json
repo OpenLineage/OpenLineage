@@ -507,7 +507,7 @@
           "dataQualityAssertions": {
             "assertions": [
               {
-                "assertion": "assert_no_future_dates",
+                "assertion": "singular",
                 "success": true,
                 "column": null,
                 "severity": "error"
@@ -1001,7 +1001,7 @@
           "dataQualityAssertions": {
             "assertions": [
               {
-                "assertion": "assert_positive_order_amounts",
+                "assertion": "singular",
                 "success": true,
                 "column": null,
                 "severity": "error"

@@ -17,6 +17,7 @@ import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.client.utils.DatasetIdentifier.SymlinkType;
 import io.openlineage.spark.agent.lifecycle.DatasetBuilderFactory;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.RelationHandler;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.UnsupportedCatalogException;
 import io.openlineage.spark.api.OpenLineageContext;
@@ -150,10 +151,13 @@ class IcebergRelationHandlerTest {
           .when(
               () ->
                   CatalogUtils.getDatasetIdentifier(
-                      Mockito.eq(context),
-                      Mockito.eq(owning),
-                      Mockito.eq(TABLE_IDENTIFIER),
-                      Mockito.any()))
+                      Mockito.argThat(
+                          (DatasetIdentifierContext ctx) ->
+                              ctx != null
+                                  && context.equals(ctx.getContext())
+                                  && owning.equals(ctx.getCatalog())
+                                  && TABLE_IDENTIFIER.equals(ctx.getIdentifier())
+                                  && ctx.getLoadedTable().isPresent())))
           .thenReturn(throughCatalog);
 
       DatasetIdentifier di =
@@ -243,10 +247,13 @@ class IcebergRelationHandlerTest {
           .when(
               () ->
                   CatalogUtils.getDatasetIdentifier(
-                      Mockito.eq(context),
-                      Mockito.eq(owning),
-                      Mockito.eq(TABLE_IDENTIFIER),
-                      Mockito.any()))
+                      Mockito.argThat(
+                          (DatasetIdentifierContext ctx) ->
+                              ctx != null
+                                  && context.equals(ctx.getContext())
+                                  && owning.equals(ctx.getCatalog())
+                                  && TABLE_IDENTIFIER.equals(ctx.getIdentifier())
+                                  && ctx.getLoadedTable().isPresent())))
           .thenReturn(throughCatalog);
 
       DatasetIdentifier di =

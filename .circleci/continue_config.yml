@@ -174,7 +174,7 @@ commands:
       - run:
           name: Install uv and Python << parameters.py_env >>
           command: |
-            curl --proto '=https' --tlsv1.2 -LsSf https://github.com/astral-sh/uv/releases/download/0.9.4/uv-installer.sh | sh
+            curl --proto '=https' --tlsv1.2 -LsSf https://github.com/astral-sh/uv/releases/download/0.13.13/uv-installer.sh | sh
             [ -f "$HOME/.local/bin/env" ] && source $HOME/.local/bin/env
             uv python install << parameters.py_env >>
 
@@ -397,6 +397,18 @@ jobs:
 
   unit-test-integration-odata:
     working_directory: ~/openlineage/integration/odata
+    docker:
+      - image: cimg/python:3.10
+    steps:
+      - *checkout_project_root
+      - install_uv_python
+      - run: uv sync --extra dev
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest tests/
+
+  unit-test-integration-prefect:
+    working_directory: ~/openlineage/integration/prefect
     docker:
       - image: cimg/python:3.10
     steps:
@@ -1240,15 +1252,6 @@ jobs:
           key: v1-integration-flink-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
-
-  build-proxy-fluentd:
-    working_directory: ~/openlineage/proxy/fluentd
-    docker:
-      - image: cimg/ruby:3.2
-    steps:
-      - *checkout_project_root
-      - run: bundle install
-      - run: bundle exec rake test
 
   run-pre-commit:
     # add dependency to other files when pre-commit runs related checks

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-45.5 -39 300 150" width="300" height="150" role="img" aria-label="Qedro">
+  <title>Qedro</title>
+  <style>
+    .ink { fill: #0f172a; }
+    .word { font-family: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 56px; font-weight: 600; }
+  </style>
+  <text x="4" y="54" class="word ink" textLength="160" lengthAdjust="spacing">QEDR</text>
+  <rect x="169" y="18" width="36" height="36" class="ink"/>
+</svg>

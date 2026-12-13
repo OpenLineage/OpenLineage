@@ -8,6 +8,7 @@ package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 import static io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg.IcebergHandler.TYPE;
 
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.util.GoogleCloudPlatformUtils;
 import io.openlineage.spark.agent.util.PathUtils;
 import io.openlineage.spark.agent.util.SparkConfUtils;
@@ -21,7 +22,6 @@ import java.util.Map;
 import java.util.Optional;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.Identifier;
@@ -49,10 +49,10 @@ class HiveCatalogTypeHandler extends BaseCatalogTypeHandler {
   @Override
   @SneakyThrows
   DatasetIdentifier getPrimaryIdentifier(
-      SparkSession session,
-      Map<String, String> catalogConf,
-      Identifier identifier,
-      TableCatalog tableCatalog) {
+      DatasetIdentifierContext ctx, Map<String, String> catalogConf) {
+    SparkSession session = ctx.resolveSparkSession();
+    Identifier identifier = ctx.getIdentifier();
+    TableCatalog tableCatalog = ctx.getCatalog();
 
     // Several things to be aware of:
     // 1. You can read iceberg data without using an Iceberg catalog
@@ -82,8 +82,8 @@ class HiveCatalogTypeHandler extends BaseCatalogTypeHandler {
             tableCatalog.name());
       }
 
-      return getIcebergTable(tableCatalog, identifier)
-          .map(tbl -> PathUtils.fromPath(new Path(tbl.location())))
+      return getTableLocation(ctx)
+          .map(PathUtils::fromPath)
           .orElseThrow(
               () ->
                   new MissingDatasetIdentifierCatalogException(
@@ -92,7 +92,7 @@ class HiveCatalogTypeHandler extends BaseCatalogTypeHandler {
                           identifierToString(identifier), tableCatalog.name())));
     }
 
-    return super.getPrimaryIdentifier(session, catalogConf, identifier, tableCatalog)
+    return super.getPrimaryIdentifier(ctx, catalogConf)
         .withSymlink(
             new DatasetIdentifier.Symlink(
                 identifier.toString(),
