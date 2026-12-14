@@ -36,10 +36,11 @@ Allows sending events to HTTP endpoint, using [ApacheHTTPClient](https://hc.apac
 Events are serialized to JSON, and then are send as HTTP POST request with `Content-Type: application/json`.
 
 Failed requests are retried up to `maxRetries` times. A request is retried when the server responds with `429`, `500`, `502`, `503` or `504`,
-or when it fails with an I/O error such as a refused connection, a reset connection or a timeout. Unknown hosts and TLS errors are not retried.
+or when it fails with an I/O error such as a refused connection, a reset connection or a timeout. Unknown hosts, TLS errors and an interrupted emitting thread are not retried.
 Retrying can deliver the same event twice; consumers are expected to tolerate duplicates.
 
 The wait before retry `n` is a random value between `0` and `min(retryIntervalMillis * retryIntervalMultiplier^(n-1), maxRetryIntervalMillis)`.
+If `retryIntervalMillis`, `retryIntervalMultiplier` or `maxRetryIntervalMillis` is zero or negative, retries happen without any wait.
 If the response carries a `Retry-After` header with a positive value (seconds or an HTTP date), that value is used instead, limited to `maxRetryIntervalMillis`.
 A missing, invalid, zero or past `Retry-After` falls back to the backoff above.
 
