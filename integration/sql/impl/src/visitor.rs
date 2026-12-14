@@ -588,7 +588,17 @@ impl Visit for Select {
         }
 
         context.set_table_context(None);
-        context.coalesce(tables_frame);
+        let derived_table = match self.from.as_slice() {
+            [TableWithJoins {
+                relation:
+                    TableFactor::Derived {
+                        alias: Some(alias), ..
+                    },
+                joins,
+            }] if joins.is_empty() => Some(context.table_meta(vec![alias.name.clone()])),
+            _ => None,
+        };
+        context.coalesce(tables_frame, derived_table.as_ref());
 
         Ok(())
     }
@@ -797,7 +807,7 @@ impl Visit for Query {
 
         // Resolve column lineage and CTE inputs/dependencies within this
         // query's scope before merging `body_frame` into the enclosing frame.
-        body_frame.coalesce(&with_frame);
+        body_frame.coalesce(&with_frame, None);
         context.resolve_cte_scope(with_frame, &mut body_frame, with.recursive);
         context.collect(body_frame);
 
