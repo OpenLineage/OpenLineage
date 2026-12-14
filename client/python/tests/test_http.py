@@ -309,6 +309,28 @@ class TestHttpTransportSync:
                 "http://user:pass@backend:5000/prefix/api/v1/lineage",
             ),
             ("http://backend:5000/prefix", "", "http://backend:5000/prefix"),
+            ("http://backend:5000", "custom/lineage/", "http://backend:5000/custom/lineage/"),
+            (
+                "http://backend:5000/prefix",
+                "custom/lineage/",
+                "http://backend:5000/prefix/custom/lineage/",
+            ),
+            (
+                "http://backend:5000/custom/lineage/",
+                "custom/lineage/",
+                "http://backend:5000/custom/lineage/",
+            ),
+            (
+                "http://backend:5000/custom/lineage",
+                "custom/lineage/",
+                "http://backend:5000/custom/lineage/",
+            ),
+            (
+                "\thttp://backend:5000/api/v1/lineage\n",
+                None,
+                "http://backend:5000/api/v1/lineage",
+            ),
+            ("  http://backend:5000/prefix\n", "", "http://backend:5000/prefix"),
         ],
     )
     def test_emit_appends_endpoint_without_dropping_url_path(

@@ -23,19 +23,31 @@ def append_endpoint(url: str, endpoint: str | None) -> str:
     end in ``/``, so a configured prefix such as ``http://host/prefix`` is dropped.
     This joins path segments instead. Query and fragment on ``url`` are preserved.
 
-    When ``url``'s path already ends with ``endpoint``, ``url`` is returned unchanged
-    so a URL that already names the full endpoint is not doubled.
+    When ``url``'s path already ends with ``endpoint``, the stripped ``url`` is
+    returned so a URL that already names the full endpoint is not doubled.
+    An explicit trailing slash on ``endpoint`` is preserved, as the previous
+    ``urljoin`` behavior did. Surrounding whitespace on ``url`` is stripped on
+    every path: the sync transport already stores a stripped URL, but the async
+    transport keeps the configured value.
     """
+    clean_url = url.strip()
     if endpoint is None:
-        return url
-    endpoint_parts = [part for part in endpoint.strip("/").split("/") if part]
+        return clean_url
+    stripped_endpoint = endpoint.strip()
+    endpoint_parts = [part for part in stripped_endpoint.strip("/").split("/") if part]
     if not endpoint_parts:
-        return url
+        return clean_url
+    trailing_slash = stripped_endpoint.endswith("/")
 
-    parts = urlsplit(url.strip())
+    parts = urlsplit(clean_url)
     path_parts = [part for part in parts.path.split("/") if part]
     if len(path_parts) >= len(endpoint_parts) and path_parts[-len(endpoint_parts) :] == endpoint_parts:
-        return url
+        if trailing_slash and not parts.path.endswith("/"):
+            path = parts.path + "/"
+            return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
+        return clean_url
 
     new_path = "/" + "/".join([*path_parts, *endpoint_parts])
+    if trailing_slash:
+        new_path += "/"
     return urlunsplit((parts.scheme, parts.netloc, new_path, parts.query, parts.fragment))
