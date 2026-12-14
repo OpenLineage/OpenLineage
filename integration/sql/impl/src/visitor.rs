@@ -540,13 +540,19 @@ fn table_with_joins_relations(table: &TableWithJoins) -> impl Iterator<Item = &T
 
 impl Visit for Select {
     fn visit(&self, context: &mut Context) -> Result<()> {
-        // If we're selecting from a single table, that table becomes the default
-        if let [t] = self.from.as_slice() {
-            if let Some(ident) = get_table_name_from_table_factor(&t.relation, context) {
-                let resolved = context.resolve_cte_reference(ident);
-                let table = context.table_meta(resolved);
-                context.set_table_context(Some(table));
+        // Only a single table without joins is the default for unqualified
+        // columns. With joins or several FROM items, an unqualified column
+        // may belong to any of them, so it must not inherit a default.
+        match self.from.as_slice() {
+            [] => {}
+            [t] if t.joins.is_empty() => {
+                if let Some(ident) = get_table_name_from_table_factor(&t.relation, context) {
+                    let resolved = context.resolve_cte_reference(ident);
+                    let table = context.table_meta(resolved);
+                    context.set_table_context(Some(table));
+                }
             }
+            _ => context.set_table_context(None),
         }
 
         // The names this SELECT's FROM clause introduces, in scope until the
