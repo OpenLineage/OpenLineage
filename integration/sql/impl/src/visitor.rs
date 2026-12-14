@@ -589,18 +589,24 @@ impl Visit for Select {
 
         context.set_table_context(None);
         let derived_table = match self.from.as_slice() {
-            [TableWithJoins {
-                relation:
-                    TableFactor::Derived {
-                        alias: Some(alias), ..
-                    },
-                joins,
-            }] if joins.is_empty() => Some(context.table_meta(vec![alias.name.clone()])),
+            [item] if item.joins.is_empty() => derived_table_alias(&item.relation)
+                .map(|alias| context.table_meta(vec![alias.name.clone()])),
             _ => None,
         };
         context.coalesce(tables_frame, derived_table.as_ref());
 
         Ok(())
+    }
+}
+
+fn derived_table_alias(relation: &TableFactor) -> Option<&TableAlias> {
+    match relation {
+        TableFactor::Derived { alias, .. } => alias.as_ref(),
+        // The wrappers keep passthrough projections under the source's alias.
+        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+            derived_table_alias(table)
+        }
+        _ => None,
     }
 }
 

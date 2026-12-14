@@ -335,6 +335,31 @@ fn test_unqualified_column_resolves_through_single_aliased_derived_table() {
 }
 
 #[test]
+fn test_unqualified_column_resolves_through_wrapped_derived_table() {
+    for wrapper in [
+        "PIVOT(SUM(v) FOR k IN (1))",
+        "UNPIVOT(val FOR col IN (k, v))",
+    ] {
+        let sql = format!("SELECT b FROM (SELECT x AS b, k, v FROM table1) s {wrapper}");
+        let output = test_sql_dialect(&sql, "snowflake").unwrap();
+        assert_eq!(
+            output.column_lineage,
+            vec![ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "b".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("table1")),
+                    name: "x".to_string()
+                }]
+            }],
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn test_join_in_subquery_does_not_inherit_outer_table() {
     let output = test_sql(
         "SELECT s.y
