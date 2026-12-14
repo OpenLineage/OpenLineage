@@ -574,11 +574,12 @@ impl<'a> Context<'a> {
                 None => result.push(current),
                 Some(ancestors) => {
                     for anc in ancestors {
-                        if anc != &current {
-                            stack.push(anc.clone());
-                        } else if current.origin.is_none() {
-                            // A same-name projection can point to an unresolved source column.
+                        if anc.origin.is_none() {
+                            // This unresolved source came from the matched projection's scope.
+                            // Looking it up again here could bind it to a sibling projection.
                             result.push(anc.clone());
+                        } else if anc != &current {
+                            stack.push(anc.clone());
                         }
                     }
                 }
