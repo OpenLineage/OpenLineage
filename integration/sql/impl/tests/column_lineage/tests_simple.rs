@@ -195,6 +195,97 @@ fn test_simple_join() {
 }
 
 #[test]
+fn test_join_unqualified_column_has_no_default_table() {
+    let output = test_sql(
+        "SELECT t1.a AS x, b AS y
+         FROM table1 t1
+         INNER JOIN table2 t2
+         ON t1.a = t2.a",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "x".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("table1")),
+                    name: "a".to_string()
+                }]
+            },
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "y".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: None,
+                    name: "b".to_string()
+                }]
+            },
+        ]
+    );
+}
+
+#[test]
+fn test_several_from_items_unqualified_column_has_no_default_table() {
+    let output = test_sql("SELECT b AS y FROM table1, table2").unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta {
+                origin: None,
+                name: "y".to_string()
+            },
+            lineage: vec![ColumnMeta {
+                origin: None,
+                name: "b".to_string()
+            }]
+        }]
+    );
+}
+
+#[test]
+fn test_join_in_derived_table_keeps_unqualified_ancestor() {
+    let output = test_sql(
+        "SELECT s.b
+         FROM (SELECT b FROM table1 t1 JOIN table2 t2 ON t1.id = t2.id) s",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta {
+                origin: None,
+                name: "b".to_string()
+            },
+            lineage: vec![ColumnMeta {
+                origin: None,
+                name: "b".to_string()
+            }]
+        }]
+    );
+}
+
+#[test]
+fn test_join_in_subquery_does_not_inherit_outer_table() {
+    let output = test_sql(
+        "SELECT s.y
+         FROM table1 t1
+         JOIN (SELECT b AS y FROM table2 t2 JOIN table3 t3 ON t2.id = t3.id) s
+         ON t1.id = s.y",
+    )
+    .unwrap();
+    assert!(output.column_lineage.iter().all(|lineage| lineage
+        .lineage
+        .iter()
+        .all(|ancestor| ancestor.name != "b" || ancestor.origin.is_none())));
+}
+
+#[test]
 fn test_nested_select() {
     let output = test_sql(
         "SELECT t1.a

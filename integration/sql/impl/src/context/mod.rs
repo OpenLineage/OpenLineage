@@ -576,6 +576,9 @@ impl<'a> Context<'a> {
                     for anc in ancestors {
                         if anc != &current {
                             stack.push(anc.clone());
+                        } else if current.origin.is_none() {
+                            // A same-name projection can point to an unresolved source column.
+                            result.push(anc.clone());
                         }
                     }
                 }
