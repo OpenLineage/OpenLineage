@@ -133,6 +133,61 @@ class TestAsyncHttpTransport:
             assert len(transport.events) == 0
             assert len(transport.pending_completion_events) == 0
 
+    @pytest.mark.parametrize(
+        ("base_url", "endpoint", "expected"),
+        [
+            ("http://backend:5000", None, "http://backend:5000/api/v1/lineage"),
+            ("http://backend:5000/prefix/", None, "http://backend:5000/prefix/api/v1/lineage"),
+            ("http://backend:5000/prefix", None, "http://backend:5000/prefix/api/v1/lineage"),
+            (
+                "http://backend:5000/prefix",
+                "/api/v1/lineage",
+                "http://backend:5000/prefix/api/v1/lineage",
+            ),
+            ("http://backend:5000/prefix", "custom/lineage", "http://backend:5000/prefix/custom/lineage"),
+            ("http://backend:5000/api/v1/lineage", None, "http://backend:5000/api/v1/lineage"),
+            (
+                "http://backend:5000/prefix/api/v1/lineage",
+                None,
+                "http://backend:5000/prefix/api/v1/lineage",
+            ),
+            ("http://backend:5000/prefix?x=1", None, "http://backend:5000/prefix/api/v1/lineage?x=1"),
+            ("http://backend:5000/prefix#frag", None, "http://backend:5000/prefix/api/v1/lineage#frag"),
+            (
+                "http://backend:5000/myapi/v1/lineage",
+                None,
+                "http://backend:5000/myapi/v1/lineage/api/v1/lineage",
+            ),
+            (
+                "http://user:pass@backend:5000/prefix",
+                None,
+                "http://user:pass@backend:5000/prefix/api/v1/lineage",
+            ),
+            ("http://backend:5000/prefix", "", "http://backend:5000/prefix"),
+        ],
+    )
+    def test_process_event_appends_endpoint_without_dropping_url_path(self, base_url, endpoint, expected):
+        config_kwargs = {"url": base_url}
+        if endpoint is not None:
+            config_kwargs["endpoint"] = endpoint
+        transport = AsyncHttpTransport(AsyncHttpConfig(**config_kwargs))
+        captured: dict[str, str] = {}
+
+        async def fake_post(*args, **kwargs):
+            captured["url"] = kwargs["url"]
+            return MagicMock(status_code=200)
+
+        async def send():
+            client = MagicMock()
+            client.post = fake_post
+            request = Request(event_id="event-1", body="{}", headers={})
+            await transport._process_event(client, asyncio.Semaphore(1), request, from_main_queue=False)
+
+        with closing_immediately(transport):
+            asyncio.run(send())
+
+        assert captured["url"] == expected
+
     def test_async_http_transport_invalid_url(self):
         with pytest.raises(ValueError, match="Need valid url"):
             AsyncHttpTransport(AsyncHttpConfig(url="not-a-url"))

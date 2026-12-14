@@ -278,6 +278,61 @@ class TestHttpTransportSync:
         assert call_args.kwargs["url"] == "http://example.com/api/v1/lineage"
         assert call_args.kwargs["headers"]["Content-Type"] == "application/json"
 
+    @pytest.mark.parametrize(
+        ("base_url", "endpoint", "expected"),
+        [
+            ("http://backend:5000", None, "http://backend:5000/api/v1/lineage"),
+            ("http://backend:5000/prefix/", None, "http://backend:5000/prefix/api/v1/lineage"),
+            ("http://backend:5000/prefix", None, "http://backend:5000/prefix/api/v1/lineage"),
+            (
+                "http://backend:5000/prefix",
+                "/api/v1/lineage",
+                "http://backend:5000/prefix/api/v1/lineage",
+            ),
+            ("http://backend:5000/prefix", "custom/lineage", "http://backend:5000/prefix/custom/lineage"),
+            ("http://backend:5000/api/v1/lineage", None, "http://backend:5000/api/v1/lineage"),
+            (
+                "http://backend:5000/prefix/api/v1/lineage",
+                None,
+                "http://backend:5000/prefix/api/v1/lineage",
+            ),
+            ("http://backend:5000/prefix?x=1", None, "http://backend:5000/prefix/api/v1/lineage?x=1"),
+            ("http://backend:5000/prefix#frag", None, "http://backend:5000/prefix/api/v1/lineage#frag"),
+            (
+                "http://backend:5000/myapi/v1/lineage",
+                None,
+                "http://backend:5000/myapi/v1/lineage/api/v1/lineage",
+            ),
+            (
+                "http://user:pass@backend:5000/prefix",
+                None,
+                "http://user:pass@backend:5000/prefix/api/v1/lineage",
+            ),
+            ("http://backend:5000/prefix", "", "http://backend:5000/prefix"),
+        ],
+    )
+    def test_emit_appends_endpoint_without_dropping_url_path(
+        self, mock_http_session_class, base_url, endpoint, expected
+    ):
+        mock_session_class, mock_client, mock_response = mock_http_session_class
+        config_kwargs = {"url": base_url}
+        if endpoint is not None:
+            config_kwargs["endpoint"] = endpoint
+        transport = HttpTransport(HttpConfig(**config_kwargs))
+
+        transport.emit(
+            RunEvent(
+                eventType=RunState.START,
+                eventTime="2024-01-01T00:00:00Z",
+                run=Run(runId=str(generate_new_uuid())),
+                job=Job(namespace="test", name="job"),
+                producer="test",
+                schemaURL="test",
+            )
+        )
+
+        assert mock_client.post.call_args.kwargs["url"] == expected
+
     def test_http_transport_with_gzip_compression(self, mock_http_session_class):
         mock_session_class, mock_client, mock_response = mock_http_session_class
 
