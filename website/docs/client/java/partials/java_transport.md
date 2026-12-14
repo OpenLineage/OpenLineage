@@ -39,10 +39,10 @@ Failed requests are retried up to `maxRetries` times. A request is retried when 
 or when it fails with an I/O error such as a refused connection, a reset connection or a timeout. Unknown hosts, TLS errors and an interrupted emitting thread are not retried.
 Retrying can deliver the same event twice; consumers are expected to tolerate duplicates.
 
-The wait before retry `n` is a random value between `0` and `min(retryIntervalMillis * retryIntervalMultiplier^(n-1), maxRetryIntervalMillis)`.
-If `retryIntervalMillis`, `retryIntervalMultiplier` or `maxRetryIntervalMillis` is zero or negative, retries happen without any wait.
-If the response carries a `Retry-After` header with a positive value (seconds or an HTTP date), that value is used instead, limited to `maxRetryIntervalMillis`.
-A missing, invalid, zero or past `Retry-After` falls back to the backoff above.
+The wait before retry `n` is chosen as follows:
+
+- If the response carries a `Retry-After` header with a positive value (seconds or an HTTP date), the wait is that value, limited to `maxRetryIntervalMillis`. A zero or negative `maxRetryIntervalMillis` makes this wait zero.
+- Otherwise (no response, or a missing, invalid, zero or past `Retry-After`), the wait is a random value between `0` and `min(retryIntervalMillis * retryIntervalMultiplier^(n-1), maxRetryIntervalMillis)`. If any of these three settings is zero or negative, this wait is zero.
 
 #### Unix Domain Socket
 
