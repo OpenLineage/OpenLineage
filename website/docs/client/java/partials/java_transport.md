@@ -40,7 +40,8 @@ or when it fails with an I/O error such as a refused connection, a reset connect
 Retrying can deliver the same event twice; consumers are expected to tolerate duplicates.
 
 The wait before retry `n` is a random value between `0` and `min(retryIntervalMillis * retryIntervalMultiplier^(n-1), maxRetryIntervalMillis)`.
-If the response carries a `Retry-After` header, its value is used instead, limited to `maxRetryIntervalMillis`.
+If the response carries a `Retry-After` header with a positive value (seconds or an HTTP date), that value is used instead, limited to `maxRetryIntervalMillis`.
+A missing, invalid, zero or past `Retry-After` falls back to the backoff above.
 
 #### Unix Domain Socket
 
