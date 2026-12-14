@@ -36,15 +36,16 @@ def append_endpoint(url: str, endpoint: str | None) -> str:
         return clean_url
     stripped_endpoint = endpoint.strip()
     endpoint_core = stripped_endpoint.strip("/")
-    # Filtered segments are only for the suffix comparison below; the core string
-    # keeps internal empty segments (e.g. "custom//lineage") intact.
-    endpoint_parts = [part for part in endpoint_core.split("/") if part]
-    if not endpoint_parts:
+    # Boundary-trimmed segments, with internal empty segments kept, are only for
+    # the suffix comparison below: "custom/lineage" must not match "custom//lineage".
+    endpoint_parts = endpoint_core.split("/")
+    if not any(endpoint_parts):
         return clean_url
     trailing_slash = stripped_endpoint.endswith("/")
 
     parts = urlsplit(clean_url)
-    path_parts = [part for part in parts.path.split("/") if part]
+    path_core = parts.path.strip("/")
+    path_parts = path_core.split("/") if path_core else []
     if len(path_parts) >= len(endpoint_parts) and path_parts[-len(endpoint_parts) :] == endpoint_parts:
         if trailing_slash and not parts.path.endswith("/"):
             path = parts.path + "/"
