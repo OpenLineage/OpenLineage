@@ -60,9 +60,21 @@ def get_event_timestamp(timestamp: str):
 
 # dbt subcommands, to tell `dbt --debug run` (a flag, then the command) from `dbt --log-path logs run`.
 _DBT_COMMANDS = frozenset(
-    HANDLED_COMMANDS
+    [command for command in HANDLED_COMMANDS if " " not in command]
     + ["clean", "clone", "compile", "debug", "deps", "docs", "init", "list", "ls", "parse"]
     + ["run-operation", "show", "source"]
+)
+_DBT_VALUE_OPTIONS = frozenset(
+    [
+        "--log-path",
+        "--target-path",
+        "--profiles-dir",
+        "--project-dir",
+        "--profile",
+        "-t",
+        "--target",
+        "--vars",
+    ]
 )
 
 
@@ -71,7 +83,8 @@ def get_dbt_command(dbt_command_line: list[str]) -> str | None:
 
     The subcommand is the first word that isn't an option or an option's value, so `dbt debug --log-path run`
     is `debug`. A word after an option is taken as its value unless it's a dbt subcommand, because boolean
-    flags like `--debug` take no value. `dbt source freshness` is the command `source freshness`.
+    flags like `--debug` take no value. A word after an option that takes a value is always its value, so
+    `dbt --target freshness run` is `run`. `dbt source freshness` is the command `source freshness`.
     """
     previous = None
     for index, token in enumerate(dbt_command_line[1:], start=1):
@@ -79,7 +92,7 @@ def get_dbt_command(dbt_command_line: list[str]) -> str | None:
             previous is not None
             and previous.startswith("-")
             and "=" not in previous
-            and token not in _DBT_COMMANDS
+            and (previous in _DBT_VALUE_OPTIONS or token not in _DBT_COMMANDS)
         )
         if not token.startswith("-") and not is_option_value:
             if token == "source":
