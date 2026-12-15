@@ -137,9 +137,12 @@ def source_freshness_test(
     return test_execution
 
 
-def source_freshness_message(source_name: str | None, table_name: str | None, status: str | None) -> str:
+def source_freshness_message(
+    unique_id: str, source_name: str | None, table_name: str | None, status: str | None
+) -> str:
     """The line dbt Core v1 logs for a freshness result; any status but pass, warn or error is ``ERROR``."""
-    return f"{_FRESHNESS_LOG_STATUS.get(status or '', 'ERROR')} freshness of {source_name}.{table_name}"
+    name = f"{source_name}.{table_name}" if source_name and table_name else unique_id
+    return f"{_FRESHNESS_LOG_STATUS.get(status or '', 'ERROR')} freshness of {name}"
 
 
 def generate_run_event(

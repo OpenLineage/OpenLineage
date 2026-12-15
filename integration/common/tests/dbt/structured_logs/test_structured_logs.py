@@ -2855,25 +2855,30 @@ def test_random_log_directory_is_removed(monkeypatch, tmp_path):
     assert not Path(processor.dbt_log_dirname).exists()
 
 
-@mock.patch("openlineage.common.provider.dbt.structured_logs.DbtStructuredLogsProcessor._run_dbt_command")
-def test_source_freshness_events_from_structured_logs(mock_dbt_run_command):
-    fixture_dir = Path(CURRENT_DIR).parent / "source_freshness"
+SOURCE_FRESHNESS_DIR = Path(CURRENT_DIR).parent / "source_freshness"
 
-    def logs():
-        processor.received_dbt_command_completed = True
-        return (fixture_dir / "logs" / "source_freshness_logs.jsonl").read_text().splitlines()
 
-    mock_dbt_run_command.side_effect = logs
-    processor = DbtStructuredLogsProcessor(
-        producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
-        job_namespace="dbt-test-namespace",
-        project_dir=CURRENT_DIR,
-        target="duckdb",
-        dbt_command_line=["dbt", "source", "freshness"],
-    )
-    processor.manifest_path = str(fixture_dir / "target" / "manifest.json")
+def _replay_source_freshness_logs(manifest_path: Path) -> list[dict]:
+    with mock.patch.object(DbtStructuredLogsProcessor, "_run_dbt_command") as run_dbt_command:
+        processor = DbtStructuredLogsProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="dbt-test-namespace",
+            project_dir=CURRENT_DIR,
+            target="duckdb",
+            dbt_command_line=["dbt", "source", "freshness"],
+        )
 
-    events = [ol_event_to_dict(event) for event in processor.parse()]
+        def logs():
+            processor.received_dbt_command_completed = True
+            return (SOURCE_FRESHNESS_DIR / "logs" / "source_freshness_logs.jsonl").read_text().splitlines()
+
+        run_dbt_command.side_effect = logs
+        processor.manifest_path = str(manifest_path)
+        return [ol_event_to_dict(event) for event in processor.parse()]
+
+
+def test_source_freshness_events_from_structured_logs():
+    events = _replay_source_freshness_logs(SOURCE_FRESHNESS_DIR / "target" / "manifest.json")
 
     source_events = [event for event in events if event["job"]["facets"]["jobType"]["jobType"] == "FRESHNESS"]
     by_source = {}
@@ -3101,3 +3106,16 @@ class TestCompiledTestSql:
         assert facet is not None
         assert facet.tests[0].content is None
         assert facet.tests[0].contentType is None
+
+
+def test_source_freshness_without_manifest_names_a_stale_source_by_its_unique_id(tmp_path):
+    events = _replay_source_freshness_logs(tmp_path / "manifest.json")
+
+    [end] = [
+        event
+        for event in events
+        if event["job"]["name"] == "source.otel_jaffle.raw.orders_error" and event["eventType"] != "START"
+    ]
+    assert end["run"]["facets"]["errorMessage"]["message"] == (
+        "ERROR STALE freshness of source.otel_jaffle.raw.orders_error"
+    )

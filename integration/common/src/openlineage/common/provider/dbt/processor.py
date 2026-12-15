@@ -530,7 +530,9 @@ class DbtArtifactProcessor:
             succeeded = status in ("pass", "warn")
             if not succeeded:
                 end_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
-                    message=source_freshness_message(source.get("source_name"), source.get("name"), status),
+                    message=source_freshness_message(
+                        unique_id, source.get("source_name"), source.get("name"), status
+                    ),
                     programmingLanguage="sql",
                 )
             start = RunEvent(

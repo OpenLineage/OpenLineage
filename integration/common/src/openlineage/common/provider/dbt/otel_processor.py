@@ -982,7 +982,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
         metadata = self._node_metadata(record.unique_id or "")
         source_name = metadata.get("source_name") or record.attributes.get("source_name")
         table_name = metadata.get("name") or record.attributes.get("name")
-        return source_freshness_message(source_name, table_name, status)
+        return source_freshness_message(record.unique_id or "", source_name, table_name, status)
 
     def _test_failure_message(self, unique_id: str, failing_rows: int | None, test_detail: dict) -> str:
         """The message dbt Core v1 gives a failed test, which dbt Core v2 telemetry doesn't carry."""

@@ -549,7 +549,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             if resource_type == "source" and not error_message:
                 source = self._node_metadata(node_unique_id)
                 error_message = source_freshness_message(
-                    source.get("source_name"), source.get("name"), node_status
+                    node_unique_id, source.get("source_name"), source.get("name"), node_status
                 )
             run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
                 message=error_message, programmingLanguage="sql"
