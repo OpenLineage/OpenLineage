@@ -51,7 +51,7 @@ public class DataSourceV2RelationInputOnStartDatasetBuilder
 
   @Override
   public List<OpenLineage.InputDataset> apply(DataSourceV2Relation relation) {
-    return DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
+    return DataSourceV2RelationDatasetExtractor.extractIncludingLoadedVersionFacet(
         factory, context, relation);
   }
 }

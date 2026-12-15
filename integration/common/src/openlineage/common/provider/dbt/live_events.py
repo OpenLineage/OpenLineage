@@ -26,7 +26,15 @@ from openlineage.common.provider.dbt.facets import (
     ParentRunMetadata,
 )
 from openlineage.common.provider.dbt.local import DbtLocalArtifactProcessor
-from openlineage.common.provider.dbt.processor import ModelNode, expected_from_test_config
+from openlineage.common.provider.dbt.processor import (
+    Adapter,
+    ModelNode,
+    dbt_test_content,
+    dbt_test_params,
+    dbt_test_severity,
+    dbt_test_type,
+    expected_from_test_config,
+)
 from openlineage.common.provider.dbt.utils import (
     __version__ as openlineage_version,
 )
@@ -170,6 +178,18 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
     def invocation_id(self) -> str | None:
         return self._dbt_invocation_id
 
+    def _written_by_this_invocation(self, artifact: dict) -> bool:
+        """Whether a dbt artifact comes from this dbt invocation, going by the invocation_id dbt stamps on it.
+
+        dbt rewrites its artifacts on every invocation, so one with another invocation_id was left by an
+        earlier run. When either id is unknown there is nothing to tell them apart, so it counts as this one.
+        """
+        written_by = (artifact.get("metadata") or {}).get("invocation_id")
+        if not written_by or not self.invocation_id:
+            return True
+        # dbt Core v2 trace ids, used when its invocation_id is missing, are the same UUID without dashes.
+        return written_by.replace("-", "").lower() == self.invocation_id.replace("-", "").lower()
+
     @cached_property
     def profile(self):
         profile_dict = self.load_yaml_with_jinja(
@@ -186,66 +206,56 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
 
     @handle_keyerror
     def _get_attached_datasets(self, test_node_id: str) -> list[Dataset]:
-        """
-        Gets the input datasets the data test is attached to.
-
-        For generic tests, returns the single dataset referenced by attached_node.
-        For singular tests (no attached_node), returns all parent datasets from
-        parent_map — these are models/sources referenced via ref() and source()
-        in the singular test's SQL.
-        """
-        test_node = self._manifest_entry(test_node_id)
-        attached_node_id = test_node.get("attached_node")
-        if attached_node_id:
-            attached_model_node = self._get_model_node(attached_node_id)
-            if attached_model_node:
-                return [self.node_to_dataset(node=attached_model_node, has_facets=True)]
-            return []
-        # Singular test: use parent_map to find all referenced models/sources
+        """The datasets a data test checks, picked by ``_tested_node_ids``."""
+        tested_node_ids = self._tested_node_ids(
+            test_node_id, self._manifest_entry(test_node_id), self.compiled_manifest.get("parent_map") or {}
+        )
         return [
             self.node_to_dataset(node=model_node, has_facets=True)
-            for model_node in self._get_model_inputs(test_node_id)
+            for node_id in tested_node_ids
+            if (model_node := self._get_model_node(node_id)) is not None
         ]
 
     @handle_keyerror
     def _get_assertion(
-        self, node_id: str, success: bool, num_failures: int | None = None
+        self,
+        node_id: str,
+        success: bool,
+        num_failures: int | None = None,
+        compiled_sql: str | None = None,
     ) -> dq.Assertion | None:
+        """The assertion of a data test; ``compiled_sql`` is the SQL it ran, when captured during the run."""
         manifest_test_node = self.compiled_manifest["nodes"][node_id]
-        test_metadata = manifest_test_node.get("test_metadata")
-        if test_metadata:
-            name = test_metadata["name"]
-            column = get_from_nullable_chain(test_metadata, ["kwargs", "column_name"])
-        else:
-            # Singular test — no test_metadata, use node name directly
-            name = manifest_test_node["name"]
-            column = None
-
-        config = manifest_test_node.get("config", {})
-
-        # Extract severity, normalize to lowercase
-        severity = config.get("severity")
-        if severity:
-            severity = severity.lower()
+        config = manifest_test_node.get("config") or {}
+        severity = dbt_test_severity(manifest_test_node)
 
         actual = str(num_failures) if num_failures is not None else None
         expected = expected_from_test_config(config, severity) if num_failures is not None else None
 
-        return dq.Assertion(
-            assertion=name,
-            name=manifest_test_node.get("name"),
+        assertion = dq.Assertion(
+            assertion=dbt_test_type(manifest_test_node),
+            # The unique_id stands in for a name, as in the test facet, so both facets join on it.
+            name=manifest_test_node.get("name") or node_id,
             success=success,
-            column=column,
+            column=get_from_nullable_chain(manifest_test_node, ["test_metadata", "kwargs", "column_name"])
+            or manifest_test_node.get("column_name"),
             severity=severity,
             actual=actual,
             expected=expected,
+            description=manifest_test_node.get("description") or None,
+            content=compiled_sql or dbt_test_content(manifest_test_node),
         )
+        if assertion.content:
+            assertion.contentType = "sql"
+        if params := dbt_test_params(manifest_test_node):
+            assertion.params = params
+        return assertion
 
     def _test_datasets_with_assertion(
-        self, test_node_id: str, success: bool, num_failures: int | None
+        self, test_node_id: str, success: bool, num_failures: int | None, compiled_sql: str | None = None
     ) -> list[InputDataset] | None:
         """The datasets a data test checks, each with the test's assertion; None when it has no assertion."""
-        assertion = self._get_assertion(test_node_id, success, num_failures)
+        assertion = self._get_assertion(test_node_id, success, num_failures, compiled_sql)
         if assertion is None:
             return None
         assertion_facet = dq.DataQualityAssertionsDatasetFacet(assertions=[assertion])
@@ -259,24 +269,30 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         ]
 
     def _singular_test_facet(
-        self, test_node_id: str, success: bool, num_failures: int | None
+        self, test_node_id: str, success: bool, num_failures: int | None, compiled_sql: str | None = None
     ) -> test_run.TestRunFacet | None:
         """The test facet of a singular test (a plain SQL file).
 
         Generic tests (not_null, unique, etc.) have test_metadata and are covered by the dataQualityAssertions
-        facet on the dataset they check.
+        facet on the dataset they check. ``compiled_sql`` is the SQL the test ran, when captured during the
+        run.
         """
         test_node = self._node_metadata(test_node_id)
-        if test_node.get("test_metadata") is not None:
+        # Without its manifest entry a generic test can't be told from a singular one.
+        if not test_node or test_node.get("test_metadata") is not None:
             return None
         config = test_node.get("config") or {}
-        severity = (config.get("severity") or "error").lower()
+        severity = dbt_test_severity(test_node)
         test_execution = test_run.TestExecution(
-            name=test_node_id, status="pass" if success else "fail", severity=severity
+            # A singular test's unique_id is the job name of its run and is in the dbt_node job facet.
+            name=test_node.get("name") or test_node_id,
+            status="pass" if success else "fail",
+            severity=severity,
+            type=dbt_test_type(test_node),
+            content=compiled_sql or dbt_test_content(test_node),
         )
-        test_execution.type = "singular"
-        test_execution.content = test_node.get("compiled_code") or test_node.get("raw_code")
-        test_execution.contentType = "sql"
+        if test_execution.content:
+            test_execution.contentType = "sql"
         if description := test_node.get("description"):
             test_execution.description = description
         if num_failures is not None:
@@ -374,6 +390,32 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         catalog_node = get_from_nullable_chain(self.catalog, ["nodes", node_id])
         return ModelNode(type=node_type, metadata_node=manifest_node, catalog_node=catalog_node)
 
+    def _get_output_node(self, node_id: str) -> ModelNode | None:
+        """The relation a node writes, or ``None`` when it writes none.
+
+        A dbt-polars data test writes a relation only when it stores its failures. Its
+        manifest ``database`` is the default catalog, which may not be one lineage supports,
+        so it must not be resolved when nothing is written there.
+        """
+        node = self._get_model_node(node_id)
+        if node is not None and self._is_polars_test_without_relation(node_id, node.metadata_node):
+            return None
+        return node
+
+    def _is_polars_test_without_relation(self, node_id: str, metadata: dict) -> bool:
+        if self.adapter_type != Adapter.POLARS or not node_id.startswith("test."):
+            return False
+        config = metadata.get("config") or {}
+        if store_failures_as := config.get("store_failures_as"):
+            return store_failures_as == "ephemeral"
+        if config.get("store_failures") is not None:
+            return not config["store_failures"]
+        # Neither is configured: dbt's should_store_failures() falls back to the global flag.
+        return not (
+            "--store-failures" in self.dbt_command_line
+            or os.environ.get("DBT_STORE_FAILURES", "").lower() in ("1", "true", "yes")
+        )
+
     @handle_keyerror
     def _get_node_tags(self, node_id: str) -> list[str]:
         """
@@ -408,7 +450,8 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         """
         succeeded = event_type == RunState.COMPLETE
         inputs = []
-        for model_input in self._node_inputs(node_id):
+        model_inputs = self._node_inputs(node_id)
+        for model_input in model_inputs:
             input_dataset = self.node_to_dataset(node=model_input, has_facets=True)
             if succeeded:
                 input_dataset.facets.update(  # type: ignore[union-attr]
@@ -426,7 +469,9 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
                     or output_node.metadata_node.get("compiled_sql")
                 )
                 if compiled_sql and (
-                    column_lineage := self.get_column_lineage(output_dataset.namespace, compiled_sql)
+                    column_lineage := self.get_column_lineage(
+                        output_dataset.namespace, compiled_sql, model_inputs
+                    )
                 ):
                     output_dataset.facets["columnLineage"] = column_lineage  # type: ignore[index]
             if succeeded:

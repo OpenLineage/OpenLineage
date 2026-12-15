@@ -26,7 +26,7 @@ ext {
     isReleaseVersion = !version.endsWith('-SNAPSHOT')
     assertjVersion = '3.27.7'
     jacksonVersion = "2.18.11"
-    junit5Version = '5.14.4'
+    junit5Version = '5.14.5'
     lombokVersion = '1.18.48'
     scalaLibraryVersion = '2.12.20'
     mockitoVersion = '5.14.1'
@@ -76,7 +76,7 @@ dependencies {
     testImplementation "org.testcontainers:mockserver:${testcontainersVersion}"
     testImplementation "org.testcontainers:junit-jupiter:${testcontainersVersion}"
     testImplementation 'org.mock-server:mockserver-client-java:5.15.0'
-    testImplementation group: 'org.awaitility', name: 'awaitility', version: '4.3.0'
+    testImplementation group: 'org.awaitility', name: 'awaitility', version: '4.4.0'
 
     testAnnotationProcessor "org.projectlombok:lombok:${lombokVersion}"
 }

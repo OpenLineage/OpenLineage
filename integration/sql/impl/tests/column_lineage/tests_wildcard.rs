@@ -463,8 +463,8 @@ fn test_qualified_star_quoted_qualifier_skips_unquoted_alias_in_postgres() {
 
 // Wildcards over CTEs. A CTE named in FROM offers its output columns to the
 // wildcard the same way a derived table does, so the cases below mirror the
-// derived-table ones above. CTEs are looked up by the name as written, so a
-// qualified reference such as `other.d` stays a physical table.
+// derived-table ones above. CTEs are looked up by the dialect's identifier
+// folding, so a qualified reference such as `other.d` stays a physical table.
 
 #[test]
 fn test_star_over_cte() {
@@ -1310,4 +1310,51 @@ fn test_mysql_qualified_wildcard_matches_alias_case_sensitively() {
     )
     .unwrap();
     assert_eq!(output.column_lineage, vec![lineage("b", "t2", "b")]);
+}
+
+#[test]
+fn test_star_over_cte_referenced_in_another_case_snowflake() {
+    // CTE references fold by the dialect's identifier rule, so `orders`
+    // names CTE `Orders` in Snowflake and offers its columns.
+    let output = test_sql_dialect(
+        "WITH Orders AS (SELECT a, b FROM table1) SELECT * FROM orders",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("a", "table1", "a"), lineage("b", "table1", "b")]
+    );
+}
+
+#[test]
+fn test_qualified_star_over_cte_referenced_in_another_case_snowflake() {
+    let output = test_sql_dialect(
+        "WITH Orders AS (SELECT a, b FROM table1) SELECT orders.* FROM orders",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("a", "table1", "a"), lineage("b", "table1", "b")]
+    );
+}
+
+#[test]
+fn test_star_over_quoted_cte_reference_that_does_not_fold_to_the_cte() {
+    // A quoted reference matches exactly in Snowflake, so `"orders"` does
+    // not name CTE `Orders` and offers no columns.
+    let output = test_sql_dialect(
+        "WITH Orders AS (SELECT a, b FROM table1) SELECT * FROM \"orders\"",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(output.column_lineage, vec![]);
+}
+
+#[test]
+fn test_star_over_schema_qualified_name_does_not_offer_cte_columns() {
+    // Only a bare reference can name a CTE; `other.d` is a physical table.
+    let output = test_sql("WITH d AS (SELECT a, b FROM table1) SELECT * FROM other.d").unwrap();
+    assert_eq!(output.column_lineage, vec![]);
 }

@@ -149,7 +149,7 @@
     "outputs": [
       {
         "namespace": "bigquery",
-        "name": "random-gcp-project.dbt_test1.my_first_dbt_model",
+        "name": "random-gcp-project.dbt_test1.my_second_dbt_model",
         "facets": {
           "dataSource": {
             "name": "bigquery",
@@ -161,11 +161,6 @@
                 "name": "id"
               }
             ]
-          }
-        },
-        "outputFacets": {
-          "outputStatistics": {
-            "rowCount": 2
           }
         }
       }

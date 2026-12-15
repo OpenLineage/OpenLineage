@@ -1,0 +1,27 @@
+{#- datamodel-code-generator's TypeAliasAnnotation template, skipping the placeholder root model used to parse the spec -#}
+{%- if class_name != 'ClassToBeSkipped' -%}
+{%- macro get_type_annotation(_field) -%}
+{%- if _field.annotated -%}
+{{ _field.annotated }}
+{%- elif _field.field -%}
+Annotated[{{ _field.type_hint }}, {{ _field.field }}]
+{%- else -%}
+{{ _field.type_hint }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- if fields %}
+{{ class_name }}: TypeAlias = {{ get_type_annotation(fields[0]) }}{% if comment is defined %}  # {{ comment }}{% endif %}
+{%- if description %}
+{{ description | format_docstring }}
+{%- elif fields[0].docstring %}
+{{ fields[0].docstring | format_docstring }}
+{%- endif %}
+{%- else %}
+{{ class_name }}: TypeAlias = {{ base_class }}{% if comment is defined %}  # {{ comment }}{% endif %}
+{%- if description %}
+{{ description | format_docstring }}
+{%- endif %}
+{%- endif %}
+
+{%- endif -%}

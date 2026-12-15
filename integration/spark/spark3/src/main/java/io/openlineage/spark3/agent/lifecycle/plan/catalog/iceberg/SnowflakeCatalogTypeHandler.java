@@ -10,6 +10,7 @@ import static io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg.Iceberg
 
 import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.client.utils.SnowflakeUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.api.OpenLineageContext;
 import java.util.Collections;
 import java.util.Locale;
@@ -18,8 +19,6 @@ import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.spark.sql.SparkSession;
-import org.apache.spark.sql.connector.catalog.Identifier;
-import org.apache.spark.sql.connector.catalog.TableCatalog;
 
 @Slf4j
 class SnowflakeCatalogTypeHandler extends BaseCatalogTypeHandler {
@@ -42,20 +41,16 @@ class SnowflakeCatalogTypeHandler extends BaseCatalogTypeHandler {
 
   @Override
   DatasetIdentifier getPrimaryIdentifier(
-      SparkSession session,
-      Map<String, String> catalogConf,
-      Identifier identifier,
-      TableCatalog tableCatalog) {
+      DatasetIdentifierContext ctx, Map<String, String> catalogConf) {
     // symlink and primary inverted in snowflake
-    DatasetIdentifier symlink =
-        super.getPrimaryIdentifier(session, catalogConf, identifier, tableCatalog);
+    DatasetIdentifier symlink = super.getPrimaryIdentifier(ctx, catalogConf);
     String accountIdentifier =
         SnowflakeUtils.parseAccountIdentifier(catalogConf.get(CatalogProperties.URI));
     log.debug(
         "Getting identifier for Snowflake Iceberg REST catalog, account={}", accountIdentifier);
     String warehouse = catalogConf.getOrDefault(CatalogProperties.WAREHOUSE_LOCATION, "");
-    String fullName =
-        warehouse.isEmpty() ? identifier.toString() : warehouse + "." + identifier.toString();
+    String tableIdentifier = ctx.getIdentifier().toString();
+    String fullName = warehouse.isEmpty() ? tableIdentifier : warehouse + "." + tableIdentifier;
 
     return new DatasetIdentifier(
             fullName.toUpperCase(Locale.ROOT),

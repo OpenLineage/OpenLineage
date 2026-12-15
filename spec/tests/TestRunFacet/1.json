@@ -1,0 +1,42 @@
+{
+  "test": {
+    "tests": [
+      {
+        "name": "not_null_orders_order_id",
+        "status": "pass",
+        "severity": "error",
+        "type": "not_null",
+        "expected": "0",
+        "actual": "0",
+        "content": "select order_id from orders where order_id is null",
+        "contentType": "sql"
+      },
+      {
+        "name": "accepted_values_orders_status",
+        "status": "fail",
+        "severity": "warn",
+        "type": "accepted_values",
+        "expected": "0",
+        "actual": "3",
+        "params": {
+          "values": ["placed", "shipped", "returned"]
+        }
+      },
+      {
+        "name": "assert_no_orphans",
+        "status": "error",
+        "severity": "error",
+        "type": "custom_sql",
+        "description": "Ensures every order references an existing customer."
+      },
+      {
+        "name": "relationships_orders_customer_id",
+        "status": "skip",
+        "severity": "error",
+        "type": "relationships"
+      }
+    ],
+    "_producer": "https://github.com/OpenLineage/OpenLineage/blob/v1-0-0/client",
+    "_schemaURL": "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json#/$defs/TestRunFacet"
+  }
+}
