@@ -103,13 +103,13 @@ Commands other than `run`, `build`, `test`, `seed`, `snapshot`, `retry` and `sou
 `dbt-ol source freshness` sends a START and a COMPLETE or FAIL event for each source it checks. The job is
 named after the source's `unique_id` (for example `source.jaffle_shop.raw.orders`), its `jobType` is
 `FRESHNESS`, and the source table is its input. The `test` run facet of the end event holds the
-result. Its `status` is `pass`, or `fail` with the `severity` `warn` or `error`. Its `actual` is how many
-seconds old the newest record is, and its `params` are the source's `warn_after`, `error_after`, `filter`, and
-`loaded_at_field` or `loaded_at_query`.
+result. Its `status` is `pass`, `fail` with the `severity` `warn` or `error`, or `error` when the check could
+not run. Its `actual` is how many seconds old the newest record is, and its `params` are the source's
+`warn_after`, `error_after`, `filter`, and `loaded_at_field` or `loaded_at_query`.
 
-A check that only warns completes the run. A stale source, or a check whose query fails, fails the run with
-the `errorMessage` that dbt Core v1 logs, such as `ERROR STALE freshness of raw.orders` or
-`ERROR freshness of raw.orders`.
+A check that only warns completes the run. A stale source fails the run with the `errorMessage` that dbt
+Core v1 logs, such as `ERROR STALE freshness of raw.orders`. A check whose query fails fails the run with the
+query's error as its `errorMessage`.
 
 On dbt Core v2, the events are sent while dbt checks the sources, and `dbt-ol freshness` reports the sources
 it checks the same way. With `--consume-structured-logs` on dbt Core v1, the events are sent while dbt checks

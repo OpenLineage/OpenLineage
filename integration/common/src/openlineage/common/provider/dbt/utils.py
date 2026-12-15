@@ -107,6 +107,7 @@ def is_freshness_command(dbt_command_line: list[str]) -> bool:
     return get_dbt_command(dbt_command_line) in FRESHNESS_COMMANDS
 
 
+_FRESHNESS_TEST_STATUS = {"pass": "pass", "warn": "fail", "error": "fail"}
 _FRESHNESS_SEVERITY = {"warn": "warn", "error": "error"}
 _FRESHNESS_LOG_STATUS = {"pass": "PASS", "warn": "WARN", "error": "ERROR STALE"}
 
@@ -114,13 +115,14 @@ _FRESHNESS_LOG_STATUS = {"pass": "PASS", "warn": "WARN", "error": "ERROR STALE"}
 def source_freshness_test(
     unique_id: str, source: dict, status: str | None, age_seconds: str | float | None
 ) -> test_run.TestExecution:
-    """A source's freshness check as a test; ``status`` is dbt Core v1's ``pass``, ``warn`` or ``error``.
+    """A source's freshness check as a test; ``status`` is the result dbt Core v1 reports for it.
 
-    A warned or stale check fails with its threshold as severity. ``source`` is the manifest entry.
+    A warned or stale check fails with its threshold as severity, and a check that could not run errors.
+    ``source`` is the manifest entry.
     """
     test_execution = test_run.TestExecution(
         name=unique_id,
-        status="pass" if status == "pass" else "fail",
+        status=_FRESHNESS_TEST_STATUS.get(status or "", "error"),
         severity=_FRESHNESS_SEVERITY.get(status or ""),
     )
     test_execution.type = "freshness"

@@ -1243,6 +1243,22 @@ def test_is_freshness_command(command_line, expected):
 
 
 @pytest.mark.parametrize(
+    "status, test_status, severity",
+    [
+        ("pass", "pass", None),
+        ("warn", "fail", "warn"),
+        ("error", "fail", "error"),
+        ("runtime error", "error", None),
+        (None, "error", None),
+    ],
+)
+def test_source_freshness_test_status(status, test_status, severity):
+    test = source_freshness_test("source.shop.raw.orders", {}, status, None)
+
+    assert (test.status, test.severity) == (test_status, severity)
+
+
+@pytest.mark.parametrize(
     "source",
     [
         {"loaded_at_query": "select max(loaded_at) from raw.orders"},

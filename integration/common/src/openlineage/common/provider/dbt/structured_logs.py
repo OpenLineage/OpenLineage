@@ -563,7 +563,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         outputs: list = []
         if resource_type == "source":
             inputs = self._source_datasets(node_unique_id)
-            if node_status in ("pass", "warn", "error"):
+            if node_status in ("pass", "warn", "error", "runtime error"):
                 run_facets["test"] = test_run.TestRunFacet(
                     tests=[
                         source_freshness_test(

@@ -1134,7 +1134,17 @@ def test_source_freshness_check_that_could_not_run_fails_with_the_query_error():
     assert [event["eventType"] for event in events] == ["START", "FAIL"]
     assert dataset_names(events[-1]["inputs"]) == ["raw_orders"]
     assert "Binder Error" in events[-1]["run"]["facets"]["errorMessage"]["message"]
-    assert "test" not in events[-1]["run"]["facets"]
+    [test] = events[-1]["run"]["facets"]["test"]["tests"]
+    assert test["name"] == "source.otel_jaffle.raw.orders_broken"
+    assert test["type"] == "freshness"
+    assert test["status"] == "error"
+    assert test["severity"] is None
+    assert test.get("actual") is None
+    assert test["params"] == {
+        "warn_after": {"count": 1, "period": "hour"},
+        "error_after": {"count": 1, "period": "day"},
+        "loaded_at_field": "no_such_column",
+    }
 
 
 def test_source_freshness_queries_are_sql_runs_of_their_source():

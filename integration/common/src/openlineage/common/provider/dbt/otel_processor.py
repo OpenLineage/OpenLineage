@@ -956,6 +956,9 @@ class DbtOtelProcessor(DbtLiveProcessor):
             message = self._freshness_result_message(record, status)
         elif outcome == NODE_OUTCOME_SUCCESS or outcome == NODE_OUTCOME_ERROR:
             event_type = RunState.FAIL
+            run_facets["test"] = test_run.TestRunFacet(
+                tests=[source_freshness_test(unique_id, self._node_metadata(unique_id), None, None)]
+            )
             message = (
                 node.error_message
                 or node.failed_query_message

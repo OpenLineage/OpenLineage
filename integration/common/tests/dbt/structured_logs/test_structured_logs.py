@@ -2900,18 +2900,15 @@ def test_source_freshness_events_from_structured_logs():
         "orders_fresh": "COMPLETE",
         "orders_warn": "COMPLETE",
     }
-    tests = {
-        name: end["run"]["facets"]["test"]["tests"][0]
-        for name, end in ends.items()
-        if name != "orders_broken"
-    }
+    tests = {name: end["run"]["facets"]["test"]["tests"][0] for name, end in ends.items()}
     assert {name: (test["status"], test["severity"], test["actual"]) for name, test in tests.items()} == {
+        "orders_broken": ("error", None, None),
         "orders_error": ("fail", "error", None),
         "orders_fresh": ("pass", None, None),
         "orders_warn": ("fail", "warn", None),
     }
     assert tests["orders_warn"]["params"]["loaded_at_field"] == "current_timestamp - interval 2 hour"
-    assert "test" not in ends["orders_broken"]["run"]["facets"]
+    assert tests["orders_broken"]["params"]["loaded_at_field"] == "no_such_column"
     assert ends["orders_error"]["run"]["facets"]["errorMessage"]["message"] == (
         "ERROR STALE freshness of raw.orders_error"
     )
