@@ -53,17 +53,8 @@ impl Visit for With {
             let frame = context.pop_frame();
             let alias_columns = &cte.alias.columns;
             // The output names in projection order, after the CTE's own
-            // column list has renamed the leading positions. A scalar
-            // subquery in the projection registers under its inner
-            // column's name rather than its position's, so the recorded
-            // columns cannot be bound by position at a reference either;
-            // record no order then, as for a `*` projection.
-            let output_names = if projection_contains_subquery(&cte.query) {
-                None
-            } else {
-                derived_output_names(&cte.query)
-            }
-            .map(|names| {
+            // column list has renamed the leading positions.
+            let output_names = derived_output_names(&cte.query).map(|names| {
                 names
                     .into_iter()
                     .enumerate()
@@ -136,17 +127,7 @@ impl Visit for With {
                 // or a repeated output name cannot be split by position -
                 // the columns keep names the CTE does not output, so none
                 // are offered to a wildcard.
-                // A bare scalar subquery in the projection registers
-                // under its inner column's name, which may not be an
-                // output of the CTE and may pool with a real output of
-                // that name, so none of the columns are offered to a
-                // wildcard; explicit references still resolve through
-                // the frame collected below, as for a refused fold.
-                if folded
-                    && alias_list_applied
-                    && !permuted_recursive_branch
-                    && !projection_contains_subquery(&cte.query)
-                {
+                if folded && alias_list_applied && !permuted_recursive_branch {
                     for (column, ancestors) in &f.column_ancestry {
                         columns
                             .entry(column.name.clone())
@@ -298,18 +279,13 @@ impl Visit for TableFactor {
                     {
                         frame.column_ancestry.clear();
                     }
-                    if !folded || projection_contains_subquery(subquery) {
-                        // As in the CTE path: a bare scalar subquery
-                        // registers under its inner column's name and
-                        // can pool with a real output, so the columns
-                        // are withheld from wildcard expansion while
-                        // explicit references still resolve.
+                    if !folded {
                         frame.withhold_wildcard_columns();
                     }
                     let table = context.table_meta(vec![alias.name.clone()]);
                     context.collect_with_table(frame, table);
                 } else {
-                    if !folded || projection_contains_subquery(subquery) {
+                    if !folded {
                         frame.withhold_wildcard_columns();
                     }
                     context.collect(frame);
@@ -353,11 +329,6 @@ impl Visit for TableFactor {
 }
 
 /// Whether an expression is a scalar subquery, possibly parenthesised.
-/// Visited bare - as a whole projection, say - its selected columns
-/// register in the enclosing frame under their inner names. That is the
-/// long-standing behaviour for a scalar projection, and the wildcard
-/// offer withholds such a projection's columns instead (see
-/// [`projection_contains_subquery`]).
 fn is_scalar_subquery(expr: &Expr) -> bool {
     match expr {
         Expr::Subquery(_) => true,
@@ -375,8 +346,7 @@ fn is_scalar_subquery(expr: &Expr) -> bool {
 /// still count as inputs, and the enclosing expression's other operands
 /// still contribute to the enclosing column. Every composite arm of
 /// `Expr::visit` (and the function and window visits) goes through
-/// here for its child expressions, which is what makes
-/// [`expr_contains_subquery`] a bare-subquery test. The exception is a
+/// here for its child expressions. The exception is a
 /// join condition: its frame is already withheld from wildcard
 /// expansion, and explicit references resolve through the ancestry it
 /// pools, so operands there keep registering as they did before.
@@ -386,6 +356,43 @@ fn visit_operand(expr: &Expr, context: &mut Context) -> Result<()> {
     } else {
         expr.visit(context)
     }
+}
+
+/// Visits a projection expression, whose output column is the current
+/// column context. A bare scalar subquery projection is visited in
+/// its own frame: visited directly, its selected columns would
+/// register in the enclosing frame under their inner names, pooling
+/// into an outer column of the same name or reporting a phantom
+/// output column the query does not have. Instead the union of the
+/// frame's ancestors - a scalar subquery has one output column, so
+/// every ancestor in the frame belongs to it - is registered under
+/// the outer column's name, and the frame's dependencies carry up.
+/// That keeps the lineage a scalar projection has always reported
+/// (`(SELECT orders.id FROM helper) AS id` traces id to orders.id)
+/// without the inner name ever reaching the enclosing frame.
+fn visit_projection_expr(expr: &Expr, context: &mut Context) -> Result<()> {
+    if !is_scalar_subquery(expr) {
+        return expr.visit(context);
+    }
+    let Some(outer) = context.column_context().clone() else {
+        return visit_isolated(context, |ctx| expr.visit(ctx));
+    };
+    context.push_frame();
+    let result = expr.visit(context);
+    let mut frame = context.pop_frame().unwrap();
+    result?;
+    let ancestors: HashSet<ColumnMeta> = frame
+        .column_ancestry
+        .drain()
+        .filter(|(column, _)| !frame.wildcard_withheld.contains(column))
+        .flat_map(|(_, ancestors)| ancestors)
+        .collect();
+    frame.wildcard_withheld.clear();
+    if !ancestors.is_empty() {
+        frame.column_ancestry.insert(outer, ancestors);
+    }
+    context.collect(frame);
+    Ok(())
 }
 
 /// Process expression in case where we want to extract lineage (for eg. in subqueries)
@@ -1034,11 +1041,11 @@ fn visit_select_clauses(
                     )),
                     _ => context.set_unnamed_column_context(),
                 };
-                expr.visit(context)?;
+                visit_projection_expr(expr, context)?;
             }
             SelectItem::ExprWithAlias { expr, alias } => {
                 context.set_column_context(Some(ColumnMeta::new(alias.value.clone(), None)));
-                expr.visit(context)?;
+                visit_projection_expr(expr, context)?;
             }
             SelectItem::Wildcard(options) => {
                 context.add_wildcard_lineage(tables_frame, None, options);
@@ -1072,9 +1079,35 @@ impl Visit for SetExpr {
         match self {
             SetExpr::Select(select) => select.visit(context),
             SetExpr::Values(values) => {
+                // A VALUES position has no name of its own, so a bare
+                // scalar subquery there registers under a generated
+                // name for its position, shared across rows, as an
+                // unaliased expression projection does - not under
+                // the subquery's inner column name.
+                let mut generated: Vec<Option<ColumnMeta>> = Vec::new();
                 for row in &values.rows {
-                    for expression in row.iter() {
-                        expression.visit(context)?;
+                    for (position, expression) in row.iter().enumerate() {
+                        if is_scalar_subquery(expression) {
+                            if generated.len() <= position {
+                                generated.resize(position + 1, None);
+                            }
+                            let previous = context.column_context().clone();
+                            let outer = match &generated[position] {
+                                Some(outer) => outer.clone(),
+                                None => {
+                                    context.set_unnamed_column_context();
+                                    let outer = context.column_context().clone().unwrap();
+                                    generated[position] = Some(outer.clone());
+                                    outer
+                                }
+                            };
+                            context.set_column_context(Some(outer));
+                            let result = visit_projection_expr(expression, context);
+                            context.set_column_context(previous);
+                            result?;
+                        } else {
+                            expression.visit(context)?;
+                        }
                     }
                 }
                 Ok(())
@@ -1474,49 +1507,6 @@ fn is_generated_output_name(name: &Option<String>) -> bool {
     matches!(name, Some(name) if generated_column_index(name).is_some())
 }
 
-/// Whether any projection of a query is a bare scalar subquery, whose
-/// selected columns register in the query's own frame under their inner
-/// names rather than the projection's output name. A subquery nested
-/// inside a larger expression - a comparison, a function argument,
-/// `EXISTS`, `IN`, `ANY`/`ALL` - is visited isolated and registers
-/// nothing there, so it does not count; neither do subqueries in other
-/// clauses, which are isolated or collected under their own origin.
-fn projection_contains_subquery(query: &Query) -> bool {
-    fn body_contains(body: &SetExpr) -> bool {
-        match body {
-            SetExpr::Select(select) => select.projection.iter().any(|item| match item {
-                SelectItem::UnnamedExpr(expr)
-                | SelectItem::ExprWithAlias { expr, .. }
-                | SelectItem::ExprWithAliases { expr, .. } => expr_contains_subquery(expr),
-                SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..) => false,
-            }),
-            SetExpr::Query(query) => projection_contains_subquery(query),
-            SetExpr::SetOperation { left, right, .. } => {
-                body_contains(left) || body_contains(right)
-            }
-            // A VALUES row is a projection of its expressions, so a
-            // bare scalar subquery there registers the same way.
-            SetExpr::Values(values) => values
-                .rows
-                .iter()
-                .flat_map(|row| row.iter())
-                .any(expr_contains_subquery),
-            _ => false,
-        }
-    }
-
-    body_contains(&query.body)
-}
-
-/// Whether an expression's selected columns register in the enclosing
-/// frame; see [`projection_contains_subquery`]. Only a bare scalar
-/// subquery does: every composite expression visits its operands
-/// through [`visit_operand`], which isolates a subquery operand, and a
-/// function over a subquery isolates it in the function visit.
-fn expr_contains_subquery(expr: &Expr) -> bool {
-    is_scalar_subquery(expr)
-}
-
 /// Renames a derived table's output columns according to a column alias
 /// list (`AS d(x, y)`), which binds by position: the first alias renames
 /// the subquery's first output column, and so on. Outputs that carry no
@@ -1528,14 +1518,6 @@ fn apply_column_alias_list(
     subquery: &Query,
     columns: &[TableAliasColumnDef],
 ) -> bool {
-    // A scalar subquery in the projection registers under its inner
-    // column's name, not its position's, and pools with a real output
-    // of that name when one exists; the frame keys then cannot be
-    // attributed to positions. Refuse the binding rather than report
-    // pooled ancestors under an alias.
-    if projection_contains_subquery(subquery) {
-        return false;
-    }
     let Some(names) = derived_output_names(subquery) else {
         return false;
     };
@@ -1596,9 +1578,8 @@ fn apply_column_alias_list(
         }
     }
     // A position whose projection is an unaliased expression is keyed in
-    // the frame under a name that is not an output name - a generated
-    // name (`_0`, `_1`, ...) for most expressions, the inner column's
-    // name for a scalar subquery - so the loop above cannot bind it.
+    // the frame under a generated name (`_0`, `_1`, ...) rather than an
+    // output name, so the loop above cannot bind it.
     // The entries such positions leave are exactly the unrenamed,
     // origin-less entries whose names are not output names of the body.
     // Generated entries are registered in projection order, so when

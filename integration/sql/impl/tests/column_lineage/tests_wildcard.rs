@@ -1222,22 +1222,27 @@ fn test_cte_reference_partial_list_with_generated_name_collision_beyond_range() 
 }
 
 #[test]
-fn test_derived_table_column_list_with_scalar_subquery_offers_nothing() {
-    // A scalar subquery projection is registered under its inner
-    // column's name rather than a generated one, and pools with a real
-    // output of that name when one exists, so a column list over a
-    // projection containing one cannot be bound by position.
+fn test_derived_table_column_list_with_scalar_subquery_binds() {
+    // A bare scalar subquery projection registers under a generated
+    // name like any other unaliased expression, so the column list
+    // binds it by position.
     let output =
         test_sql("SELECT * FROM (SELECT (SELECT a FROM t2), b FROM t1) AS d(p, q)").unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("p", "t2", "a"), lineage("q", "t1", "b")]
+    );
 }
 
 #[test]
-fn test_cte_reference_column_list_with_scalar_subquery_offers_nothing() {
+fn test_cte_reference_column_list_with_scalar_subquery_binds() {
     let output =
         test_sql("WITH d AS (SELECT (SELECT a FROM t2), b FROM t1) SELECT * FROM d AS x(p, q)")
             .unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("p", "t2", "a"), lineage("q", "t1", "b")]
+    );
 }
 
 #[test]
@@ -1500,27 +1505,36 @@ fn test_forward_cte_reference_star_offers_no_outer_columns() {
 }
 
 #[test]
-fn test_derived_column_list_with_colliding_scalar_subquery_offers_nothing() {
-    // The scalar subquery registers under its inner name a, pooling
-    // with the real a output, so the positions cannot be bound.
+fn test_derived_column_list_with_colliding_scalar_subquery_binds() {
+    // The scalar subquery's inner name a does not pool with the real
+    // a output: each position binds to its own ancestors.
     let output =
         test_sql("SELECT * FROM (SELECT (SELECT a FROM t2), a FROM t1) AS d(p, q)").unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("p", "t2", "a"), lineage("q", "t1", "a")]
+    );
 }
 
 #[test]
-fn test_cte_definition_column_list_with_colliding_scalar_subquery_offers_nothing() {
+fn test_cte_definition_column_list_with_colliding_scalar_subquery_binds() {
     let output =
         test_sql("WITH d(p, q) AS (SELECT (SELECT a FROM t2), a FROM t1) SELECT * FROM d").unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("p", "t2", "a"), lineage("q", "t1", "a")]
+    );
 }
 
 #[test]
-fn test_cte_reference_column_list_with_colliding_scalar_subquery_offers_nothing() {
+fn test_cte_reference_column_list_with_colliding_scalar_subquery_binds() {
     let output =
         test_sql("WITH d AS (SELECT (SELECT a FROM t2), a FROM t1) SELECT * FROM d AS x(p, q)")
             .unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("p", "t2", "a"), lineage("q", "t1", "a")]
+    );
 }
 
 #[test]
@@ -1553,49 +1567,126 @@ fn test_forward_cte_reference_with_differing_outer_case() {
 }
 
 #[test]
-fn test_star_over_derived_table_with_scalar_subquery_projection_offers_nothing() {
-    // The scalar subquery registers under its inner column's name b,
-    // which is not an output of d (a is), so no column of d can be
-    // offered to a wildcard soundly.
+fn test_star_over_derived_table_with_scalar_subquery_projection_offers_columns() {
+    // The scalar subquery's ancestors register under its output name
+    // a, not its inner column's name b, so a is offered as usual.
     let output = test_sql("SELECT * FROM (SELECT (SELECT b FROM t3) AS a FROM t1) d").unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(output.column_lineage, vec![lineage("a", "t3", "b")]);
 }
 
 #[test]
-fn test_star_over_derived_table_with_colliding_scalar_subquery_offers_nothing() {
-    // The scalar subquery's b pools with the real b output, so b would
-    // gain t3.b as a wrong ancestor; withhold the whole offer.
+fn test_star_over_derived_table_with_colliding_scalar_subquery_offers_columns() {
+    // The scalar subquery's inner b does not pool with the real b
+    // output: a traces to t3 and b to t1.
     let output = test_sql("SELECT * FROM (SELECT (SELECT b FROM t3) AS a, b FROM t1) d").unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("a", "t3", "b"), lineage("b", "t1", "b")]
+    );
 }
 
 #[test]
-fn test_star_over_cte_with_colliding_scalar_subquery_offers_nothing() {
+fn test_star_over_cte_with_colliding_scalar_subquery_offers_columns() {
     let output =
         test_sql("WITH c AS (SELECT (SELECT b FROM t3) AS a, b FROM t1) SELECT * FROM c").unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("a", "t3", "b"), lineage("b", "t1", "b")]
+    );
 }
 
 #[test]
-fn test_star_over_set_operation_with_scalar_subquery_offers_nothing() {
-    // The fold would carry the pooled b (and a from the other branch)
-    // into the offer; a scalar subquery in any branch withholds it.
+fn test_star_over_set_operation_with_scalar_subquery_offers_columns() {
+    // Each branch's scalar subquery registers under a, so the fold
+    // carries a and b onto the left branch's names by position.
     let output = test_sql(
         "SELECT * FROM (SELECT (SELECT b FROM t3) AS a, b FROM t1 \
          UNION ALL SELECT x, y FROM t2) d",
     )
     .unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "a".to_string(),
+                },
+                lineage: vec![
+                    ColumnMeta {
+                        origin: Some(table("t2")),
+                        name: "x".to_string(),
+                    },
+                    ColumnMeta {
+                        origin: Some(table("t3")),
+                        name: "b".to_string(),
+                    },
+                ],
+            },
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "b".to_string(),
+                },
+                lineage: vec![
+                    ColumnMeta {
+                        origin: Some(table("t1")),
+                        name: "b".to_string(),
+                    },
+                    ColumnMeta {
+                        origin: Some(table("t2")),
+                        name: "y".to_string(),
+                    },
+                ],
+            },
+        ]
+    );
 }
 
 #[test]
-fn test_star_over_cte_set_operation_with_scalar_subquery_offers_nothing() {
+fn test_star_over_cte_set_operation_with_scalar_subquery_offers_columns() {
     let output = test_sql(
         "WITH c AS (SELECT (SELECT b FROM t3) AS a, b FROM t1 \
          UNION ALL SELECT x, y FROM t2) SELECT * FROM c",
     )
     .unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "a".to_string(),
+                },
+                lineage: vec![
+                    ColumnMeta {
+                        origin: Some(table("t2")),
+                        name: "x".to_string(),
+                    },
+                    ColumnMeta {
+                        origin: Some(table("t3")),
+                        name: "b".to_string(),
+                    },
+                ],
+            },
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "b".to_string(),
+                },
+                lineage: vec![
+                    ColumnMeta {
+                        origin: Some(table("t1")),
+                        name: "b".to_string(),
+                    },
+                    ColumnMeta {
+                        origin: Some(table("t2")),
+                        name: "y".to_string(),
+                    },
+                ],
+            },
+        ]
+    );
 }
 
 #[test]
@@ -1678,8 +1769,7 @@ fn test_star_over_derived_table_with_scalar_subquery_replace_offers_nothing() {
 #[test]
 fn test_star_over_derived_table_with_comparison_subquery_offers_columns() {
     // The comparison's subquery is isolated, so the derived table's
-    // real outputs are offered as usual; only a bare scalar
-    // projection withholds the offer.
+    // real outputs are offered as usual.
     let output = test_sql(
         "SELECT * FROM (SELECT u.id = (SELECT user_id FROM bans LIMIT 1) AS f, \
          u.user_id FROM users u) d",
@@ -1711,13 +1801,13 @@ fn test_derived_column_list_with_comparison_subquery_binds() {
 }
 
 #[test]
-fn test_explicit_reference_survives_scalar_subquery_withhold_derived() {
+fn test_explicit_reference_to_derived_table_with_scalar_subquery() {
     let output = test_sql("SELECT c FROM (SELECT (SELECT b FROM t3) AS a, c FROM t1) d").unwrap();
     assert_eq!(output.column_lineage, vec![lineage("c", "t1", "c")]);
 }
 
 #[test]
-fn test_explicit_reference_survives_scalar_subquery_withhold_cte() {
+fn test_explicit_reference_to_cte_with_scalar_subquery() {
     let output =
         test_sql("WITH d AS (SELECT (SELECT b FROM t3) AS a, c FROM t1) SELECT c FROM d").unwrap();
     assert_eq!(output.column_lineage, vec![lineage("c", "t1", "c")]);
@@ -1736,9 +1826,12 @@ fn test_function_argument_scalar_subquery_adds_no_column() {
 }
 
 #[test]
-fn test_star_over_values_derived_table_with_scalar_subquery_offers_nothing() {
+fn test_star_over_values_derived_table_with_scalar_subquery_offers_generated_column() {
+    // A VALUES position has no name of its own, so the scalar
+    // subquery's ancestors register under a generated name, as an
+    // unaliased expression's do, not under the inner name b.
     let output = test_sql("SELECT * FROM (VALUES ((SELECT b FROM t3))) AS d").unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(output.column_lineage, vec![lineage("_0", "t3", "b")]);
 }
 
 #[test]
@@ -1752,4 +1845,100 @@ fn test_comparison_subquery_inside_join_condition_derived_table_adds_no_column()
     )
     .unwrap();
     assert_eq!(output.column_lineage, vec![lineage("id", "users", "id")]);
+}
+
+#[test]
+fn test_bare_scalar_star_subquery_in_select_list_adds_no_column() {
+    // A bare scalar subquery is a projection, not a predicate operand:
+    // its ancestors belong to f, and its inner user_id must not pool
+    // into the outer user_id.
+    let output = test_sql(
+        "WITH banned AS (SELECT user_id FROM bans) \
+         SELECT u.user_id, (SELECT * FROM banned LIMIT 1) AS f FROM users u",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            lineage("f", "bans", "user_id"),
+            lineage("user_id", "users", "user_id"),
+        ]
+    );
+    assert_eq!(
+        output.table_lineage.in_tables,
+        vec![table("bans"), table("users")]
+    );
+}
+
+#[test]
+fn test_bare_scalar_star_over_derived_table_in_select_list_adds_no_column() {
+    let output =
+        test_sql("SELECT t1.b, (SELECT * FROM (SELECT b FROM t3) x LIMIT 1) AS f FROM t1").unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("b", "t1", "b"), lineage("f", "t3", "b")]
+    );
+    assert_eq!(
+        output.table_lineage.in_tables,
+        vec![table("t1"), table("t3")]
+    );
+}
+
+#[test]
+fn test_bare_scalar_star_subquery_without_collision_adds_no_phantom_column() {
+    // No outer column shares the inner name here, so pooling would
+    // report a phantom user_id output the query does not have.
+    let output = test_sql(
+        "WITH banned AS (SELECT user_id FROM bans) \
+         SELECT u.id, (SELECT * FROM banned LIMIT 1) AS f FROM users u",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            lineage("f", "bans", "user_id"),
+            lineage("id", "users", "id"),
+        ]
+    );
+    assert_eq!(
+        output.table_lineage.in_tables,
+        vec![table("bans"), table("users")]
+    );
+}
+
+#[test]
+fn test_unaliased_bare_scalar_subquery_registers_under_generated_name() {
+    let output = test_sql("SELECT b, (SELECT b FROM t3) FROM t1").unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("_0", "t3", "b"), lineage("b", "t1", "b")]
+    );
+}
+
+#[test]
+fn test_bare_scalar_subquery_does_not_pool_through_two_ctes() {
+    // c's b is t1.b alone; the scalar subquery behind a must not
+    // reach b through d.
+    let output = test_sql(
+        "WITH c AS (SELECT (SELECT b FROM t3) AS a, b FROM t1), \
+         d AS (SELECT b FROM c) SELECT * FROM d",
+    )
+    .unwrap();
+    assert_eq!(output.column_lineage, vec![lineage("b", "t1", "b")]);
+}
+
+#[test]
+fn test_star_over_derived_table_with_correlated_scalar_subquery_offers_columns() {
+    let output = test_sql(
+        "SELECT * FROM (SELECT (SELECT max(x) FROM t2 WHERE t2.k = t1.k) AS m, b FROM t1) d",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("b", "t1", "b"), lineage("m", "t2", "x")]
+    );
+    assert_eq!(
+        output.table_lineage.in_tables,
+        vec![table("t1"), table("t2")]
+    );
 }

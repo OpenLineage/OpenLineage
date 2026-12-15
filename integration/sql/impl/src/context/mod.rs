@@ -1251,10 +1251,9 @@ impl<'a> Context<'a> {
                     }
                 }
                 // A position whose projection is an unaliased expression
-                // is recorded under a name that is not an output name - a
-                // generated name (`_0`, `_1`, ...) for most expressions,
-                // the inner column's name for a scalar subquery - so the
-                // loop above cannot bind it. The recorded columns are
+                // is recorded under a generated name (`_0`, `_1`, ...)
+                // rather than an output name, so the loop above cannot
+                // bind it. The recorded columns are
                 // keyed by name alone, so the candidates are exactly the
                 // unconsumed keys that are not output names. Generated
                 // entries are registered in projection order, so when
