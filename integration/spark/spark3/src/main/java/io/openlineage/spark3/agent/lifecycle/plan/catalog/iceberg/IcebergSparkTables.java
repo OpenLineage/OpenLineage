@@ -25,25 +25,51 @@ final class IcebergSparkTables {
   /** The package of Iceberg's Spark connector tables - {@code SparkTable} and its siblings. */
   static final String ICEBERG_SPARK_SOURCE_PACKAGE = "org.apache.iceberg.spark.source.";
 
+  /** Spark 3.3+ wrapper placed around {@link SparkTable} during row-level MERGE/DELETE/UPDATE. */
+  private static final String ROW_LEVEL_OPERATION_TABLE_CLASS_NAME =
+      "org.apache.spark.sql.connector.write.RowLevelOperationTable";
+
   private static final String TABLE_ACCESSOR = "table";
 
   private IcebergSparkTables() {}
 
   /**
    * Returns the Iceberg table behind a Spark table that belongs to Iceberg's Spark connector, or
-   * empty for any other table. Tables from other packages are rejected without reflection, so a
-   * foreign table that happens to expose a {@code table()} method is never mistaken for Iceberg.
+   * empty for any other table. Tables from other packages are rejected without reflection, except
+   * Spark's {@code RowLevelOperationTable}, which wraps the underlying connector table during
+   * {@code MERGE}, {@code DELETE}, and {@code UPDATE}.
    */
   static Optional<Table> fromIcebergSparkTable(
       org.apache.spark.sql.connector.catalog.Table sparkTable) {
+    if (sparkTable == null) {
+      return Optional.empty();
+    }
     if (sparkTable instanceof SparkTable) {
       return Optional.ofNullable(((SparkTable) sparkTable).table());
     }
-    if (sparkTable == null
-        || !sparkTable.getClass().getName().startsWith(ICEBERG_SPARK_SOURCE_PACKAGE)) {
+    String className = sparkTable.getClass().getName();
+    if (ROW_LEVEL_OPERATION_TABLE_CLASS_NAME.equals(className)) {
+      return unwrapConnectorTable(sparkTable).flatMap(IcebergSparkTables::fromIcebergSparkTable);
+    }
+    if (!className.startsWith(ICEBERG_SPARK_SOURCE_PACKAGE)) {
       return Optional.empty();
     }
     return fromTableAccessor(sparkTable);
+  }
+
+  @SuppressWarnings("PMD.CompareObjectsWithEquals") // guard against self-returning wrapper
+  private static Optional<org.apache.spark.sql.connector.catalog.Table> unwrapConnectorTable(
+      org.apache.spark.sql.connector.catalog.Table wrapper) {
+    try {
+      Method accessor = wrapper.getClass().getMethod(TABLE_ACCESSOR);
+      Object result = accessor.invoke(wrapper);
+      if (result instanceof org.apache.spark.sql.connector.catalog.Table && result != wrapper) {
+        return Optional.of((org.apache.spark.sql.connector.catalog.Table) result);
+      }
+    } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+      log.debug("Failed to unwrap connector table from {}", wrapper.getClass().getName(), e);
+    }
+    return Optional.empty();
   }
 
   /**

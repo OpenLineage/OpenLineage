@@ -64,6 +64,17 @@ Using the legacy Snowflake account locator format (that will create `snowflake:/
 but it forces dataset IDs that won’t match IDs created with the orgname-account_name format.
 If you switch formats later, existing lineage nodes won’t connect to new ones.
 
+Snowflake resolves and stores names for databases, schemas, tables and columns differently depending on how they are
+[expressed in statements](https://docs.snowflake.com/en/sql-reference/identifiers-syntax) (e.g. unquoted vs quoted). The
+representation of names in OpenLineage events should be based on the canonical name that Snowflake stores. Specifically:
+
+- For dataset names, each period-delimited part (database/schema/table) should be in the simplest form it would take in
+  a statement i.e. quoted only if necessary. For example, a table `My Table` in schema `MY_SCHEMA` and in database
+  `MY_DATABASE` would be represented as `MY_DATABASE.MY_SCHEMA."My Table"`. If in doubt, check
+  [Snowflake's `ACCESS_HISTORY` view](https://docs.snowflake.com/en/sql-reference/account-usage/access_history) to see
+  how `objectName` is formed for a given table.
+- For column names, the canonical name should always be used verbatim.
+
 For Microsoft Fabric Warehouse, each workspace has one SQL address, shared by all its warehouses and lakehouses;
 `{database}` is the warehouse or lakehouse name. The same address can be written in several ways, so to make sure
 every tool reports a table under the same name, write the address:

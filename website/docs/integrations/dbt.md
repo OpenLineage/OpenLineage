@@ -115,6 +115,28 @@ Orchestrator Parent Run (Airflow / Cosmos)
 
 ---
 
+## dbt Data Tests
+
+Every processor reports dbt data tests with two standard facets:
+
+* **Dataset Facet — [`dataQualityAssertions`](../spec/facets/dataset-facets/data_quality_assertions.md)**: one assertion per generic or singular test, on the model, source, seed or snapshot the test checks. A singular test's assertion is on every resource it reads. A generic test's is on the node in the manifest's `attached_node`, which picks the tested model for tests with several parents such as `relationships`. dbt leaves `attached_node` empty for tests on sources and manifests before v10 (dbt 1.5) don't have it; the Artifact Processor then uses the test's last parent in the manifest's `parent_map`, so a `relationships` test between two sources may land on the referenced source, while live mode puts it on every parent. The Artifact Processor emits one `<model>.test` (or `<model>.build.test`) job per tested resource, holding all its assertions.
+* **Run Facet — [`test`](../spec/facets/run-facets/test_run.md)**: one entry on the run of each singular test. The Artifact Processor names that run's job with the test's `unique_id`, which is also in its `dbt_node` job facet.
+
+Both facets describe a test the same way:
+
+| Assertion field | `TestExecution` field | Value |
+|---|---|---|
+| `assertion` | `type` | `<package>.<test>` for a generic test, where `<package>` defines it: an installed package (`dbt_utils.accepted_range`) or the project itself (`jaffle_shop.is_even`), whether or not the YAML writes the prefix. dbt Core's tests have no prefix (`not_null`). Package and test names can't contain dots, so the value splits on its first dot. `singular` for singular tests. |
+| `name` | `name` | The test's name in dbt, e.g. `not_null_orders_id` or `assert_positive_amounts`. A singular test's `unique_id` is the job name of its run; generic tests have no run of their own in the Artifact Processor. |
+| `success` | `status` | `true` / `pass` only when dbt reports the test as passed. |
+| `severity` | `severity` | The configured severity in lower case, `error` when not set. |
+| `expected` / `actual` | `expected` / `actual` | The `error_if` (or `warn_if`) threshold, `0` for dbt's default `!= 0`, and the number of failing rows. |
+| `description`, `content` (`contentType: sql`), `params` | same | The test's description, its compiled SQL, and the generic test's arguments. |
+
+:::info Changed in 1.56.0
+Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, generic tests from installed packages or the project had no package prefix, and `dataQualityAssertions` left `severity` empty when it was not configured. Use `name` to identify a test.
+:::
+
 ## Passing Parent Context from External Orchestrators
 
 Whether using the `dbt-ol` CLI wrapper, `DbtLocalArtifactProcessor`, or `DbtStructuredLogsProcessor`, you can link the dbt execution to a parent orchestrator run (such as an Airflow DAG or Cosmos task):

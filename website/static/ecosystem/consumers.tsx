@@ -234,4 +234,13 @@ export const Consumers: Array<Partner> = [
     docs_url: "https://docs.foundational.io/en/articles/10304496-openlineage-support-in-foundational",
     org_url: "https://www.foundational.io/",
   },
+  {
+    image: "qedro_logo.svg",
+    org: "Qedro",
+    full_name: "Qedro",
+    description:
+      "Qedro is an open-source CLI that reads OpenLineage events and writes compliance records from them: a GDPR Art. 30 record of processing activities, a record of how far an erasure reached through derived datasets, the provenance of a published dataset and the history of data quality checks. Each entry says whether it rests on an emitted facet, a mapping file or a declaration.",
+    docs_url: "https://github.com/cordata-tech/qedro#readme",
+    org_url: "https://cordata.tech/",
+  },
 ];

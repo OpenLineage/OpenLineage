@@ -557,7 +557,7 @@
             "assertions": [
               {
                 "column": "id",
-                "assertion": "expect_column_quantile_values_to_be_between",
+                "assertion": "dbt_expectations.expect_column_quantile_values_to_be_between",
                 "success": false,
                 "severity": "error",
                 "actual": "6",
@@ -565,7 +565,7 @@
               },
               {
                 "column": "id",
-                "assertion": "expect_column_median_to_be_between",
+                "assertion": "dbt_expectations.expect_column_median_to_be_between",
                 "success": false,
                 "severity": "error",
                 "actual": "6",
@@ -573,7 +573,7 @@
               },
               {
                 "column": "id",
-                "assertion": "expect_column_values_to_not_be_null",
+                "assertion": "dbt_expectations.expect_column_values_to_not_be_null",
                 "success": true,
                 "severity": "error",
                 "actual": "0",

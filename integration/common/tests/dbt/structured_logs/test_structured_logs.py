@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 import sys
+import time
 from enum import Enum
 from pathlib import Path
 from unittest import mock
@@ -19,7 +20,13 @@ from openlineage.common.provider.dbt.structured_logs import (
     DbtStructuredLogsProcessor,
     ManifestIntegrityResult,
 )
-from openlineage.common.provider.dbt.utils import DBT_LOG_FILE_MAX_BYTES, get_job_type
+from openlineage.common.provider.dbt.utils import (
+    DBT_LOG_FILE_MAX_BYTES,
+    EVENT_TIMESTAMP_FORMAT,
+    get_current_event_timestamp,
+    get_event_timestamp,
+    get_job_type,
+)
 from openlineage.common.test import match
 from openlineage.common.utils import get_from_nullable_chain
 
@@ -456,8 +463,19 @@ def test_node_finished_source_identifier(resource_type):
     model_id = "model.jaffle_shop.orders"
     test_id = "test.jaffle_shop.not_null_orders_id"
     processor._compiled_manifest["parent_map"][model_id] = [source_id]
-    processor._compiled_manifest["parent_map"][test_id] = [source_id]
-    processor._compiled_manifest["nodes"][test_id]["attached_node"] = source_id
+    # dbt leaves attached_node empty on source tests; the referenced source sorts last.
+    other_source_id = "source.jaffle_shop.raw.payments"
+    processor._compiled_manifest["sources"][other_source_id] = {
+        "database": "REPORTING",
+        "schema": "RAW",
+        "name": "payments",
+        "columns": {},
+    }
+    processor._compiled_manifest["parent_map"][test_id] = [source_id, other_source_id]
+    processor._compiled_manifest["nodes"][test_id]["attached_node"] = None
+    processor._compiled_manifest["nodes"][test_id]["test_metadata"]["kwargs"]["model"] = (
+        "{{ get_where_subquery(source('raw', 'orders')) }}"
+    )
     processor._compiled_manifest["nodes"][model_id]["compiled_code"] = (
         "select id as order_id from REPORTING.RAW.api_orders"
     )
@@ -1126,13 +1144,13 @@ def test_parent_run_metadata(dbt_log_events, expected_ol_events, parent_id_env_v
     assert match(expected=expected_ol_events, result=actual_ol_events, ordered_list=True)
 
 
-@mock.patch("datetime.datetime", wraps=datetime.datetime)
+@mock.patch("openlineage.common.provider.dbt.utils.datetime", wraps=datetime.datetime)
 def test_missing_command_completed(mock_dt, monkeypatch):
     missing_command_completed = CURRENT_DIR + "/postgres/events/logs/missing_command_completed.yaml"
     missing_command_completed_ol_events = (
         CURRENT_DIR + "/postgres/events/results/missing_command_completed_OL.yaml"
     )
-    mock_dt.now.return_value = datetime.datetime(2024, 1, 1, 0, 0, 0, 1)
+    mock_dt.now.return_value = datetime.datetime(2024, 1, 1, 0, 0, 0, 1, tzinfo=datetime.timezone.utc)
     monkeypatch.setattr(
         "openlineage.common.provider.dbt.structured_logs.DbtStructuredLogsProcessor._run_dbt_command",
         lambda self: [json.dumps(dbt_event) for dbt_event in yaml.safe_load(open(missing_command_completed))],
@@ -1183,6 +1201,68 @@ def test_run_dbt_command(dbt_process_return_code, expected_processor_return_code
     list(processor._run_dbt_command())
 
     assert expected_processor_return_code == processor.dbt_command_return_code
+
+
+@mock.patch("openlineage.common.provider.dbt.structured_logs.DbtStructuredLogsProcessor._run_dbt_command")
+def test_catchable_exception_without_sql_query_is_ignored(mock_dbt_run_command):
+    # dbt 1.5 to 1.12 log NodeStart, CatchableExceptionOnRun, NodeFinished and no SQLQuery for a node that
+    # fails to compile, e.g. a generic test whose macro is undefined
+    events_dir = CURRENT_DIR + "/postgres/events/logs/"
+    main_report, node_start, failed_node_finished = yaml.safe_load(
+        open(events_dir + "failed_NodeFinished.yaml")
+    )
+    _, _, sql_query, sql_query_status = yaml.safe_load(open(events_dir + "successful_SQLQueryStatus.yaml"))
+    _, command_completed = yaml.safe_load(open(events_dir + "successful_CommandCompleted.yaml"))
+    compilation_error = "Compilation Error in model stg_customers\n  'test_is_positive' is undefined"
+    catchable_exception = {
+        "data": {
+            "exc": compilation_error,
+            "exc_info": "Traceback (most recent call last): ...",
+            "node_info": {**node_start["data"]["node_info"], "node_status": "compiling"},
+        },
+        "info": {**node_start["info"], "name": "CatchableExceptionOnRun", "level": "debug"},
+    }
+    failed_node_finished["data"]["run_result"]["message"] = compilation_error
+    dbt_events = [
+        main_report,
+        node_start,
+        catchable_exception,
+        failed_node_finished,
+        node_start,
+        sql_query,
+        sql_query_status,
+        # the SQL query run is already closed: this one must not close it a second time
+        catchable_exception,
+        command_completed,
+    ]
+
+    def parsed():
+        processor.received_dbt_command_completed = True
+        return [json.dumps(dbt_event) for dbt_event in dbt_events]
+
+    mock_dbt_run_command.side_effect = parsed
+
+    processor = DbtStructuredLogsProcessor(
+        producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+        job_namespace="dbt-test-namespace",
+        project_dir=CURRENT_DIR,
+        target="postgres",
+        dbt_command_line=["dbt", "run", "..."],
+    )
+    processor.manifest_path = CURRENT_DIR + "/postgres/run/target/manifest.json"
+    ol_events = list(processor.parse())
+
+    assert [(event.eventType.value, event.job.name) for event in ol_events] == [
+        ("START", "dbt-run-jaffle_shop"),
+        ("START", "model.jaffle_shop.stg_customers"),
+        ("FAIL", "model.jaffle_shop.stg_customers"),
+        ("START", "model.jaffle_shop.stg_customers"),
+        ("START", "model.jaffle_shop.stg_customers.sql.1"),
+        ("COMPLETE", "model.jaffle_shop.stg_customers.sql.1"),
+        ("COMPLETE", "dbt-run-jaffle_shop"),
+    ]
+    assert ol_events[2].run.facets["errorMessage"].message == compilation_error
+    assert all("extractionError" not in event.run.facets for event in ol_events)
 
 
 # stands in for dbt: model_a starts and runs a query, then dbt logs an event dbt-ol can't parse (it has
@@ -1263,6 +1343,33 @@ def test_parse_waits_for_dbt_after_event_parsing_error(
         error = end.run.facets["extractionError"].errors[0]
         assert error.errorMessage.startswith("Failed to parse a dbt log event")
         assert "KeyError" in error.errorMessage
+        assert end.eventTime.endswith("Z")
+
+
+def test_dbt_command_abort_event_time_is_utc():
+    processor = node_finished_processor()
+
+    event = processor._get_dbt_command_abort_event()
+
+    assert event.eventType.value == "ABORT"
+    assert event.eventTime.endswith("Z")
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="the time zone can't be changed on this platform")
+def test_get_current_event_timestamp_is_utc(monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+    time.tzset()
+    try:
+        timestamp = get_current_event_timestamp()
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+    parsed = datetime.datetime.strptime(timestamp, EVENT_TIMESTAMP_FORMAT).replace(
+        tzinfo=datetime.timezone.utc
+    )
+    assert abs(datetime.datetime.now(datetime.timezone.utc) - parsed) < datetime.timedelta(minutes=1)
+    assert get_event_timestamp(timestamp) == timestamp
 
 
 @pytest.mark.parametrize(
@@ -2246,16 +2353,14 @@ class TestGetAssertionSeverity:
         assert assertion.column == "name"
         assert assertion.severity == "warn"
 
-    def test_severity_none_when_not_in_config(self, processor):
-        """Test that severity is None when not present in config."""
+    @pytest.mark.parametrize("node", [{"config": {}}, {}], ids=["no-severity", "no-config"])
+    def test_severity_defaults_to_error(self, processor, node):
+        """Severity falls back to dbt's default, error, when it is not configured."""
         processor._compiled_manifest = {
             "nodes": {
                 "test.project.test_unique_model_id": {
-                    "test_metadata": {
-                        "name": "unique",
-                        "kwargs": {"column_name": "id"},
-                    },
-                    "config": {},  # No severity
+                    "test_metadata": {"name": "unique", "kwargs": {"column_name": "id"}},
+                    **node,
                 }
             },
             "sources": {},
@@ -2264,27 +2369,7 @@ class TestGetAssertionSeverity:
         assertion = processor._get_assertion("test.project.test_unique_model_id", success=True)
 
         assert assertion is not None
-        assert assertion.severity is None
-
-    def test_severity_none_when_config_missing(self, processor):
-        """Test that severity is None when config key is missing entirely."""
-        processor._compiled_manifest = {
-            "nodes": {
-                "test.project.test_unique_model_id": {
-                    "test_metadata": {
-                        "name": "unique",
-                        "kwargs": {"column_name": "id"},
-                    },
-                    # No config key at all
-                }
-            },
-            "sources": {},
-        }
-
-        assertion = processor._get_assertion("test.project.test_unique_model_id", success=True)
-
-        assert assertion is not None
-        assert assertion.severity is None
+        assert assertion.severity == "error"
 
 
 class TestGetAssertionSingularTests:
@@ -2317,7 +2402,9 @@ class TestGetAssertionSingularTests:
         assertion = processor._get_assertion("test.project.assert_no_future_dates", success=True)
 
         assert assertion is not None
-        assert assertion.assertion == "assert_no_future_dates"
+        # The classification of a singular test is "singular"; its name is in `name`.
+        assert assertion.assertion == "singular"
+        assert assertion.name == "assert_no_future_dates"
         assert assertion.success is True
         assert assertion.column is None
         assert assertion.severity == "error"
@@ -3064,9 +3151,9 @@ class TestCompiledTestSql:
 
         result = ol_event_to_dict(processor.parse_node_finished_event(event))
 
-        assert (
-            result["run"]["facets"]["test"]["tests"][0]["content"] == "select * from orders where amount <= 0"
-        )
+        (execution,) = result["run"]["facets"]["test"]["tests"]
+        assert execution["content"] == "select * from orders where amount <= 0"
+        assert (execution["name"], execution["type"]) == ("assert_positive_amounts", "singular")
 
     def test_file_not_written_in_this_run_is_ignored(self, processor, tmp_path):
         # dbt writes no file for a test it skips, so one left by an earlier run must not be reported.
@@ -3117,3 +3204,105 @@ def test_source_freshness_without_manifest_names_a_stale_source_by_its_unique_id
     assert end["run"]["facets"]["errorMessage"]["message"] == (
         "ERROR STALE freshness of source.otel_jaffle.raw.orders_error"
     )
+
+
+class TestLiveTestDescription:
+    """Live mode describes a data test like the artifact processor: classification, name, severity, column."""
+
+    SINGULAR_ID = "test.project.assert_positive_amounts"
+
+    @pytest.fixture
+    def processor(self):
+        processor = DbtStructuredLogsProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="dbt-test-namespace",
+            project_dir=CURRENT_DIR,
+            target="postgres",
+            dbt_command_line=["dbt", "test"],
+        )
+        processor._compiled_manifest = {"nodes": {}, "sources": {}}
+        return processor
+
+    def _add(self, processor, node_id, **node):
+        processor._compiled_manifest["nodes"][node_id] = {"package_name": "project", **node}
+
+    @pytest.mark.parametrize(
+        "test_metadata, macros, expected",
+        [
+            pytest.param(
+                {"name": "not_null", "namespace": None}, ["macro.dbt.test_not_null"], "not_null", id="core"
+            ),
+            pytest.param(
+                {"name": "accepted_range", "namespace": None},
+                ["macro.dbt_utils.test_accepted_range"],
+                "dbt_utils.accepted_range",
+                id="package-test-without-prefix",
+            ),
+        ],
+    )
+    def test_generic_test_classification(self, processor, test_metadata, macros, expected):
+        node = {
+            "name": "t",
+            "test_metadata": {**test_metadata, "kwargs": {"column_name": "id"}},
+            "config": {},
+        }
+        if macros is not None:
+            node["depends_on"] = {"macros": macros}
+        self._add(processor, "test.project.t", **node)
+
+        assertion = processor._get_assertion("test.project.t", success=True)
+
+        assert (assertion.assertion, assertion.name) == (expected, "t")
+
+    @pytest.mark.parametrize(
+        "test_metadata, column_name, expected",
+        [
+            pytest.param({"name": "not_null", "kwargs": {"column_name": "id"}}, None, "id", id="from-kwargs"),
+            pytest.param({"name": "not_null", "kwargs": {}}, "id", "id", id="falls-back-to-node-column"),
+            pytest.param(None, None, None, id="singular"),
+        ],
+    )
+    def test_column(self, processor, test_metadata, column_name, expected):
+        self._add(processor, "test.project.t", name="t", test_metadata=test_metadata, column_name=column_name)
+
+        assert processor._get_assertion("test.project.t", success=True).column == expected
+
+    @pytest.mark.parametrize(
+        "config, expected",
+        [
+            pytest.param({"severity": "WARN"}, "warn", id="warn"),
+            pytest.param(None, "error", id="null-config"),
+        ],
+    )
+    def test_singular_test_facet_and_assertion_agree(self, processor, config, expected):
+        self._add(
+            processor, self.SINGULAR_ID, name="assert_positive_amounts", test_metadata=None, config=config
+        )
+
+        (execution,) = processor._singular_test_facet(self.SINGULAR_ID, success=False, num_failures=4).tests
+        assertion = processor._get_assertion(self.SINGULAR_ID, success=False, num_failures=4)
+
+        assert (execution.type, execution.name, execution.severity) == (
+            "singular",
+            "assert_positive_amounts",
+            expected,
+        )
+        assert (assertion.assertion, assertion.name, assertion.severity) == (
+            execution.type,
+            execution.name,
+            execution.severity,
+        )
+        assert (assertion.expected, assertion.actual) == (execution.expected, execution.actual) == ("0", "4")
+
+    def test_singular_test_facet_name_falls_back_to_unique_id(self, processor):
+        self._add(processor, self.SINGULAR_ID, test_metadata=None, config={})
+
+        (execution,) = processor._singular_test_facet(self.SINGULAR_ID, success=True, num_failures=0).tests
+        assertion = processor._get_assertion(self.SINGULAR_ID, success=True)
+
+        assert execution.name == assertion.name == self.SINGULAR_ID
+
+    def test_generic_test_has_no_singular_test_facet(self, processor):
+        self._add(processor, "test.project.t", name="t", test_metadata={"name": "not_null"}, config={})
+
+        assert processor._singular_test_facet("test.project.t", success=True, num_failures=0) is None

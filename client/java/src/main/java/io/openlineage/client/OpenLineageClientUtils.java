@@ -20,9 +20,9 @@ import com.fasterxml.jackson.databind.ser.impl.SimpleFilterProvider;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import com.fasterxml.jackson.module.blackbird.BlackbirdModule;
 import io.openlineage.client.OpenLineage.RunEvent;
 import io.openlineage.client.utils.OpenLineageEnvParser;
+import io.openlineage.client.utils.ReflectionUtils;
 import java.io.ByteArrayInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -57,6 +57,10 @@ public final class OpenLineageClientUtils {
   /** Default thread pool size for the executor service. */
   public static final int DEFAULT_THREAD_POOL_SIZE = Runtime.getRuntime().availableProcessors() + 2;
 
+  private static final String BLACKBIRD_MODULE_CLASS =
+      "com.fasterxml.jackson.module.blackbird.BlackbirdModule";
+  private static final String BLACKBIRD_DISABLED_ENV = "OPENLINEAGE_BLACKBIRD_DISABLED";
+
   private static final ObjectMapper MAPPER = newObjectMapper();
 
   private static final ObjectMapper YML = newObjectMapper(new YAMLFactory());
@@ -72,8 +76,10 @@ public final class OpenLineageClientUtils {
   public class DisabledFacetsMixin {}
 
   /**
-   * Creates a new {@link ObjectMapper} instance configured with modules for JDK8 and JavaTime,
-   * including settings to ignore unknown properties and to not write dates as timestamps.
+   * Creates a new {@link ObjectMapper} instance configured with modules for JDK8 and JavaTime (and
+   * optionally Blackbird when available on the classpath and not disabled via {@code
+   * OPENLINEAGE_BLACKBIRD_DISABLED}), including settings to ignore unknown properties and to not
+   * write dates as timestamps.
    *
    * @return A configured {@link ObjectMapper} instance.
    */
@@ -82,15 +88,16 @@ public final class OpenLineageClientUtils {
   }
 
   /**
-   * Creates a new {@link ObjectMapper} instance configured with modules for JDK8 and JavaTime,
-   * including settings to ignore unknown properties and to not write dates as timestamps.
+   * Creates a new {@link ObjectMapper} instance configured with modules for JDK8 and JavaTime (and
+   * optionally Blackbird when available on the classpath and not disabled via {@code
+   * OPENLINEAGE_BLACKBIRD_DISABLED}), including settings to ignore unknown properties and to not
+   * write dates as timestamps.
    *
    * @param jsonFactory JsonFactory
    * @return A configured {@link ObjectMapper} instance.
    */
   public static ObjectMapper newObjectMapper(JsonFactory jsonFactory) {
-    final ObjectMapper mapper = new ObjectMapper(jsonFactory);
-    mapper.registerModule(new BlackbirdModule());
+    final ObjectMapper mapper = createBaseMapper(jsonFactory);
     mapper.registerModule(new Jdk8Module());
     mapper.registerModule(new JavaTimeModule());
     mapper.setSerializationInclusion(JsonInclude.Include.NON_NULL);
@@ -98,6 +105,47 @@ public final class OpenLineageClientUtils {
     mapper.disable(FAIL_ON_UNKNOWN_PROPERTIES);
     mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     return mapper;
+  }
+
+  @SuppressWarnings("PMD.CompareObjectsWithEquals")
+  private static ObjectMapper createBaseMapper(JsonFactory jsonFactory) {
+    if (isBlackbirdDisabled()) {
+      log.debug(
+          "Skipping Jackson BlackbirdModule registration because {} is enabled",
+          BLACKBIRD_DISABLED_ENV);
+      return new ObjectMapper(jsonFactory);
+    }
+    if (!ReflectionUtils.hasClasses(BLACKBIRD_MODULE_CLASS)) {
+      log.debug(
+          "Skipping Jackson BlackbirdModule registration because {} is not on the classpath",
+          BLACKBIRD_MODULE_CLASS);
+      return new ObjectMapper(jsonFactory);
+    }
+    final ObjectMapper mapper = new ObjectMapper(jsonFactory);
+    try {
+      mapper.registerModule(BlackbirdModuleProvider.create());
+      return mapper;
+    } catch (Exception | LinkageError e) {
+      if (jsonFactory != null && jsonFactory.getCodec() == mapper) {
+        jsonFactory.setCodec(null);
+      }
+      log.warn(
+          "Failed to register Jackson BlackbirdModule; falling back to standard Jackson databind",
+          e);
+      return new ObjectMapper(jsonFactory);
+    }
+  }
+
+  private static boolean isBlackbirdDisabled() {
+    try {
+      return Boolean.parseBoolean(Environment.getEnvironmentVariable(BLACKBIRD_DISABLED_ENV));
+    } catch (SecurityException e) {
+      log.debug(
+          "Unable to read {} environment variable due to security restrictions; assuming false",
+          BLACKBIRD_DISABLED_ENV,
+          e);
+      return false;
+    }
   }
 
   /**

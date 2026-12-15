@@ -38,6 +38,7 @@ from openlineage.common.provider.dbt.utils import (
     DBT_LOG_FILE_MAX_BYTES,
     HANDLED_COMMANDS,
     generate_run_event,
+    get_current_event_timestamp,
     get_dbt_log_path,
     get_dbt_profiles_dir,
     get_event_timestamp,
@@ -377,7 +378,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
                 run_facets["parent"] = parent
             yield generate_run_event(
                 event_type=event_type,
-                event_time=datetime.datetime.now().isoformat(),
+                event_time=get_current_event_timestamp(),
                 run_id=run_id,
                 job_name=start_event.job.name,
                 job_namespace=start_event.job.namespace,
@@ -408,7 +409,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             return None
         return generate_run_event(
             event_type=RunState.ABORT,
-            event_time=datetime.datetime.now().isoformat(),  # Current time - no other data source
+            event_time=get_current_event_timestamp(),  # Current time - no other data source
             run_id=self.dbt_run_metadata.run_id,
             job_name=self.dbt_run_metadata.job_name,
             job_namespace=self.dbt_run_metadata.job_namespace,
@@ -668,7 +669,14 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         # We are heavily relying here on the fact that sql events for sql executions for
         # given node are run sequentially, as there is no information in a log
         # event that would allow us to distinguish different sql events for a single model
-        sql_ol_run_event = self.node_id_to_sql_start_event[node_unique_id]
+        sql_ol_run_event = self.node_id_to_sql_start_event.pop(node_unique_id, None)
+        if sql_ol_run_event is None:
+            # dbt logs CatchableExceptionOnRun without a SQLQuery when a node fails before running any
+            # SQL, e.g. at compilation. The node's NodeFinished carries the error.
+            self.logger.debug(
+                "Ignoring %s for node %s: it has no open SQL query run", event["info"]["name"], node_unique_id
+            )
+            return None
 
         dbt_node_type = event["info"]["name"]
         run_state = RunState.OTHER

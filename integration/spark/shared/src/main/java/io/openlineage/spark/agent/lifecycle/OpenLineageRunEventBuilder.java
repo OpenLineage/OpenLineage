@@ -231,39 +231,42 @@ class OpenLineageRunEventBuilder {
     List<Object> nodes = context.loadNodes(stageMap, jobMap);
     UUID runId = context.getOverwriteRunId().orElse(openLineageContext.getRunUuid());
 
-    OpenLineage.JobFacets jobFacets =
-        timeouter.timeoutJobFacets(
-            () -> buildJobFacets(nodes, jobFacetBuilders, context.getJobFacetsBuilder()));
-    List<InputDataset> inputDatasets =
-        timeouter.timeoutInputDatasets(
-            () ->
-                openLineageContext
-                    .getMeterRegistry()
-                    .timer("openlineage.spark.dataset.input.execution.time")
-                    .record(() -> buildInputDatasets(nodes)));
-    openLineageContext.getLineageRunStatus().capturedInputs(inputDatasets.size());
-    List<OutputDataset> outputDatasets =
-        timeouter.timeoutOutputDatasets(
-            () ->
-                openLineageContext
-                    .getMeterRegistry()
-                    .timer("openlineage.spark.dataset.output.execution.time")
-                    .record(() -> buildOutputDatasets(nodes)));
-    openLineageContext.getLineageRunStatus().capturedOutputs(outputDatasets.size());
-    RunFacets runFacets =
-        timeouter.timeoutRunFacets(() -> buildRunFacets(context, nodes), openLineage);
+    try (OpenLineageContext.EventScope ignored = openLineageContext.openEventScope()) {
+      OpenLineage.JobFacets jobFacets =
+          timeouter.timeoutJobFacets(
+              () -> buildJobFacets(nodes, jobFacetBuilders, context.getJobFacetsBuilder()));
+      List<InputDataset> inputDatasets =
+          timeouter.timeoutInputDatasets(
+              () ->
+                  openLineageContext
+                      .getMeterRegistry()
+                      .timer("openlineage.spark.dataset.input.execution.time")
+                      .record(() -> buildInputDatasets(nodes)));
+      openLineageContext.getLineageRunStatus().capturedInputs(inputDatasets.size());
+      List<OutputDataset> outputDatasets =
+          timeouter.timeoutOutputDatasets(
+              () ->
+                  openLineageContext
+                      .getMeterRegistry()
+                      .timer("openlineage.spark.dataset.output.execution.time")
+                      .record(() -> buildOutputDatasets(nodes)));
+      openLineageContext.getLineageRunStatus().capturedOutputs(outputDatasets.size());
+      RunFacets runFacets =
+          timeouter.timeoutRunFacets(() -> buildRunFacets(context, nodes), openLineage);
 
-    OpenLineage.RunBuilder runBuilder = openLineage.newRunBuilder().runId(runId).facets(runFacets);
-    context
-        .getRunEventBuilder()
-        .eventType(context.getEventType())
-        .run(runBuilder.build())
-        .job(context.getJobBuilder().facets(jobFacets).build())
-        .inputs(RemovePathPatternUtils.removeInputsPathPattern(openLineageContext, inputDatasets))
-        .outputs(
-            RemovePathPatternUtils.removeOutputsPathPattern(openLineageContext, outputDatasets));
+      OpenLineage.RunBuilder runBuilder =
+          openLineage.newRunBuilder().runId(runId).facets(runFacets);
+      context
+          .getRunEventBuilder()
+          .eventType(context.getEventType())
+          .run(runBuilder.build())
+          .job(context.getJobBuilder().facets(jobFacets).build())
+          .inputs(RemovePathPatternUtils.removeInputsPathPattern(openLineageContext, inputDatasets))
+          .outputs(
+              RemovePathPatternUtils.removeOutputsPathPattern(openLineageContext, outputDatasets));
 
-    return context.getRunEventBuilder().build();
+      return context.getRunEventBuilder().build();
+    }
   }
 
   RunFacetsBuilder constructRunFacetsBuilder(

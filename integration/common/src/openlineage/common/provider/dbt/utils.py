@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sysconfig
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, RunEvent, RunState
@@ -20,7 +20,7 @@ from openlineage.client.facet_v2 import test_run
 from openlineage.common.provider.dbt.facets import ParentRunMetadata
 from openlineage.common.utils import get_from_nullable_chain, parse_single_arg
 
-__version__ = "1.56.0"
+__version__ = "1.57.0"
 PRODUCER = f"https://github.com/OpenLineage/OpenLineage/tree/{__version__}/integration/dbt"
 
 # for which command structured logs consumption is implemented
@@ -37,6 +37,8 @@ TEMP_DIR_ENV = "OPENLINEAGE_DBT_TEMP_DIR"
 # seconds the `dbt parse` before a dbt Core v2 run may take before it's stopped
 PARSE_TIMEOUT_ENV = "OPENLINEAGE_DBT_PARSE_TIMEOUT"
 
+EVENT_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+
 log = logging.getLogger(__name__)
 
 
@@ -46,16 +48,20 @@ def get_event_timestamp(timestamp: str):
     This converts a given timestamp string to %Y-%m-%dT%H:%M:%S.%fZ
     It returns the given timestamp if it couldn't do the conversion
     """
-    output_format = "%Y-%m-%dT%H:%M:%S.%fZ"
-    input_formats = ["%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%S.%f"]
+    input_formats = [EVENT_TIMESTAMP_FORMAT, "%Y-%m-%dT%H:%M:%S.%f"]
     for input_format in input_formats:
         try:
-            iso_timestamp = datetime.strptime(timestamp, input_format).strftime(output_format)
+            iso_timestamp = datetime.strptime(timestamp, input_format).strftime(EVENT_TIMESTAMP_FORMAT)
             return iso_timestamp
         except ValueError:
             pass  # ignore and pass to the other format
 
     return timestamp
+
+
+def get_current_event_timestamp() -> str:
+    """Returns the current UTC time in the format get_event_timestamp converts to."""
+    return datetime.now(timezone.utc).strftime(EVENT_TIMESTAMP_FORMAT)
 
 
 # dbt subcommands, to tell `dbt --debug run` (a flag, then the command) from `dbt --log-path logs run`.

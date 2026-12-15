@@ -19,7 +19,7 @@ plugins {
 
 ext {
     projectDescription = 'DataZone OpenLineage transport library'
-    awsSdkVersion = '2.59.7'
+    awsSdkVersion = '2.59.11'
 }
 
 dependencies {
