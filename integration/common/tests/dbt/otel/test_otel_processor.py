@@ -1127,19 +1127,35 @@ def test_source_freshness_failure_carries_the_dbt_core_v1_message(source, messag
     assert (end["run"]["facets"].get("errorMessage") or {}).get("message") == message
 
 
-def test_source_freshness_check_that_could_not_run_fails_with_the_dbt_core_v1_message():
+def test_source_freshness_check_that_could_not_run_fails_with_the_query_error():
     events = replay_source_freshness()["source.otel_jaffle.raw.orders_broken"]
 
     assert [event["eventType"] for event in events] == ["START", "FAIL"]
     assert dataset_names(events[-1]["inputs"]) == ["raw_orders"]
-    assert events[-1]["run"]["facets"]["errorMessage"]["message"] == "ERROR freshness of raw.orders_broken"
+    assert "Binder Error" in events[-1]["run"]["facets"]["errorMessage"]["message"]
     assert "test" not in events[-1]["run"]["facets"]
+
+
+def test_source_freshness_queries_are_sql_runs_of_their_source():
+    jobs = replay_source_freshness()
+
+    for source in ("orders_broken", "orders_error", "orders_fresh", "orders_warn"):
+        name = f"source.otel_jaffle.raw.{source}"
+        start = jobs[f"{name}.sql.1"][0]
+        assert start["job"]["facets"]["jobType"]["jobType"] == "SQL"
+        assert start["job"]["facets"]["sql"]["query"]
+        assert start["run"]["facets"]["parent"]["run"]["runId"] == jobs[name][0]["run"]["runId"]
+    broken = jobs["source.otel_jaffle.raw.orders_broken.sql.1"]
+    assert [event["eventType"] for event in broken] == ["START", "FAIL"]
+    assert "Binder Error" in broken[-1]["run"]["facets"]["errorMessage"]["message"]
+    fresh = jobs["source.otel_jaffle.raw.orders_fresh.sql.1"]
+    assert [event["eventType"] for event in fresh] == ["START", "COMPLETE"]
 
 
 def test_source_freshness_events_share_a_run_per_source():
     jobs = replay_source_freshness()
 
-    sources = [name for name in jobs if name.startswith("source.")]
+    sources = [name for name in jobs if name.startswith("source.") and ".sql." not in name]
     assert sorted(sources) == [
         "source.otel_jaffle.raw.orders_broken",
         "source.otel_jaffle.raw.orders_error",

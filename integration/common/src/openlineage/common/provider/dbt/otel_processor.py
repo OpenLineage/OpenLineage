@@ -521,7 +521,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
                 yield self._node_start_event(record)
             elif record.record_type == SPAN_END:
                 yield from self._on_node_end(record)
-        elif record.name == QUERY_EXECUTED and record.unique_id and job_type_for_unique_id(record.unique_id):
+        elif record.name == QUERY_EXECUTED and self._emits_query_events(record):
             if record.record_type == SPAN_START:
                 yield self._query_start_event(record)
             elif record.record_type == SPAN_END and record.span_id in self._queries:
@@ -539,6 +539,12 @@ class DbtOtelProcessor(DbtLiveProcessor):
 
     def _emits_events(self, record: OtelRecord) -> bool:
         return bool(record.unique_id and job_type_for_unique_id(record.unique_id))
+
+    def _emits_query_events(self, record: OtelRecord) -> bool:
+        if self._emits_events(record):
+            return True
+        node = self._nodes.get(record.unique_id or "")
+        return bool(node and node.started)
 
     def _node(self, unique_id: str) -> _NodeState:
         if unique_id not in self._nodes:
@@ -950,7 +956,11 @@ class DbtOtelProcessor(DbtLiveProcessor):
             message = self._freshness_result_message(record, status)
         elif outcome == NODE_OUTCOME_SUCCESS or outcome == NODE_OUTCOME_ERROR:
             event_type = RunState.FAIL
-            message = node.error_message or self._freshness_result_message(record, None)
+            message = (
+                node.error_message
+                or node.failed_query_message
+                or self._freshness_result_message(record, None)
+            )
         elif outcome in (NODE_OUTCOME_SKIPPED, NODE_OUTCOME_CANCELED):
             event_type = RunState.ABORT
         else:
