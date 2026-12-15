@@ -202,6 +202,12 @@ pub struct ContextFrame {
     // (`(ident_key, name)`), kept apart from `cte_dependencies` so a nested
     // CTE of the same folded name cannot replace it.
     recursive_cte: Option<(String, Ident)>,
+    // `ident_key`s of every CTE this frame's `WITH` clause declares, when
+    // the dialect allows referencing a sibling defined later in the same
+    // clause. A reference to a name here that is not yet in
+    // `cte_dependencies` is a forward reference to that sibling, so it
+    // must not resolve to an outer CTE of the same name.
+    forward_cte_names: HashSet<String>,
     // Whether this frame's region is the main body of its statement, where
     // table references become inputs directly. Frame merges must never
     // overwrite the receiving frame's flag with the merged frame's.
@@ -246,6 +252,7 @@ impl ContextFrame {
             dependencies: HashSet::new(),
             cte_dependencies: HashMap::new(),
             recursive_cte: None,
+            forward_cte_names: HashSet::new(),
             is_main_body: true,
         }
     }
@@ -580,14 +587,27 @@ impl<'a> Context<'a> {
     }
 
     fn cte_by_key(&self, key: &str) -> Option<&Ident> {
-        self.frames.iter().rev().find_map(|frame| {
-            frame
+        for frame in self.frames.iter().rev() {
+            if let Some((_, name)) = frame
                 .recursive_cte
                 .as_ref()
-                .filter(|(k, _)| k == key)
-                .map(|(_, name)| name)
-                .or_else(|| frame.cte_dependencies.get(key).map(|cte| &cte.name))
-        })
+                .filter(|(recursive_key, _)| recursive_key == key)
+            {
+                return Some(name);
+            }
+            if let Some(cte) = frame.cte_dependencies.get(key) {
+                return Some(&cte.name);
+            }
+            // A sibling this `WITH` clause has yet to define shadows
+            // any outer CTE of the same name: the reference is a
+            // forward reference to that sibling, whose name as
+            // defined is not recorded yet, so it resolves to nothing
+            // here and stays as written.
+            if frame.forward_cte_names.contains(key) {
+                return None;
+            }
+        }
+        None
     }
 
     /// The name, as defined, of the CTE in scope that the table reference
@@ -615,6 +635,19 @@ impl<'a> Context<'a> {
         let key = ident_key(&cte_name, self.dialect.as_base());
         if let Some(frame) = self.frames.last_mut() {
             frame.recursive_cte = Some((key, cte_name));
+        }
+    }
+
+    /// Records every name a `WITH` clause declares on its frame, so a
+    /// reference to a sibling that has not been visited yet is known to
+    /// be a forward reference to it rather than a reference to an outer
+    /// CTE of the same name. Only called when the dialect allows forward
+    /// sibling references.
+    pub fn declare_forward_cte_names(&mut self, names: &[Ident]) {
+        let dialect = self.dialect.as_base();
+        let keys: HashSet<String> = names.iter().map(|name| ident_key(name, dialect)).collect();
+        if let Some(frame) = self.frames.last_mut() {
+            frame.forward_cte_names = keys;
         }
     }
 
@@ -697,6 +730,9 @@ impl<'a> Context<'a> {
             }
             if let Some(cte) = frame.cte_dependencies.get_mut(&key) {
                 cte.is_used = true;
+                return;
+            }
+            if frame.forward_cte_names.contains(&key) {
                 return;
             }
         }
@@ -1112,12 +1148,33 @@ impl<'a> Context<'a> {
         let mut offered: Vec<(String, ColumnAncestors)> = Vec::new();
         let mut origins: Vec<DbTableMeta> = Vec::new();
         {
-            let Some(cte) = self
-                .frames
-                .iter()
-                .rev()
-                .find_map(|frame| frame.cte_dependencies.get(&key))
-            else {
+            // Resolve the name the way `cte_named_by` does, frame by
+            // frame from the innermost out: a recursive CTE whose body
+            // is being visited shadows any outer CTE of the same name,
+            // and so does a sibling this `WITH` clause has yet to
+            // define when forward references are allowed. In both
+            // cases the reference names a CTE whose columns are not
+            // recorded yet, so offer nothing rather than an outer
+            // CTE's columns; explicit references still resolve through
+            // the `WITH` frame once the CTE is recorded.
+            let mut found = None;
+            for frame in self.frames.iter().rev() {
+                if frame
+                    .recursive_cte
+                    .as_ref()
+                    .is_some_and(|(recursive_key, _)| recursive_key == &key)
+                {
+                    return;
+                }
+                if let Some(cte) = frame.cte_dependencies.get(&key) {
+                    found = Some(cte);
+                    break;
+                }
+                if frame.forward_cte_names.contains(&key) {
+                    return;
+                }
+            }
+            let Some(cte) = found else {
                 return;
             };
             origins.push(self.table_meta(vec![cte.name.clone()]));

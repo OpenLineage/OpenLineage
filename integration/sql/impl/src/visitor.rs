@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::context::{generated_column_index, wildcard_replacement_name, Context, ContextFrame};
-use crate::dialect::allows_implicit_recursive_cte;
+use crate::dialect::{allows_forward_cte_reference, allows_implicit_recursive_cte};
 use crate::lineage::*;
 
 use std::collections::{HashMap, HashSet};
@@ -32,6 +32,14 @@ impl Visit for With {
     fn visit(&self, context: &mut Context) -> Result<()> {
         let recursive =
             self.recursive || allows_implicit_recursive_cte(context.dialect().as_base());
+        if allows_forward_cte_reference(context.dialect().as_base(), self.recursive) {
+            let names: Vec<Ident> = self
+                .cte_tables
+                .iter()
+                .map(|cte| cte.alias.name.clone())
+                .collect();
+            context.declare_forward_cte_names(&names);
+        }
         for cte in &self.cte_tables {
             if recursive {
                 context.declare_recursive_cte(cte.alias.name.clone());
@@ -45,8 +53,17 @@ impl Visit for With {
             let frame = context.pop_frame();
             let alias_columns = &cte.alias.columns;
             // The output names in projection order, after the CTE's own
-            // column list has renamed the leading positions.
-            let output_names = derived_output_names(&cte.query).map(|names| {
+            // column list has renamed the leading positions. A scalar
+            // subquery in the projection registers under its inner
+            // column's name rather than its position's, so the recorded
+            // columns cannot be bound by position at a reference either;
+            // record no order then, as for a `*` projection.
+            let output_names = if projection_contains_subquery(&cte.query) {
+                None
+            } else {
+                derived_output_names(&cte.query)
+            }
+            .map(|names| {
                 names
                     .into_iter()
                     .enumerate()
@@ -69,14 +86,15 @@ impl Visit for With {
                 let permuted_recursive_branch = if alias_columns.is_empty() {
                     false
                 } else {
-                    let cte_name = cte.alias.name.value.as_str();
-                    let self_referencing = f.column_ancestry.values().flatten().any(|ancestor| {
-                        ancestor
-                            .origin
-                            .as_ref()
-                            .map(|origin| origin.name == cte_name)
-                            .unwrap_or(false)
-                    });
+                    // Only an ancestor whose origin is the CTE itself -
+                    // the bare name as defined, not a schema-qualified
+                    // table that shares it - is a self-reference.
+                    let cte_table = context.table_meta(vec![cte.alias.name.clone()]);
+                    let self_referencing = f
+                        .column_ancestry
+                        .values()
+                        .flatten()
+                        .any(|ancestor| ancestor.origin.as_ref() == Some(&cte_table));
                     self_referencing
                         && set_operation_branch_names(&cte.query.body)
                             .map(|branches| {
@@ -132,19 +150,21 @@ impl Visit for With {
                 // position. Rename it to the declared name as well, or it
                 // no longer resolves against the recorded columns when
                 // the CTE is used, and the CTE leaks into its own lineage
-                // as if it were an input table's column.
-                if !alias_columns.is_empty() {
+                // as if it were an input table's column. Only a recursive
+                // CTE can reference itself, and only through the bare
+                // name as defined: a schema-qualified table that shares
+                // the name, or the real table of that name in a
+                // non-recursive body, is an input whose columns keep
+                // their own names.
+                if recursive && !alias_columns.is_empty() {
                     if let Some(body_names) = derived_output_names(&cte.query) {
-                        let cte_name = cte.alias.name.value.as_str();
+                        let cte_table = context.table_meta(vec![cte.alias.name.clone()]);
                         for ancestors in columns.values_mut() {
                             let renamed: HashSet<ColumnMeta> = ancestors
                                 .iter()
                                 .map(|ancestor| {
-                                    let is_self_reference = ancestor
-                                        .origin
-                                        .as_ref()
-                                        .map(|origin| origin.name == cte_name)
-                                        .unwrap_or(false);
+                                    let is_self_reference =
+                                        ancestor.origin.as_ref() == Some(&cte_table);
                                     if is_self_reference {
                                         if let Some(position) = body_names.iter().position(|name| {
                                             name.as_deref() == Some(ancestor.name.as_str())
@@ -218,7 +238,17 @@ impl Visit for TableFactor {
                 Ok(())
             }
             TableFactor::Pivot { table, alias, .. } | TableFactor::Unpivot { table, alias, .. } => {
-                table.visit(context)?;
+                // A pivot's outputs are not its input's columns: the
+                // pivoted columns are consumed and new ones produced,
+                // so the inner table's columns are withheld from
+                // wildcard expansion. They stay in the frame, so an
+                // explicit reference to a pass-through column still
+                // resolves.
+                context.push_frame();
+                let result = table.visit(context);
+                let frame = context.pop_frame().unwrap();
+                collect_withheld(context, frame);
+                result?;
                 if let (Some(alias), Some(ident)) =
                     (alias, get_table_name_from_table_factor(table, context))
                 {
@@ -317,7 +347,13 @@ impl Visit for Expr {
             }
             Expr::In { expr, target, .. } => match target {
                 InTarget::Subquery(subquery) => {
-                    subquery.visit(context)?;
+                    // The subquery is a predicate, not a projection:
+                    // its selected columns are not outputs of the
+                    // enclosing query, so visit it isolated, as a
+                    // WHERE clause is visited. The tested expression
+                    // still contributes to the enclosing column.
+                    expr.visit(context)?;
+                    visit_isolated(context, |ctx| subquery.visit(ctx))?;
                 }
                 InTarget::List(list) => {
                     expr.visit(context)?;
@@ -405,7 +441,13 @@ impl Visit for Expr {
                 right,
             } => {
                 left.visit(context)?;
-                right.visit(context)?;
+                // `x = ANY (SELECT ...)` is a predicate like `IN`:
+                // the subquery's columns are not outputs here.
+                if matches!(right.as_ref(), Expr::Subquery(_)) {
+                    visit_isolated(context, |ctx| right.visit(ctx))?;
+                } else {
+                    right.visit(context)?;
+                }
             }
             Expr::Between {
                 expr,
@@ -532,7 +574,10 @@ impl Visit for Expr {
                 }
             }
             Expr::Exists { subquery, .. } => {
-                subquery.visit(context)?;
+                // A predicate, not a projection: the subquery's
+                // selected columns are not outputs of the enclosing
+                // query, so visit it isolated, as a WHERE clause is.
+                visit_isolated(context, |ctx| subquery.visit(ctx))?;
             }
             Expr::GroupingSets(list) | Expr::Cube(list) | Expr::Rollup(list) => {
                 for exprs in list {
@@ -1362,6 +1407,204 @@ fn is_generated_output_name(name: &Option<String>) -> bool {
     matches!(name, Some(name) if generated_column_index(name).is_some())
 }
 
+/// Whether any projection of a query contains a subquery whose selected
+/// columns register in the query's own frame - a scalar subquery, or a
+/// function over one. `EXISTS`, `IN`, and `ANY`/`ALL` subqueries are
+/// visited isolated and register nothing there, so they do not count;
+/// neither do subqueries in other clauses, which are isolated or
+/// collected under their own origin.
+fn projection_contains_subquery(query: &Query) -> bool {
+    fn body_contains(body: &SetExpr) -> bool {
+        match body {
+            SetExpr::Select(select) => select.projection.iter().any(|item| match item {
+                SelectItem::UnnamedExpr(expr)
+                | SelectItem::ExprWithAlias { expr, .. }
+                | SelectItem::ExprWithAliases { expr, .. } => expr_contains_subquery(expr),
+                SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..) => false,
+            }),
+            SetExpr::Query(query) => projection_contains_subquery(query),
+            SetExpr::SetOperation { left, right, .. } => {
+                body_contains(left) || body_contains(right)
+            }
+            _ => false,
+        }
+    }
+
+    body_contains(&query.body)
+}
+
+/// Whether an expression contains a subquery that registers its selected
+/// columns in the enclosing frame; see [`projection_contains_subquery`].
+/// Mirrors the expression shapes `Expr::visit` descends into.
+fn expr_contains_subquery(expr: &Expr) -> bool {
+    match expr {
+        Expr::Subquery(_) => true,
+        // Isolated when visited: registers nothing in this frame.
+        Expr::Exists { .. } => false,
+        Expr::In { expr, target, .. } => {
+            expr_contains_subquery(expr)
+                || match target {
+                    InTarget::List(list) => list.iter().any(expr_contains_subquery),
+                    InTarget::Unnest(array_expr) => expr_contains_subquery(array_expr),
+                    InTarget::Subquery(_) | InTarget::Table { .. } => false,
+                }
+        }
+        Expr::AnyOp { left, right, .. } | Expr::AllOp { left, right, .. } => {
+            expr_contains_subquery(left)
+                || (!matches!(right.as_ref(), Expr::Subquery(_)) && expr_contains_subquery(right))
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            expr_contains_subquery(left) || expr_contains_subquery(right)
+        }
+        Expr::UnaryOp { expr, .. }
+        | Expr::Cast { expr, .. }
+        | Expr::AtTimeZone {
+            timestamp: expr, ..
+        }
+        | Expr::Extract { expr, .. }
+        | Expr::Collate { expr, .. }
+        | Expr::Nested(expr)
+        | Expr::JsonAccess { value: expr, .. }
+        | Expr::IsFalse(expr)
+        | Expr::IsNotFalse(expr)
+        | Expr::IsTrue(expr)
+        | Expr::IsNotTrue(expr)
+        | Expr::IsNull(expr)
+        | Expr::IsNotNull(expr)
+        | Expr::IsUnknown(expr)
+        | Expr::IsNotUnknown(expr)
+        | Expr::IsJson { expr, .. } => expr_contains_subquery(expr),
+        Expr::Case {
+            operand,
+            conditions,
+            else_result,
+            ..
+        } => {
+            operand.as_deref().is_some_and(expr_contains_subquery)
+                || conditions.iter().any(|when| {
+                    expr_contains_subquery(&when.condition) || expr_contains_subquery(&when.result)
+                })
+                || else_result.as_deref().is_some_and(expr_contains_subquery)
+        }
+        Expr::Function(func) => {
+            let args_contain = match &func.args {
+                FunctionArguments::None => false,
+                FunctionArguments::Subquery(_) => true,
+                FunctionArguments::List(arguments) => {
+                    arguments.args.iter().any(|arg| match arg {
+                        FunctionArg::Named { arg, .. } | FunctionArg::ExprNamed { arg, .. } => {
+                            matches!(arg, FunctionArgExpr::Expr(expr) if expr_contains_subquery(expr))
+                        }
+                        FunctionArg::Unnamed(arg) => {
+                            matches!(arg, FunctionArgExpr::Expr(expr) if expr_contains_subquery(expr))
+                        }
+                    }) || arguments.clauses.iter().any(|clause| {
+                        matches!(clause, FunctionArgumentClause::Where(predicate) if expr_contains_subquery(predicate))
+                    })
+                }
+            };
+            args_contain
+                || func.filter.as_deref().is_some_and(expr_contains_subquery)
+                || func.over.as_ref().is_some_and(|spec| match spec {
+                    WindowType::WindowSpec(spec) => {
+                        spec.partition_by.iter().any(expr_contains_subquery)
+                            || spec
+                                .order_by
+                                .iter()
+                                .any(|order| expr_contains_subquery(&order.expr))
+                    }
+                    WindowType::NamedWindow(..) => false,
+                })
+        }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            expr_contains_subquery(expr)
+                || expr_contains_subquery(low)
+                || expr_contains_subquery(high)
+        }
+        Expr::Like {
+            expr,
+            pattern,
+            escape_char,
+            ..
+        }
+        | Expr::ILike {
+            expr,
+            pattern,
+            escape_char,
+            ..
+        }
+        | Expr::SimilarTo {
+            expr,
+            pattern,
+            escape_char,
+            ..
+        } => {
+            expr_contains_subquery(expr)
+                || expr_contains_subquery(pattern)
+                || escape_char.as_deref().is_some_and(expr_contains_subquery)
+        }
+        Expr::Position { expr, r#in } => {
+            expr_contains_subquery(expr) || expr_contains_subquery(r#in)
+        }
+        Expr::Substring {
+            expr,
+            substring_from,
+            substring_for,
+            ..
+        } => {
+            expr_contains_subquery(expr)
+                || substring_from
+                    .as_deref()
+                    .is_some_and(expr_contains_subquery)
+                || substring_for.as_deref().is_some_and(expr_contains_subquery)
+        }
+        Expr::Trim {
+            expr, trim_what, ..
+        } => {
+            expr_contains_subquery(expr) || trim_what.as_deref().is_some_and(expr_contains_subquery)
+        }
+        Expr::Overlay {
+            expr,
+            overlay_what,
+            overlay_from,
+            overlay_for,
+        } => {
+            expr_contains_subquery(expr)
+                || expr_contains_subquery(overlay_what)
+                || expr_contains_subquery(overlay_from)
+                || overlay_for.as_deref().is_some_and(expr_contains_subquery)
+        }
+        Expr::CompoundFieldAccess { root, access_chain } => {
+            expr_contains_subquery(root)
+                || access_chain.iter().any(|access| match access {
+                    AccessExpr::Dot(expr) => expr_contains_subquery(expr),
+                    AccessExpr::Subscript(subscript) => match subscript {
+                        Subscript::Index { index } => expr_contains_subquery(index),
+                        Subscript::Slice {
+                            lower_bound,
+                            upper_bound,
+                            stride,
+                        } => [lower_bound, upper_bound, stride]
+                            .into_iter()
+                            .flatten()
+                            .any(expr_contains_subquery),
+                    },
+                })
+        }
+        Expr::GroupingSets(list) | Expr::Cube(list) | Expr::Rollup(list) => {
+            list.iter().flatten().any(expr_contains_subquery)
+        }
+        Expr::Tuple(exprs) => exprs.iter().any(expr_contains_subquery),
+        Expr::Array(array) => array.elem.iter().any(expr_contains_subquery),
+        Expr::IsDistinctFrom(left, right) | Expr::IsNotDistinctFrom(left, right) => {
+            expr_contains_subquery(left) || expr_contains_subquery(right)
+        }
+        _ => false,
+    }
+}
+
 /// Renames a derived table's output columns according to a column alias
 /// list (`AS d(x, y)`), which binds by position: the first alias renames
 /// the subquery's first output column, and so on. Outputs that carry no
@@ -1373,6 +1616,14 @@ fn apply_column_alias_list(
     subquery: &Query,
     columns: &[TableAliasColumnDef],
 ) -> bool {
+    // A scalar subquery in the projection registers under its inner
+    // column's name, not its position's, and pools with a real output
+    // of that name when one exists; the frame keys then cannot be
+    // attributed to positions. Refuse the binding rather than report
+    // pooled ancestors under an alias.
+    if projection_contains_subquery(subquery) {
+        return false;
+    }
     let Some(names) = derived_output_names(subquery) else {
         return false;
     };

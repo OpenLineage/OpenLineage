@@ -1222,27 +1222,22 @@ fn test_cte_reference_partial_list_with_generated_name_collision_beyond_range() 
 }
 
 #[test]
-fn test_derived_table_column_list_binds_scalar_subquery_position() {
+fn test_derived_table_column_list_with_scalar_subquery_offers_nothing() {
     // A scalar subquery projection is registered under its inner
-    // column's name rather than a generated one; as the only unbound
-    // entry for the only unnamed position, it binds by elimination.
+    // column's name rather than a generated one, and pools with a real
+    // output of that name when one exists, so a column list over a
+    // projection containing one cannot be bound by position.
     let output =
         test_sql("SELECT * FROM (SELECT (SELECT a FROM t2), b FROM t1) AS d(p, q)").unwrap();
-    assert_eq!(
-        output.column_lineage,
-        vec![lineage("p", "t2", "a"), lineage("q", "t1", "b")]
-    );
+    assert_eq!(output.column_lineage, vec![]);
 }
 
 #[test]
-fn test_cte_reference_column_list_binds_scalar_subquery_position() {
+fn test_cte_reference_column_list_with_scalar_subquery_offers_nothing() {
     let output =
         test_sql("WITH d AS (SELECT (SELECT a FROM t2), b FROM t1) SELECT * FROM d AS x(p, q)")
             .unwrap();
-    assert_eq!(
-        output.column_lineage,
-        vec![lineage("p", "t2", "a"), lineage("q", "t1", "b")]
-    );
+    assert_eq!(output.column_lineage, vec![]);
 }
 
 #[test]
@@ -1357,4 +1352,202 @@ fn test_star_over_schema_qualified_name_does_not_offer_cte_columns() {
     // Only a bare reference can name a CTE; `other.d` is a physical table.
     let output = test_sql("WITH d AS (SELECT a, b FROM table1) SELECT * FROM other.d").unwrap();
     assert_eq!(output.column_lineage, vec![]);
+}
+
+#[test]
+fn test_exists_star_subquery_in_select_list_adds_no_column() {
+    // The EXISTS subquery's `*` is not an output column of the outer
+    // query, and must not pool into the outer user_id either.
+    let output = test_sql(
+        "WITH banned AS (SELECT user_id FROM bans) \
+         SELECT u.id, u.user_id, EXISTS (SELECT * FROM banned b WHERE b.user_id = u.id) AS is_banned \
+         FROM users u",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            lineage("id", "users", "id"),
+            lineage("user_id", "users", "user_id"),
+        ]
+    );
+    assert_eq!(
+        output.table_lineage.in_tables,
+        vec![table("bans"), table("users")]
+    );
+}
+
+#[test]
+fn test_in_star_subquery_in_select_list_adds_no_column() {
+    let output = test_sql(
+        "WITH banned AS (SELECT user_id FROM bans) \
+         SELECT u.id, u.id IN (SELECT * FROM banned) AS is_banned FROM users u",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            lineage("id", "users", "id"),
+            lineage("is_banned", "users", "id"),
+        ]
+    );
+}
+
+#[test]
+fn test_star_over_unpivot_of_derived_table_offers_nothing() {
+    // UNPIVOT's outputs are id, quarter, amount; the derived table's
+    // q1 and q2 are consumed by it and are not outputs.
+    let output = test_sql_dialect(
+        "SELECT * FROM (SELECT id, q1, q2 FROM sales) UNPIVOT (amount FOR quarter IN (q1, q2))",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(output.column_lineage, vec![]);
+}
+
+#[test]
+fn test_star_over_pivot_of_derived_table_offers_nothing() {
+    let output = test_sql_dialect(
+        "SELECT * FROM (SELECT region, quarter, amount FROM sales) \
+         PIVOT (SUM(amount) FOR quarter IN ('Q1', 'Q2'))",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(output.column_lineage, vec![]);
+}
+
+#[test]
+fn test_explicit_column_over_unpivot_of_derived_table_still_resolves() {
+    let output = test_sql_dialect(
+        "SELECT id FROM (SELECT id, q1, q2 FROM sales) UNPIVOT (amount FOR quarter IN (q1, q2))",
+        "snowflake",
+    )
+    .unwrap();
+    assert_eq!(output.column_lineage, vec![lineage("id", "sales", "id")]);
+}
+
+#[test]
+fn test_cte_column_list_does_not_rename_qualified_same_name_table() {
+    // other.r is a real table, not the CTE r being defined; its id
+    // column keeps its own name under the definition list.
+    let output = test_sql("WITH r(x) AS (SELECT id FROM other.r) SELECT * FROM r").unwrap();
+    assert_eq!(output.column_lineage, vec![lineage("x", "other.r", "id")]);
+}
+
+#[test]
+fn test_cte_column_list_explicit_reference_to_qualified_same_name_table() {
+    let output = test_sql("WITH r(x) AS (SELECT id FROM other.r) SELECT x FROM r").unwrap();
+    assert_eq!(output.column_lineage, vec![lineage("x", "other.r", "id")]);
+}
+
+#[test]
+fn test_non_recursive_cte_column_list_over_same_name_table() {
+    // Without RECURSIVE, the orders inside the body is the real table.
+    let output =
+        test_sql("WITH orders(order_id) AS (SELECT id FROM orders) SELECT * FROM orders").unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("order_id", "orders", "id")]
+    );
+}
+
+#[test]
+fn test_recursive_cte_shadowing_outer_cte_offers_no_outer_columns() {
+    // The recursive self-reference r is the inner CTE, not the outer
+    // one, so s.secret must not reach n.
+    let output = test_sql(
+        "WITH r AS (SELECT secret AS n FROM s) \
+         SELECT * FROM (WITH RECURSIVE r AS (SELECT id AS n FROM base \
+                        UNION ALL SELECT n FROM r WHERE n < 10) SELECT n FROM r) x",
+    )
+    .unwrap();
+    assert_eq!(output.column_lineage, vec![lineage("n", "base", "id")]);
+}
+
+#[test]
+fn test_recursive_cte_shadowing_outer_cte_star_offers_no_outer_columns() {
+    let output = test_sql(
+        "WITH r AS (SELECT secret AS n FROM s) \
+         SELECT * FROM (WITH RECURSIVE r AS (SELECT id AS n FROM base \
+                        UNION ALL SELECT n FROM r WHERE n < 10) SELECT * FROM r) x",
+    )
+    .unwrap();
+    assert_eq!(output.column_lineage, vec![lineage("n", "base", "id")]);
+}
+
+#[test]
+fn test_forward_cte_reference_offers_no_outer_columns() {
+    // Under WITH RECURSIVE, d's src is the sibling defined after it,
+    // not the outer src.
+    let output = test_sql(
+        "WITH src AS (SELECT secret AS a FROM s) \
+         SELECT * FROM (WITH RECURSIVE d AS (SELECT a FROM src), src AS (SELECT a FROM t) \
+                        SELECT a FROM d) x",
+    )
+    .unwrap();
+    assert_eq!(output.column_lineage, vec![lineage("a", "t", "a")]);
+}
+
+#[test]
+fn test_forward_cte_reference_star_offers_no_outer_columns() {
+    let output = test_sql(
+        "WITH src AS (SELECT secret AS a FROM s) \
+         SELECT * FROM (WITH RECURSIVE d AS (SELECT a FROM src), src AS (SELECT a FROM t) \
+                        SELECT * FROM d) x",
+    )
+    .unwrap();
+    assert_eq!(output.column_lineage, vec![lineage("a", "t", "a")]);
+}
+
+#[test]
+fn test_derived_column_list_with_colliding_scalar_subquery_offers_nothing() {
+    // The scalar subquery registers under its inner name a, pooling
+    // with the real a output, so the positions cannot be bound.
+    let output =
+        test_sql("SELECT * FROM (SELECT (SELECT a FROM t2), a FROM t1) AS d(p, q)").unwrap();
+    assert_eq!(output.column_lineage, vec![]);
+}
+
+#[test]
+fn test_cte_definition_column_list_with_colliding_scalar_subquery_offers_nothing() {
+    let output =
+        test_sql("WITH d(p, q) AS (SELECT (SELECT a FROM t2), a FROM t1) SELECT * FROM d").unwrap();
+    assert_eq!(output.column_lineage, vec![]);
+}
+
+#[test]
+fn test_cte_reference_column_list_with_colliding_scalar_subquery_offers_nothing() {
+    let output =
+        test_sql("WITH d AS (SELECT (SELECT a FROM t2), a FROM t1) SELECT * FROM d AS x(p, q)")
+            .unwrap();
+    assert_eq!(output.column_lineage, vec![]);
+}
+
+#[test]
+fn test_any_star_subquery_in_select_list_adds_no_column() {
+    let output = test_sql(
+        "WITH banned AS (SELECT user_id FROM bans) \
+         SELECT u.id, u.id = ANY (SELECT * FROM banned) AS is_banned FROM users u",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            lineage("id", "users", "id"),
+            lineage("is_banned", "users", "id"),
+        ]
+    );
+}
+
+#[test]
+fn test_forward_cte_reference_with_differing_outer_case() {
+    // The forward reference is written in the inner sibling's case;
+    // it must not be rewritten to the outer CTE's spelling.
+    let output = test_sql(
+        "WITH SRC AS (SELECT secret AS a FROM s) \
+         SELECT * FROM (WITH RECURSIVE d AS (SELECT a FROM src), src AS (SELECT a FROM t) \
+                        SELECT a FROM d) x",
+    )
+    .unwrap();
+    assert_eq!(output.column_lineage, vec![lineage("a", "t", "a")]);
 }
