@@ -131,6 +131,8 @@ def source_freshness_test(
     params = {key: criteria[key] for key in ("warn_after", "error_after", "filter") if criteria.get(key)}
     if loaded_at_field := source.get("loaded_at_field") or config.get("loaded_at_field"):
         params["loaded_at_field"] = loaded_at_field
+    if loaded_at_query := source.get("loaded_at_query") or config.get("loaded_at_query"):
+        params["loaded_at_query"] = loaded_at_query
     test_execution.params = params
     return test_execution
 

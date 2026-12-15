@@ -13,7 +13,12 @@ from openlineage.client.uuid import generate_new_uuid
 from openlineage.common.provider.dbt.facets import DbtRunRunFacet, DbtVersionRunFacet
 from openlineage.common.provider.dbt.processor import Adapter, DbtArtifactProcessor, DbtRunContext, ModelNode
 from openlineage.common.provider.dbt.utils import __version__ as openlineage_version
-from openlineage.common.provider.dbt.utils import get_dbt_command, get_dbt_profiles_dir, is_freshness_command
+from openlineage.common.provider.dbt.utils import (
+    get_dbt_command,
+    get_dbt_profiles_dir,
+    is_freshness_command,
+    source_freshness_test,
+)
 
 DBT_VERSION = "0.0.1"
 JOB_NAMESPACE = "job-namespace"
@@ -1235,6 +1240,25 @@ def test_get_dbt_command_takes_the_subcommand_not_option_values(command_line, ex
 )
 def test_is_freshness_command(command_line, expected):
     assert is_freshness_command(command_line) is expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"loaded_at_query": "select max(loaded_at) from raw.orders"},
+        {"config": {"loaded_at_query": "select max(loaded_at) from raw.orders"}},
+    ],
+    ids=["top-level", "config"],
+)
+def test_source_freshness_test_records_a_loaded_at_query(source):
+    source = {**source, "freshness": {"warn_after": {"count": 1, "period": "hour"}}}
+
+    test = source_freshness_test("source.shop.raw.orders", source, "pass", 0)
+
+    assert test.params == {
+        "warn_after": {"count": 1, "period": "hour"},
+        "loaded_at_query": "select max(loaded_at) from raw.orders",
+    }
 
 
 @pytest.mark.parametrize(

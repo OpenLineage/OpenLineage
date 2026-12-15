@@ -104,8 +104,8 @@ Commands other than `run`, `build`, `test`, `seed`, `snapshot`, `retry` and `sou
 named after the source's `unique_id` (for example `source.jaffle_shop.raw.orders`), its `jobType` is
 `FRESHNESS`, and the source table is its input. The `test` run facet of the end event holds the
 result. Its `status` is `pass`, or `fail` with the `severity` `warn` or `error`. Its `actual` is how many
-seconds old the newest record is, and its `params` are the source's `warn_after`, `error_after`, `filter` and
-`loaded_at_field`.
+seconds old the newest record is, and its `params` are the source's `warn_after`, `error_after`, `filter`, and
+`loaded_at_field` or `loaded_at_query`.
 
 A check that only warns completes the run. A stale source, or a check whose query fails, fails the run with
 the `errorMessage` that dbt Core v1 logs, such as `ERROR STALE freshness of raw.orders` or
