@@ -2890,6 +2890,7 @@ def test_source_freshness_events_from_structured_logs():
         assert start["run"]["runId"] == end["run"]["runId"]
         for event in (start, end):
             assert event["job"]["facets"]["jobType"]["jobType"] == "FRESHNESS"
+            assert event["job"]["facets"]["dbt_node"]["alias"] == "raw_orders"
             assert [dataset["name"] for dataset in event["inputs"]] == ["db.main.raw_orders"]
             assert event["outputs"] == []
     ends = {name: end for name, (_, end) in by_source.items()}

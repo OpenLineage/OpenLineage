@@ -629,6 +629,7 @@ def test_source_freshness_events_from_sources_json():
     assert len(starts) == 3
     for event in events:
         assert event.job.facets["jobType"].jobType == "FRESHNESS"
+        assert event.job.facets["dbt_node"].alias == "raw_orders"
         assert [dataset.name for dataset in event.inputs] == ["db.main.raw_orders"]
         assert event.outputs == []
     assert [ends[name].eventType for name in ("orders_fresh", "orders_warn", "orders_error")] == [

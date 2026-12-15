@@ -508,7 +508,7 @@ class DbtArtifactProcessor:
                         original_file_path=source.get("original_file_path"),
                         database=source.get("database"),
                         schema=source.get("schema"),
-                        alias=source.get("alias"),
+                        alias=source.get("alias") or source.get("identifier"),
                         unique_id=unique_id,
                     ),
                 },
