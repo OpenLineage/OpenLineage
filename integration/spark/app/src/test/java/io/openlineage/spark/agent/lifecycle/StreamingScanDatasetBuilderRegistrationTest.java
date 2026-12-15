@@ -29,12 +29,8 @@ class StreamingScanDatasetBuilderRegistrationTest {
             .build();
 
     assertThat(factory.getInputBuilders(context))
-        .filteredOn(
-            builder ->
-                builder
-                    .getClass()
-                    .getSimpleName()
-                    .equals("StreamingDataSourceV2ScanRelationDatasetBuilder"))
+        .extracting(builder -> builder.getClass().getSimpleName())
+        .filteredOn("StreamingDataSourceV2ScanRelationDatasetBuilder"::equals)
         .hasSize(streamingScanPlanIsPresent() ? 1 : 0);
   }
 
