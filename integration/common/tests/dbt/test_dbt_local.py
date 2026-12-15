@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import textwrap
 from enum import Enum
 from pathlib import Path
@@ -651,3 +652,29 @@ def test_source_freshness_events_from_sources_json():
     )
     assert "errorMessage" not in ends["orders_warn"].run.facets
     assert ends["orders_warn"].eventTime == "2026-12-01T07:00:28.708724Z"
+
+
+def test_source_freshness_end_event_carries_the_warehouse_query_id(tmp_path):
+    project_dir = tmp_path / "source_freshness"
+    shutil.copytree(f"{CURRENT_DIR}/source_freshness", project_dir)
+    sources_path = project_dir / "target" / "sources.json"
+    sources = json.loads(sources_path.read_text())
+    for result in sources["results"]:
+        result["adapter_response"]["query_id"] = f"query-of-{result['unique_id']}"
+    sources_path.write_text(json.dumps(sources))
+    processor = DbtLocalArtifactProcessor(
+        producer="https://github.com/OpenLineage/OpenLineage",
+        job_namespace="dbt",
+        project_dir=str(project_dir),
+        dbt_command_line=["dbt", "source", "freshness", "--profiles-dir", str(project_dir)],
+    )
+
+    events = processor.parse().events()
+
+    ends = [event for event in events if event.eventType != RunState.START]
+    assert len(ends) == 3
+    for event in ends:
+        assert event.run.facets["externalQuery"].externalQueryId == f"query-of-{event.job.name}"
+    for event in events:
+        if event.eventType == RunState.START:
+            assert "externalQuery" not in event.run.facets

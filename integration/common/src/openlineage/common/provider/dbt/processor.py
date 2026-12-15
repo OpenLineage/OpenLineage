@@ -544,7 +544,7 @@ class DbtArtifactProcessor:
             end = RunEvent(
                 eventType=RunState.COMPLETE if succeeded else RunState.FAIL,
                 eventTime=completed_at,
-                run=self.get_run(run_id=run_id, run_facets=end_facets),
+                run=self.get_run(run_id=run_id, query_id=self.get_query_id(result), run_facets=end_facets),
                 job=job,
                 producer=self.producer,
                 inputs=[source_dataset],  # type: ignore[list-item]
