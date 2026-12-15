@@ -679,3 +679,39 @@ def test_source_freshness_end_event_carries_the_warehouse_query_id(tmp_path):
     for event in events:
         if event.eventType == RunState.START:
             assert "externalQuery" not in event.run.facets
+
+
+def test_source_freshness_fails_a_check_that_could_not_run_with_the_query_error(tmp_path):
+    project_dir = tmp_path / "source_freshness"
+    shutil.copytree(f"{CURRENT_DIR}/source_freshness", project_dir)
+    sources_path = project_dir / "target" / "sources.json"
+    sources = json.loads(sources_path.read_text())
+    error = (
+        "Runtime Error in source orders_broken (models/sources.yml)\n"
+        '  Binder Error: Referenced column "no_such_column" not found in FROM clause!'
+    )
+    sources["results"].append(
+        {"unique_id": "source.otel_jaffle.raw.orders_broken", "error": error, "status": "runtime error"}
+    )
+    sources_path.write_text(json.dumps(sources))
+    processor = DbtLocalArtifactProcessor(
+        producer="https://github.com/OpenLineage/OpenLineage",
+        job_namespace="dbt",
+        project_dir=str(project_dir),
+        dbt_command_line=["dbt", "source", "freshness", "--profiles-dir", str(project_dir)],
+    )
+
+    events = processor.parse().events()
+
+    starts = [event for event in events if event.eventType == RunState.START]
+    assert sorted(event.job.name.rsplit(".", 1)[-1] for event in starts) == [
+        "orders_broken",
+        "orders_error",
+        "orders_fresh",
+        "orders_warn",
+    ]
+    broken = _freshness_end_events(events)["orders_broken"]
+    assert broken.eventType == RunState.FAIL
+    assert broken.run.facets["errorMessage"].message == error
+    assert broken.run.facets["test"].tests[0].status == "error"
+    assert [dataset.name for dataset in broken.inputs] == ["db.main.raw_orders"]

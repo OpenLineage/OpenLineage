@@ -521,7 +521,8 @@ class DbtArtifactProcessor:
     def parse_source_freshness(self, context: DbtRunContext) -> DbtEvents:
         """Build START and COMPLETE/FAIL events for each source in sources.json.
 
-        A source whose freshness query failed isn't in sources.json, so it gets no events.
+        dbt Core 1.7 writes a source whose freshness query failed with the query's error, and its run
+        fails with that error. dbt Core 1.8 and later leave such a source out, so it gets no events.
         """
         events = DbtEvents()
         for result in context.run_results["results"]:
@@ -575,7 +576,8 @@ class DbtArtifactProcessor:
             succeeded = status in ("pass", "warn")
             if not succeeded:
                 end_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
-                    message=source_freshness_message(
+                    message=result.get("error")
+                    or source_freshness_message(
                         unique_id, source.get("source_name"), source.get("name"), status
                     ),
                     programmingLanguage="sql",

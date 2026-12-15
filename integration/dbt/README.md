@@ -114,9 +114,10 @@ query's error as its `errorMessage`.
 On dbt Core v2, the events are sent while dbt checks the sources, and `dbt-ol freshness` reports the sources
 it checks the same way. With `--consume-structured-logs` on dbt Core v1, the events are sent while dbt checks
 the sources too, but the logs don't say how old the newest record is, so `actual` is left out. The default
-dbt Core v1 mode reads `target/sources.json` after dbt exits. dbt doesn't write a source whose query fails
-there, so that source gets no events. When `--output` (`-o`) writes the file somewhere else, no events are
-sent, and `dbt-ol send-events` doesn't send source freshness results.
+dbt Core v1 mode reads `target/sources.json` after dbt exits. dbt Core 1.8 and later don't write a source
+whose query fails there, so that source gets no events. dbt Core 1.7 writes it with the query's error but not
+when it ran, so both of its events carry the time `dbt-ol` reads the file. When `--output` (`-o`) writes the
+file somewhere else, no events are sent, and `dbt-ol send-events` doesn't send source freshness results.
 
 ### dbt-polars
 
