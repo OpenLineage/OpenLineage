@@ -136,7 +136,17 @@ impl Visit for With {
                 // or a repeated output name cannot be split by position -
                 // the columns keep names the CTE does not output, so none
                 // are offered to a wildcard.
-                if folded && alias_list_applied && !permuted_recursive_branch {
+                // A bare scalar subquery in the projection registers
+                // under its inner column's name, which may not be an
+                // output of the CTE and may pool with a real output of
+                // that name, so none of the columns are offered to a
+                // wildcard; explicit references still resolve through
+                // the frame collected below, as for a refused fold.
+                if folded
+                    && alias_list_applied
+                    && !permuted_recursive_branch
+                    && !projection_contains_subquery(&cte.query)
+                {
                     for (column, ancestors) in &f.column_ancestry {
                         columns
                             .entry(column.name.clone())
@@ -288,13 +298,18 @@ impl Visit for TableFactor {
                     {
                         frame.column_ancestry.clear();
                     }
-                    if !folded {
+                    if !folded || projection_contains_subquery(subquery) {
+                        // As in the CTE path: a bare scalar subquery
+                        // registers under its inner column's name and
+                        // can pool with a real output, so the columns
+                        // are withheld from wildcard expansion while
+                        // explicit references still resolve.
                         frame.withhold_wildcard_columns();
                     }
                     let table = context.table_meta(vec![alias.name.clone()]);
                     context.collect_with_table(frame, table);
                 } else {
-                    if !folded {
+                    if !folded || projection_contains_subquery(subquery) {
                         frame.withhold_wildcard_columns();
                     }
                     context.collect(frame);
@@ -337,6 +352,42 @@ impl Visit for TableFactor {
     }
 }
 
+/// Whether an expression is a scalar subquery, possibly parenthesised.
+/// Visited bare - as a whole projection, say - its selected columns
+/// register in the enclosing frame under their inner names. That is the
+/// long-standing behaviour for a scalar projection, and the wildcard
+/// offer withholds such a projection's columns instead (see
+/// [`projection_contains_subquery`]).
+fn is_scalar_subquery(expr: &Expr) -> bool {
+    match expr {
+        Expr::Subquery(_) => true,
+        Expr::Nested(inner) => is_scalar_subquery(inner),
+        _ => false,
+    }
+}
+
+/// Visits an operand of a larger expression. A scalar subquery operand -
+/// a comparison against one, `ANY(ARRAY(SELECT ...))`'s array, a
+/// function argument - is not a projection of the enclosing query: its
+/// selected columns must not register in this frame, where they would
+/// pool into an outer column that shares their inner name. It is
+/// visited isolated, as `EXISTS` and `IN` subqueries are; its tables
+/// still count as inputs, and the enclosing expression's other operands
+/// still contribute to the enclosing column. Every composite arm of
+/// `Expr::visit` (and the function and window visits) goes through
+/// here for its child expressions, which is what makes
+/// [`expr_contains_subquery`] a bare-subquery test. The exception is a
+/// join condition: its frame is already withheld from wildcard
+/// expansion, and explicit references resolve through the ancestry it
+/// pools, so operands there keep registering as they did before.
+fn visit_operand(expr: &Expr, context: &mut Context) -> Result<()> {
+    if is_scalar_subquery(expr) && !context.pool_subquery_operands() {
+        visit_isolated(context, |ctx| expr.visit(ctx))
+    } else {
+        expr.visit(context)
+    }
+}
+
 /// Process expression in case where we want to extract lineage (for eg. in subqueries)
 /// This means most enum types are untouched, where in other contexts they'd be processed.
 impl Visit for Expr {
@@ -352,28 +403,32 @@ impl Visit for Expr {
                     // enclosing query, so visit it isolated, as a
                     // WHERE clause is visited. The tested expression
                     // still contributes to the enclosing column.
-                    expr.visit(context)?;
+                    visit_operand(expr, context)?;
                     visit_isolated(context, |ctx| subquery.visit(ctx))?;
                 }
                 InTarget::List(list) => {
-                    expr.visit(context)?;
+                    visit_operand(expr, context)?;
                     for e in list {
-                        e.visit(context)?;
+                        visit_operand(e, context)?;
                     }
                 }
                 InTarget::Unnest(array_expr) => {
-                    expr.visit(context)?;
-                    array_expr.visit(context)?;
+                    // `x IN UNNEST(ARRAY(SELECT ...))` is a predicate
+                    // like `IN (SELECT ...)`; the array expression's
+                    // subquery is isolated by the operand visit and by
+                    // the function visit inside it.
+                    visit_operand(expr, context)?;
+                    visit_operand(array_expr, context)?;
                 }
                 // `x IN table_name` (SQLite) is not supported for lineage extraction.
                 InTarget::Table { .. } => {}
             },
             Expr::BinaryOp { left, op: _, right } => {
-                left.visit(context)?;
-                right.visit(context)?;
+                visit_operand(left, context)?;
+                visit_operand(right, context)?;
             }
             Expr::UnaryOp { op: _, expr } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
             }
             Expr::Case {
                 operand,
@@ -382,16 +437,16 @@ impl Visit for Expr {
                 ..
             } => {
                 if let Some(expr) = operand {
-                    expr.visit(context)?;
+                    visit_operand(expr, context)?;
                 }
 
                 for case_when in conditions {
-                    case_when.condition.visit(context)?;
-                    case_when.result.visit(context)?;
+                    visit_operand(&case_when.condition, context)?;
+                    visit_operand(&case_when.result, context)?;
                 }
 
                 if let Some(expr) = else_result {
-                    expr.visit(context)?;
+                    visit_operand(expr, context)?;
                 }
             }
             Expr::Identifier(id) => {
@@ -427,7 +482,7 @@ impl Visit for Expr {
             | Expr::IsUnknown(expr)
             | Expr::IsNotUnknown(expr)
             | Expr::IsJson { expr, .. } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
             }
             Expr::AnyOp {
                 left,
@@ -440,14 +495,11 @@ impl Visit for Expr {
                 compare_op: _,
                 right,
             } => {
-                left.visit(context)?;
-                // `x = ANY (SELECT ...)` is a predicate like `IN`:
-                // the subquery's columns are not outputs here.
-                if matches!(right.as_ref(), Expr::Subquery(_)) {
-                    visit_isolated(context, |ctx| right.visit(ctx))?;
-                } else {
-                    right.visit(context)?;
-                }
+                visit_operand(left, context)?;
+                // `x = ANY (SELECT ...)` and `x = ANY(ARRAY(SELECT
+                // ...))` are predicates like `IN`: the subquery's
+                // columns are not outputs here.
+                visit_operand(right, context)?;
             }
             Expr::Between {
                 expr,
@@ -455,9 +507,9 @@ impl Visit for Expr {
                 low,
                 high,
             } => {
-                expr.visit(context)?;
-                low.visit(context)?;
-                high.visit(context)?;
+                visit_operand(expr, context)?;
+                visit_operand(low, context)?;
+                visit_operand(high, context)?;
             }
             Expr::Like {
                 negated: _,
@@ -480,28 +532,28 @@ impl Visit for Expr {
                 escape_char,
                 ..
             } => {
-                expr.visit(context)?;
-                pattern.visit(context)?;
+                visit_operand(expr, context)?;
+                visit_operand(pattern, context)?;
                 if let Some(escape) = escape_char {
-                    escape.visit(context)?;
+                    visit_operand(escape, context)?;
                 }
             }
             Expr::Cast { expr, .. } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
             }
             Expr::AtTimeZone { timestamp, .. } => {
-                timestamp.visit(context)?;
+                visit_operand(timestamp, context)?;
             }
             Expr::Extract {
                 field: _,
                 syntax: _,
                 expr,
             } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
             }
             Expr::Position { expr, r#in } => {
-                expr.visit(context)?;
-                r#in.visit(context)?;
+                visit_operand(expr, context)?;
+                visit_operand(r#in, context)?;
             }
             Expr::Substring {
                 expr,
@@ -509,12 +561,12 @@ impl Visit for Expr {
                 substring_for,
                 ..
             } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
                 if let Some(e) = substring_from {
-                    e.visit(context)?;
+                    visit_operand(e, context)?;
                 }
                 if let Some(e) = substring_for {
-                    e.visit(context)?;
+                    visit_operand(e, context)?;
                 }
             }
             Expr::Trim {
@@ -523,9 +575,9 @@ impl Visit for Expr {
                 trim_what,
                 ..
             } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
                 if let Some(e) = trim_what {
-                    e.visit(context)?;
+                    visit_operand(e, context)?;
                 }
             }
             Expr::Overlay {
@@ -534,39 +586,39 @@ impl Visit for Expr {
                 overlay_from,
                 overlay_for,
             } => {
-                expr.visit(context)?;
-                overlay_what.visit(context)?;
-                overlay_from.visit(context)?;
+                visit_operand(expr, context)?;
+                visit_operand(overlay_what, context)?;
+                visit_operand(overlay_from, context)?;
                 if let Some(e) = overlay_for {
-                    e.visit(context)?;
+                    visit_operand(e, context)?;
                 }
             }
             Expr::Collate { expr, .. } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
             }
             Expr::Nested(expr) => {
                 expr.visit(context)?;
             }
             Expr::CompoundFieldAccess { root, access_chain } => {
-                root.visit(context)?;
+                visit_operand(root, context)?;
                 for access_expr in access_chain {
                     match access_expr {
-                        AccessExpr::Dot(expr) => expr.visit(context)?,
+                        AccessExpr::Dot(expr) => visit_operand(expr, context)?,
                         AccessExpr::Subscript(subscript) => match subscript {
-                            Subscript::Index { index } => index.visit(context)?,
+                            Subscript::Index { index } => visit_operand(index, context)?,
                             Subscript::Slice {
                                 lower_bound,
                                 upper_bound,
                                 stride,
                             } => {
                                 if let Some(lower) = lower_bound {
-                                    lower.visit(context)?;
+                                    visit_operand(lower, context)?;
                                 }
                                 if let Some(upper) = upper_bound {
-                                    upper.visit(context)?;
+                                    visit_operand(upper, context)?;
                                 }
                                 if let Some(stride_expr) = stride {
-                                    stride_expr.visit(context)?;
+                                    visit_operand(stride_expr, context)?;
                                 }
                             }
                         },
@@ -582,26 +634,26 @@ impl Visit for Expr {
             Expr::GroupingSets(list) | Expr::Cube(list) | Expr::Rollup(list) => {
                 for exprs in list {
                     for expr in exprs {
-                        expr.visit(context)?;
+                        visit_operand(expr, context)?;
                     }
                 }
             }
             Expr::Tuple(exprs) => {
                 for expr in exprs {
-                    expr.visit(context)?;
+                    visit_operand(expr, context)?;
                 }
             }
             Expr::Array(array) => {
                 for e in &array.elem {
-                    e.visit(context)?;
+                    visit_operand(e, context)?;
                 }
             }
             Expr::JsonAccess { value, path: _ } => {
-                value.visit(context)?;
+                visit_operand(value, context)?;
             }
             Expr::IsDistinctFrom(left, right) | Expr::IsNotDistinctFrom(left, right) => {
-                left.visit(context)?;
-                right.visit(context)?;
+                visit_operand(left, context)?;
+                visit_operand(right, context)?;
             }
             _ => {}
         }
@@ -613,20 +665,30 @@ impl Visit for Function {
     fn visit(&self, context: &mut Context) -> Result<()> {
         match &self.args {
             FunctionArguments::None => {}
-            FunctionArguments::Subquery(query) => query.visit(context)?,
+            // A function over a subquery (`ARRAY(SELECT ...)`) does
+            // not project the subquery's columns into this frame;
+            // they would register under their inner names and pool
+            // with real outputs. Its tables still count as inputs.
+            FunctionArguments::Subquery(query) => {
+                if context.pool_subquery_operands() {
+                    query.visit(context)?
+                } else {
+                    visit_isolated(context, |ctx| query.visit(ctx))?
+                }
+            }
             FunctionArguments::List(arguments) => {
                 for arg in &arguments.args {
                     arg.visit(context)?;
                 }
                 for clause in &arguments.clauses {
                     if let FunctionArgumentClause::Where(predicate) = clause {
-                        predicate.visit(context)?;
+                        visit_operand(predicate, context)?;
                     }
                 }
             }
         }
         if let Some(filter) = &self.filter {
-            filter.visit(context)?;
+            visit_operand(filter, context)?;
         }
         if let Some(spec) = &self.over {
             spec.visit(context)?;
@@ -657,7 +719,7 @@ impl Visit for FunctionArg {
 impl Visit for FunctionArgExpr {
     fn visit(&self, context: &mut Context) -> Result<()> {
         match self {
-            FunctionArgExpr::Expr(expr) => expr.visit(context),
+            FunctionArgExpr::Expr(expr) => visit_operand(expr, context),
             _ => Ok(()),
         }
     }
@@ -674,11 +736,11 @@ impl Visit for WindowType {
 impl Visit for WindowSpec {
     fn visit(&self, context: &mut Context) -> Result<()> {
         for expr in &self.partition_by {
-            expr.visit(context)?;
+            visit_operand(expr, context)?;
         }
 
         for order in &self.order_by {
-            order.expr.visit(context)?;
+            visit_operand(&order.expr, context)?;
         }
 
         Ok(())
@@ -712,6 +774,7 @@ impl Visit for Join {
                 // A match condition is a join condition like the ON
                 // clause below, so it gets the same withheld frame.
                 context.push_frame();
+                context.set_pool_subquery_operands();
                 match_condition.visit(context)?;
                 let frame = context.pop_frame().unwrap();
                 collect_withheld(context, frame);
@@ -732,6 +795,7 @@ impl Visit for Join {
             // columns withheld from wildcard expansion; the ancestry
             // itself carries up, as it does for explicit references.
             context.push_frame();
+            context.set_pool_subquery_operands();
             expr.visit(context)?;
             let frame = context.pop_frame().unwrap();
             collect_withheld(context, frame);
@@ -766,7 +830,10 @@ fn visit_wildcard_replacements(
             let descendant =
                 wildcard_replacement_name(options, &item.column_name, context.dialect().as_base());
             context.set_column_context(Some(ColumnMeta::new(descendant, None)));
-            item.expr.visit(context)?;
+            // The replacement is an operand of the wildcard, not a
+            // projection: a scalar subquery there registers nothing
+            // under its inner name.
+            visit_operand(&item.expr, context)?;
         }
         context.set_column_context(None);
     }
@@ -1407,12 +1474,13 @@ fn is_generated_output_name(name: &Option<String>) -> bool {
     matches!(name, Some(name) if generated_column_index(name).is_some())
 }
 
-/// Whether any projection of a query contains a subquery whose selected
-/// columns register in the query's own frame - a scalar subquery, or a
-/// function over one. `EXISTS`, `IN`, and `ANY`/`ALL` subqueries are
-/// visited isolated and register nothing there, so they do not count;
-/// neither do subqueries in other clauses, which are isolated or
-/// collected under their own origin.
+/// Whether any projection of a query is a bare scalar subquery, whose
+/// selected columns register in the query's own frame under their inner
+/// names rather than the projection's output name. A subquery nested
+/// inside a larger expression - a comparison, a function argument,
+/// `EXISTS`, `IN`, `ANY`/`ALL` - is visited isolated and registers
+/// nothing there, so it does not count; neither do subqueries in other
+/// clauses, which are isolated or collected under their own origin.
 fn projection_contains_subquery(query: &Query) -> bool {
     fn body_contains(body: &SetExpr) -> bool {
         match body {
@@ -1426,6 +1494,13 @@ fn projection_contains_subquery(query: &Query) -> bool {
             SetExpr::SetOperation { left, right, .. } => {
                 body_contains(left) || body_contains(right)
             }
+            // A VALUES row is a projection of its expressions, so a
+            // bare scalar subquery there registers the same way.
+            SetExpr::Values(values) => values
+                .rows
+                .iter()
+                .flat_map(|row| row.iter())
+                .any(expr_contains_subquery),
             _ => false,
         }
     }
@@ -1433,176 +1508,13 @@ fn projection_contains_subquery(query: &Query) -> bool {
     body_contains(&query.body)
 }
 
-/// Whether an expression contains a subquery that registers its selected
-/// columns in the enclosing frame; see [`projection_contains_subquery`].
-/// Mirrors the expression shapes `Expr::visit` descends into.
+/// Whether an expression's selected columns register in the enclosing
+/// frame; see [`projection_contains_subquery`]. Only a bare scalar
+/// subquery does: every composite expression visits its operands
+/// through [`visit_operand`], which isolates a subquery operand, and a
+/// function over a subquery isolates it in the function visit.
 fn expr_contains_subquery(expr: &Expr) -> bool {
-    match expr {
-        Expr::Subquery(_) => true,
-        // Isolated when visited: registers nothing in this frame.
-        Expr::Exists { .. } => false,
-        Expr::In { expr, target, .. } => {
-            expr_contains_subquery(expr)
-                || match target {
-                    InTarget::List(list) => list.iter().any(expr_contains_subquery),
-                    InTarget::Unnest(array_expr) => expr_contains_subquery(array_expr),
-                    InTarget::Subquery(_) | InTarget::Table { .. } => false,
-                }
-        }
-        Expr::AnyOp { left, right, .. } | Expr::AllOp { left, right, .. } => {
-            expr_contains_subquery(left)
-                || (!matches!(right.as_ref(), Expr::Subquery(_)) && expr_contains_subquery(right))
-        }
-        Expr::BinaryOp { left, right, .. } => {
-            expr_contains_subquery(left) || expr_contains_subquery(right)
-        }
-        Expr::UnaryOp { expr, .. }
-        | Expr::Cast { expr, .. }
-        | Expr::AtTimeZone {
-            timestamp: expr, ..
-        }
-        | Expr::Extract { expr, .. }
-        | Expr::Collate { expr, .. }
-        | Expr::Nested(expr)
-        | Expr::JsonAccess { value: expr, .. }
-        | Expr::IsFalse(expr)
-        | Expr::IsNotFalse(expr)
-        | Expr::IsTrue(expr)
-        | Expr::IsNotTrue(expr)
-        | Expr::IsNull(expr)
-        | Expr::IsNotNull(expr)
-        | Expr::IsUnknown(expr)
-        | Expr::IsNotUnknown(expr)
-        | Expr::IsJson { expr, .. } => expr_contains_subquery(expr),
-        Expr::Case {
-            operand,
-            conditions,
-            else_result,
-            ..
-        } => {
-            operand.as_deref().is_some_and(expr_contains_subquery)
-                || conditions.iter().any(|when| {
-                    expr_contains_subquery(&when.condition) || expr_contains_subquery(&when.result)
-                })
-                || else_result.as_deref().is_some_and(expr_contains_subquery)
-        }
-        Expr::Function(func) => {
-            let args_contain = match &func.args {
-                FunctionArguments::None => false,
-                FunctionArguments::Subquery(_) => true,
-                FunctionArguments::List(arguments) => {
-                    arguments.args.iter().any(|arg| match arg {
-                        FunctionArg::Named { arg, .. } | FunctionArg::ExprNamed { arg, .. } => {
-                            matches!(arg, FunctionArgExpr::Expr(expr) if expr_contains_subquery(expr))
-                        }
-                        FunctionArg::Unnamed(arg) => {
-                            matches!(arg, FunctionArgExpr::Expr(expr) if expr_contains_subquery(expr))
-                        }
-                    }) || arguments.clauses.iter().any(|clause| {
-                        matches!(clause, FunctionArgumentClause::Where(predicate) if expr_contains_subquery(predicate))
-                    })
-                }
-            };
-            args_contain
-                || func.filter.as_deref().is_some_and(expr_contains_subquery)
-                || func.over.as_ref().is_some_and(|spec| match spec {
-                    WindowType::WindowSpec(spec) => {
-                        spec.partition_by.iter().any(expr_contains_subquery)
-                            || spec
-                                .order_by
-                                .iter()
-                                .any(|order| expr_contains_subquery(&order.expr))
-                    }
-                    WindowType::NamedWindow(..) => false,
-                })
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            expr_contains_subquery(expr)
-                || expr_contains_subquery(low)
-                || expr_contains_subquery(high)
-        }
-        Expr::Like {
-            expr,
-            pattern,
-            escape_char,
-            ..
-        }
-        | Expr::ILike {
-            expr,
-            pattern,
-            escape_char,
-            ..
-        }
-        | Expr::SimilarTo {
-            expr,
-            pattern,
-            escape_char,
-            ..
-        } => {
-            expr_contains_subquery(expr)
-                || expr_contains_subquery(pattern)
-                || escape_char.as_deref().is_some_and(expr_contains_subquery)
-        }
-        Expr::Position { expr, r#in } => {
-            expr_contains_subquery(expr) || expr_contains_subquery(r#in)
-        }
-        Expr::Substring {
-            expr,
-            substring_from,
-            substring_for,
-            ..
-        } => {
-            expr_contains_subquery(expr)
-                || substring_from
-                    .as_deref()
-                    .is_some_and(expr_contains_subquery)
-                || substring_for.as_deref().is_some_and(expr_contains_subquery)
-        }
-        Expr::Trim {
-            expr, trim_what, ..
-        } => {
-            expr_contains_subquery(expr) || trim_what.as_deref().is_some_and(expr_contains_subquery)
-        }
-        Expr::Overlay {
-            expr,
-            overlay_what,
-            overlay_from,
-            overlay_for,
-        } => {
-            expr_contains_subquery(expr)
-                || expr_contains_subquery(overlay_what)
-                || expr_contains_subquery(overlay_from)
-                || overlay_for.as_deref().is_some_and(expr_contains_subquery)
-        }
-        Expr::CompoundFieldAccess { root, access_chain } => {
-            expr_contains_subquery(root)
-                || access_chain.iter().any(|access| match access {
-                    AccessExpr::Dot(expr) => expr_contains_subquery(expr),
-                    AccessExpr::Subscript(subscript) => match subscript {
-                        Subscript::Index { index } => expr_contains_subquery(index),
-                        Subscript::Slice {
-                            lower_bound,
-                            upper_bound,
-                            stride,
-                        } => [lower_bound, upper_bound, stride]
-                            .into_iter()
-                            .flatten()
-                            .any(expr_contains_subquery),
-                    },
-                })
-        }
-        Expr::GroupingSets(list) | Expr::Cube(list) | Expr::Rollup(list) => {
-            list.iter().flatten().any(expr_contains_subquery)
-        }
-        Expr::Tuple(exprs) => exprs.iter().any(expr_contains_subquery),
-        Expr::Array(array) => array.elem.iter().any(expr_contains_subquery),
-        Expr::IsDistinctFrom(left, right) | Expr::IsNotDistinctFrom(left, right) => {
-            expr_contains_subquery(left) || expr_contains_subquery(right)
-        }
-        _ => false,
-    }
+    is_scalar_subquery(expr)
 }
 
 /// Renames a derived table's output columns according to a column alias

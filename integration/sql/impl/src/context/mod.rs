@@ -212,6 +212,15 @@ pub struct ContextFrame {
     // table references become inputs directly. Frame merges must never
     // overwrite the receiving frame's flag with the merged frame's.
     pub is_main_body: bool,
+    // Whether scalar subquery operands in this frame register their
+    // columns here instead of being visited isolated. Set only for a
+    // join condition, whose frame is withheld from wildcard expansion
+    // but whose ancestry explicit references resolve through, as they
+    // did before operand isolation. Not inherited by nested frames: a
+    // subquery inside the condition is a new query scope, where operand
+    // isolation applies as usual and only its projection columns
+    // register back into the condition's frame.
+    pool_subquery_operands: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -254,6 +263,7 @@ impl ContextFrame {
             recursive_cte: None,
             forward_cte_names: HashSet::new(),
             is_main_body: true,
+            pool_subquery_operands: false,
         }
     }
 
@@ -560,6 +570,16 @@ impl<'a> Context<'a> {
 
     pub fn unset_frame_to_main_body(&mut self) {
         self.frames.last_mut().unwrap().is_main_body = false;
+    }
+
+    pub fn set_pool_subquery_operands(&mut self) {
+        self.frames.last_mut().unwrap().pool_subquery_operands = true;
+    }
+
+    pub fn pool_subquery_operands(&self) -> bool {
+        self.frames
+            .last()
+            .is_some_and(|frame| frame.pool_subquery_operands)
     }
 
     pub fn pop_frame(&mut self) -> Option<ContextFrame> {
