@@ -132,12 +132,19 @@ public class GcpLineageTransport extends Transport {
           new ApiFutureCallback<ProcessOpenLineageRunEventResponse>() {
             @Override
             public void onFailure(Throwable t) {
-              log.error("Failed to collect a lineage event: {}", request.getOpenLineage(), t);
+              log.error(
+                  "Failed to collect a lineage event for parent {}: {}",
+                  request.getParent(),
+                  t.getMessage());
+              log.debug(
+                  "Exception details while collecting lineage event for parent {}",
+                  request.getParent(),
+                  t);
             }
 
             @Override
             public void onSuccess(ProcessOpenLineageRunEventResponse result) {
-              log.debug("Event sent successfully: {}", request.getOpenLineage());
+              log.debug("Event sent successfully for parent: {}", request.getParent());
             }
           };
       ApiFutures.addCallback(future, callback, MoreExecutors.directExecutor());

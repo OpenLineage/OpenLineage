@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.api.core.ApiFuture;
+import com.google.api.core.ApiFutures;
 import com.google.api.gax.retrying.RetrySettings;
 import com.google.api.gax.rpc.AsyncTaskException;
 import com.google.cloud.datacatalog.lineage.v1.ProcessOpenLineageRunEventRequest;
@@ -93,6 +94,64 @@ class GcpLineageTransportTest {
             .setOpenLineage(OpenLineageHelper.jsonToStruct(OpenLineageClientUtils.toJson(event)))
             .build();
     when(asyncClient.processOpenLineageRunEvent(request)).thenReturn(mock(ApiFuture.class));
+
+    client.emit(event);
+
+    verify(asyncClient, times(1)).processOpenLineageRunEvent(request);
+  }
+
+  @Test
+  void clientEmitsRunEventGCPTransportAsyncModeSuccessCallback() throws Exception {
+    AsyncLineageProducerClient asyncClient = mock(AsyncLineageProducerClient.class);
+    GcpLineageTransportConfig config = new GcpLineageTransportConfig();
+
+    config.setProjectId("my-project");
+    config.setLocation("us");
+
+    GcpLineageTransport.ProducerClientWrapper clientWrapper =
+        new GcpLineageTransport.ProducerClientWrapper(config, asyncClient);
+
+    Transport transport = new GcpLineageTransport(clientWrapper);
+    OpenLineageClient client = new OpenLineageClient(transport);
+
+    OpenLineage.RunEvent event = runEvent();
+    ProcessOpenLineageRunEventRequest request =
+        ProcessOpenLineageRunEventRequest.newBuilder()
+            .setParent("projects/my-project/locations/us")
+            .setOpenLineage(OpenLineageHelper.jsonToStruct(OpenLineageClientUtils.toJson(event)))
+            .build();
+    when(asyncClient.processOpenLineageRunEvent(request))
+        .thenReturn(
+            ApiFutures.immediateFuture(ProcessOpenLineageRunEventResponse.newBuilder().build()));
+
+    client.emit(event);
+
+    verify(asyncClient, times(1)).processOpenLineageRunEvent(request);
+  }
+
+  @Test
+  void clientEmitsRunEventGCPTransportAsyncModeFailureCallback() throws Exception {
+    AsyncLineageProducerClient asyncClient = mock(AsyncLineageProducerClient.class);
+    GcpLineageTransportConfig config = new GcpLineageTransportConfig();
+
+    config.setProjectId("my-project");
+    config.setLocation("us");
+
+    GcpLineageTransport.ProducerClientWrapper clientWrapper =
+        new GcpLineageTransport.ProducerClientWrapper(config, asyncClient);
+
+    Transport transport = new GcpLineageTransport(clientWrapper);
+    OpenLineageClient client = new OpenLineageClient(transport);
+
+    OpenLineage.RunEvent event = runEvent();
+    ProcessOpenLineageRunEventRequest request =
+        ProcessOpenLineageRunEventRequest.newBuilder()
+            .setParent("projects/my-project/locations/us")
+            .setOpenLineage(OpenLineageHelper.jsonToStruct(OpenLineageClientUtils.toJson(event)))
+            .build();
+    when(asyncClient.processOpenLineageRunEvent(request))
+        .thenReturn(
+            ApiFutures.immediateFailedFuture(new RuntimeException("INVALID_ARGUMENT: test")));
 
     client.emit(event);
 
