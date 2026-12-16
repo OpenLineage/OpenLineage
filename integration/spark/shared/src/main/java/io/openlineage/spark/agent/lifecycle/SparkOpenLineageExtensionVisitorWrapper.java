@@ -52,10 +52,12 @@ public final class SparkOpenLineageExtensionVisitorWrapper {
       "io.openlineage.spark.extension.OpenLineageExtensionProvider";
 
   /**
-   * Caps consecutive failed lookups. A failure to read one services file is skipped, but a failure
-   * to list the files at all repeats on every lookup.
+   * Guards the provider lookup against a failure which repeats on every attempt instead of moving
+   * past the services file or provider which failed. Every known failure moves past it, so the
+   * limit is set well above any realistic number of broken providers. The {@link ServiceLoader}
+   * iterator does not show whether a failure moved past anything, so all failures count.
    */
-  private static final int MAX_PROVIDER_LOOKUP_FAILURES = 10;
+  private static final int MAX_PROVIDER_LOOKUP_FAILURES = 100;
 
   private static ByteBuffer providerClassBytes;
   private static boolean providerFailWarned;
@@ -277,29 +279,25 @@ public final class SparkOpenLineageExtensionVisitorWrapper {
     Iterator<OpenLineageExtensionProvider> iterator =
         ServiceLoader.load(OpenLineageExtensionProvider.class, classLoader).iterator();
     List<OpenLineageExtensionProvider> providers = new ArrayList<>();
-    while (hasNextProvider(iterator)) {
+    int failures = 0;
+    while (failures < MAX_PROVIDER_LOOKUP_FAILURES) {
       try {
+        if (!iterator.hasNext()) {
+          return providers;
+        }
         providers.add(iterator.next());
       } catch (ServiceConfigurationError | LinkageError e) {
+        // the iterator has moved past the services file or provider class which failed, so
+        // the next attempt continues with the next one. Java 9+ loads provider classes in
+        // hasNext() and Java 8 in next(), so a failure can come from either.
+        failures++;
         log.warn("Skipping OpenLineageExtensionProvider which failed to load", e);
       }
     }
+    log.warn(
+        "Stopped looking up OpenLineageExtensionProvider implementations after {} failures",
+        MAX_PROVIDER_LOOKUP_FAILURES);
     return providers;
-  }
-
-  private static boolean hasNextProvider(Iterator<OpenLineageExtensionProvider> iterator) {
-    for (int failures = 1; ; failures++) {
-      try {
-        return iterator.hasNext();
-      } catch (ServiceConfigurationError | LinkageError e) {
-        // the iterator has moved past the services file or provider class which failed, so
-        // retrying continues with the next one. On Java 9+, provider classes are loaded here.
-        log.warn("Failed to look up further OpenLineageExtensionProvider implementations", e);
-        if (failures >= MAX_PROVIDER_LOOKUP_FAILURES) {
-          return false;
-        }
-      }
-    }
   }
 
   private static void loadProviderToAvailableClassloaders(List<ClassLoader> classloaders)
@@ -392,15 +390,36 @@ public final class SparkOpenLineageExtensionVisitorWrapper {
    */
   static Optional<Object> loadVisitor(OpenLineageExtensionProvider provider) {
     try {
-      Class<?> visitorClass =
-          Class.forName(provider.getVisitorClassName(), true, provider.getClass().getClassLoader());
-      return Optional.of(visitorClass.newInstance());
+      return Optional.of(loadVisitorClass(provider).newInstance());
     } catch (Exception | LinkageError e) {
       log.warn(
           "Skipping OpenLineageExtensionProvider {} whose visitor failed to load",
           provider.getClass().getName(),
           e);
       return Optional.empty();
+    }
+  }
+
+  private static Class<?> loadVisitorClass(OpenLineageExtensionProvider provider)
+      throws ClassNotFoundException {
+    String visitorClassName = provider.getVisitorClassName();
+    ClassLoader providerClassloader = provider.getClass().getClassLoader();
+    try {
+      return Class.forName(visitorClassName, true, providerClassloader);
+    } catch (ClassNotFoundException e) {
+      ClassLoader ownClassloader = SparkOpenLineageExtensionVisitorWrapper.class.getClassLoader();
+      if (ownClassloader.equals(providerClassloader)) {
+        throw e;
+      }
+      // the visitor may be visible only to this class, for example when an unshaded connector is
+      // in a parent classloader and spark-extension-interfaces is added to the classloader of the
+      // agent
+      try {
+        return Class.forName(visitorClassName, true, ownClassloader);
+      } catch (ClassNotFoundException fallbackFailure) {
+        fallbackFailure.addSuppressed(e);
+        throw fallbackFailure;
+      }
     }
   }
 

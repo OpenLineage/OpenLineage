@@ -51,7 +51,12 @@ public class ExtensionClassloader extends ClassLoader {
     List<Enumeration<URL>> enumerations = new ArrayList<>();
 
     for (ClassLoader classLoader : classLoaders) {
-      enumerations.add(classLoader.getResources(name));
+      // skip only the failing classloader, so the others can still provide their resources
+      try {
+        enumerations.add(classLoader.getResources(name));
+      } catch (IOException e) {
+        log.warn("Skipping classloader {} which failed to list {} resources", classLoader, name, e);
+      }
     }
 
     return Iterators.asEnumeration(

@@ -25,15 +25,20 @@ import io.openlineage.spark.shade.extension.v1.LineageRelationProvider;
 import io.openlineage.spark.shade.extension.v1.OutputDatasetWithDelegate;
 import io.openlineage.spark.shade.extension.v1.OutputDatasetWithIdentifier;
 import io.openlineage.spark.shade.extension.v1.OutputLineageNode;
+import io.openlineage.spark.shade.extension.v1.lifecycle.plan.SparkOpenLineageExtensionVisitor;
+import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
 import org.apache.commons.lang3.tuple.Pair;
@@ -353,6 +358,61 @@ class SparkOpenLineageExtensionVisitorWrapperTest {
   }
 
   @Test
+  void testLoadProvidersContinuesPastTenIncompatibleProviders(@TempDir Path dir) throws Exception {
+    List<String> entries = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      entries.add("com.example.IncompatibleExtensionProvider" + i);
+    }
+    entries.add(AnotherTestExtensionProvider.class.getName());
+    Path services = dir.resolve(SERVICES_FILE);
+    Files.createDirectories(services.getParent());
+    Files.write(services, entries);
+
+    try (URLClassLoader loader =
+        new URLClassLoader(new URL[] {dir.toUri().toURL()}, getClass().getClassLoader()) {
+          @Override
+          protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (name.startsWith("com.example.IncompatibleExtensionProvider")) {
+              throw new UnsupportedClassVersionError(name);
+            }
+            return super.loadClass(name, resolve);
+          }
+        }) {
+      List<OpenLineageExtensionProvider> providers =
+          SparkOpenLineageExtensionVisitorWrapper.loadProviders(Collections.singletonList(loader));
+
+      assertThat(providers)
+          .extracting(Object::getClass)
+          .contains(AnotherTestExtensionProvider.class);
+    }
+  }
+
+  @Test
+  void testLoadProvidersSkipsClassloaderWhichFailsToListServicesFiles() throws Exception {
+    // the failure repeats on every lookup, which could make the lookup loop forever. The
+    // classloader stops failing after many lookups, so such a loop ends and fails the test.
+    AtomicInteger lookups = new AtomicInteger();
+    try (URLClassLoader failing =
+        new URLClassLoader(new URL[0], getClass().getClassLoader()) {
+          @Override
+          public Enumeration<URL> getResources(String name) throws IOException {
+            if (SERVICES_FILE.equals(name) && lookups.incrementAndGet() <= 1000) {
+              throw new IOException("cannot list " + name);
+            }
+            return super.getResources(name);
+          }
+        }) {
+      List<OpenLineageExtensionProvider> providers =
+          SparkOpenLineageExtensionVisitorWrapper.loadProviders(Collections.singletonList(failing));
+
+      assertThat(lookups).hasValueLessThan(10);
+      assertThat(providers)
+          .extracting(Object::getClass)
+          .contains(TestOpenLineageExtensionProvider.class);
+    }
+  }
+
+  @Test
   void testLoadVisitorUsesProviderClassloader(@TempDir Path dir) throws Exception {
     JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
     assumeTrue(compiler != null, "requires a JDK");
@@ -399,6 +459,62 @@ class SparkOpenLineageExtensionVisitorWrapperTest {
       assertThat(SparkOpenLineageExtensionVisitorWrapper.loadVisitor(isolatedProvider))
           .hasValueSatisfying(
               v -> assertThat(v.getClass().getClassLoader()).isSameAs(connectorLoader));
+    }
+  }
+
+  @Test
+  void testLoadVisitorFallsBackToOwnClassloader(@TempDir Path dir) throws Exception {
+    JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+    assumeTrue(compiler != null, "requires a JDK");
+    // an unshaded connector, whose visitor comes from spark-extension-interfaces
+    Path provider =
+        writeSource(
+            dir,
+            "com/example/unshaded/UnshadedExtensionProvider.java",
+            "package com.example.unshaded;\n"
+                + "public class UnshadedExtensionProvider implements "
+                + OpenLineageExtensionProvider.class.getName()
+                + " {\n"
+                + "  public String shadedPackage() { return \"io.openlineage.spark.shade\"; }\n"
+                + "}\n");
+    int result =
+        compiler.run(
+            null,
+            null,
+            null,
+            "-classpath",
+            Paths.get(location(OpenLineageExtensionProvider.class).toURI()).toString(),
+            "-d",
+            dir.toString(),
+            provider.toString());
+    assertThat(result).isZero();
+
+    // the connector is in a parent classloader, which cannot see spark-extension-interfaces added
+    // to the classloader of the agent
+    ClassLoader entrypointOnly =
+        new ClassLoader(null) {
+          @Override
+          protected Class<?> findClass(String name) throws ClassNotFoundException {
+            if (OpenLineageExtensionProvider.class.getName().equals(name)) {
+              return OpenLineageExtensionProvider.class;
+            }
+            return super.findClass(name);
+          }
+        };
+    try (URLClassLoader connectorLoader =
+        new URLClassLoader(new URL[] {dir.toUri().toURL()}, entrypointOnly)) {
+      OpenLineageExtensionProvider unshadedProvider =
+          (OpenLineageExtensionProvider)
+              connectorLoader
+                  .loadClass("com.example.unshaded.UnshadedExtensionProvider")
+                  .newInstance();
+      assertThatThrownBy(
+              () -> Class.forName(unshadedProvider.getVisitorClassName(), false, connectorLoader))
+          .isInstanceOf(ClassNotFoundException.class);
+
+      assertThat(SparkOpenLineageExtensionVisitorWrapper.loadVisitor(unshadedProvider))
+          .hasValueSatisfying(
+              v -> assertThat(v).isInstanceOf(SparkOpenLineageExtensionVisitor.class));
     }
   }
 
