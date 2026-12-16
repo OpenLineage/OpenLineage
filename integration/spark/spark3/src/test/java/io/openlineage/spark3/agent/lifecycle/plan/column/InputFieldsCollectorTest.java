@@ -45,6 +45,7 @@ import org.apache.spark.scheduler.SparkListenerEvent;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.catalog.CatalogTable;
 import org.apache.spark.sql.catalyst.catalog.HiveTableRelation;
+import org.apache.spark.sql.catalyst.expressions.Attribute;
 import org.apache.spark.sql.catalyst.expressions.AttributeReference;
 import org.apache.spark.sql.catalyst.expressions.ExprId;
 import org.apache.spark.sql.catalyst.expressions.NamedExpression;
@@ -505,7 +506,7 @@ class InputFieldsCollectorTest {
     when(relation.output())
         .thenReturn(
             scala.collection.JavaConverters.collectionAsScalaIterableConverter(
-                    Arrays.asList(attributeReference))
+                    Arrays.<Attribute>asList(attributeReference))
                 .asScala()
                 .toSeq());
     when(relation.children()).thenReturn(ScalaConversionUtils.asScalaSeqEmpty());
