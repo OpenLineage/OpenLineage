@@ -255,4 +255,4 @@ repos:
         exclude: ".*test.*"
         pass_filenames: false
 default_language_version:
-  python: "3.10"
+  python: "3.11"

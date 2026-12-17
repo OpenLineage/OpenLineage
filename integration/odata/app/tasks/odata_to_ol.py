@@ -10,7 +10,7 @@ errors are captured (never abort the run) and surfaced on the dataset event via 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.config import Settings
 from app.datasphere.client import build_client
@@ -73,7 +73,7 @@ def run_odata_to_ol(settings: Settings, secrets) -> dict:
     client = build_client(settings, secrets)
     emitter = build_emitter(settings, secrets, discovery=client.discovery)
     resolvers = build_resolvers(settings.lastupdated)
-    event_time = datetime.now(timezone.utc)
+    event_time = datetime.now(UTC)
 
     summary = {"spaces": 0, "datasets": 0, "emitted": 0, "emit_failed": 0, "with_errors": 0}
     try:
