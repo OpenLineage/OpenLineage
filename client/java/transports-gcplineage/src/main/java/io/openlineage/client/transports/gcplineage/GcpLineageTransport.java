@@ -34,6 +34,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.util.UUID;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -118,35 +119,65 @@ public class GcpLineageTransport extends Transport {
         if (syncLineageClient != null) {
           syncLineageClient.processOpenLineageRunEvent(request);
         } else {
-          handleRequestAsync(request);
+          handleRequestAsync(request, extractRunId(event));
         }
       } catch (Exception e) {
         throw new OpenLineageClientException(e);
       }
     }
 
-    private void handleRequestAsync(ProcessOpenLineageRunEventRequest request) {
+    static UUID extractRunId(OpenLineage.BaseEvent event) {
+      if (event instanceof OpenLineage.RunEvent) {
+        OpenLineage.Run run = ((OpenLineage.RunEvent) event).getRun();
+        return run != null ? run.getRunId() : null;
+      }
+      return null;
+    }
+
+    private void handleRequestAsync(ProcessOpenLineageRunEventRequest request, UUID runId) {
       ApiFuture<ProcessOpenLineageRunEventResponse> future =
           asyncLineageClient.processOpenLineageRunEvent(request);
       ApiFutureCallback<ProcessOpenLineageRunEventResponse> callback =
           new ApiFutureCallback<ProcessOpenLineageRunEventResponse>() {
             @Override
             public void onFailure(Throwable t) {
-              log.error(
-                  "Failed to collect a lineage event for parent {}: {}",
-                  request.getParent(),
-                  t.getMessage());
-              if (log.isDebugEnabled()) {
-                log.debug(
-                    "Exception details while collecting lineage event for parent {}",
+              if (runId != null) {
+                log.error(
+                    "Failed to collect a lineage event for parent {} (runId: {}): {}",
                     request.getParent(),
-                    t);
+                    runId,
+                    t.getMessage());
+                if (log.isDebugEnabled()) {
+                  log.debug(
+                      "Exception details while collecting lineage event for parent {} (runId: {})",
+                      request.getParent(),
+                      runId,
+                      t);
+                }
+              } else {
+                log.error(
+                    "Failed to collect a lineage event for parent {}: {}",
+                    request.getParent(),
+                    t.getMessage());
+                if (log.isDebugEnabled()) {
+                  log.debug(
+                      "Exception details while collecting lineage event for parent {}",
+                      request.getParent(),
+                      t);
+                }
               }
             }
 
             @Override
             public void onSuccess(ProcessOpenLineageRunEventResponse result) {
-              log.debug("Event sent successfully for parent: {}", request.getParent());
+              if (runId != null) {
+                log.debug(
+                    "Event sent successfully for parent: {} (runId: {})",
+                    request.getParent(),
+                    runId);
+              } else {
+                log.debug("Event sent successfully for parent: {}", request.getParent());
+              }
             }
           };
       ApiFutures.addCallback(future, callback, MoreExecutors.directExecutor());

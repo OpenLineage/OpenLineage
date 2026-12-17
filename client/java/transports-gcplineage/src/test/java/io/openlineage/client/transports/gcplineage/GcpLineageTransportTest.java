@@ -159,6 +159,39 @@ class GcpLineageTransportTest {
   }
 
   @Test
+  void clientEmitsJobEventGCPTransportAsyncModeFailureCallback() throws Exception {
+    AsyncLineageProducerClient asyncClient = mock(AsyncLineageProducerClient.class);
+    GcpLineageTransportConfig config = new GcpLineageTransportConfig();
+
+    config.setProjectId("my-project");
+    config.setLocation("us");
+
+    GcpLineageTransport.ProducerClientWrapper clientWrapper =
+        new GcpLineageTransport.ProducerClientWrapper(config, asyncClient);
+
+    Transport transport = new GcpLineageTransport(clientWrapper);
+    OpenLineageClient client = new OpenLineageClient(transport);
+
+    OpenLineage.JobEvent event =
+        new OpenLineage(URI.create("http://test.producer"))
+            .newJobEventBuilder()
+            .job(new OpenLineage.JobBuilder().namespace("test-namespace").name("test-job").build())
+            .build();
+    ProcessOpenLineageRunEventRequest request =
+        ProcessOpenLineageRunEventRequest.newBuilder()
+            .setParent("projects/my-project/locations/us")
+            .setOpenLineage(OpenLineageHelper.jsonToStruct(OpenLineageClientUtils.toJson(event)))
+            .build();
+    when(asyncClient.processOpenLineageRunEvent(request))
+        .thenReturn(
+            ApiFutures.immediateFailedFuture(new RuntimeException("INVALID_ARGUMENT: test")));
+
+    client.emit(event);
+
+    verify(asyncClient, times(1)).processOpenLineageRunEvent(request);
+  }
+
+  @Test
   void gcpTransportRaisesOnException() throws Exception {
     AsyncLineageProducerClient async = mock(AsyncLineageProducerClient.class);
     GcpLineageTransportConfig config = new GcpLineageTransportConfig();
