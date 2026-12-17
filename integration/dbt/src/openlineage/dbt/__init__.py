@@ -237,11 +237,11 @@ def main():
 
 def consume_structured_logs(
     args: list[str],
-    target: str,
+    target: str | None,
     target_path: str | None,
     project_dir: str,
-    profile_name: str,
-    model_selector: str,
+    profile_name: str | None,
+    model_selector: str | None,
     models: list[str],
     openlineage_job_name: str | None = None,
 ):
@@ -274,11 +274,11 @@ def consume_structured_logs(
 
 def consume_otel(
     args: list[str],
-    target: str,
+    target: str | None,
     target_path: str | None,
     project_dir: str,
-    profile_name: str,
-    model_selector: str,
+    profile_name: str | None,
+    model_selector: str | None,
     models: list[str],
     openlineage_job_name: str | None = None,
     skip_parse: bool = False,
@@ -325,7 +325,7 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
     emitted_events = 0
     events = processor.parse()
     try:
-        for event in events:
+        for event in events:  # type: ignore
             try:
                 client.emit(event)
                 emitted_events += 1
@@ -334,7 +334,7 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
             except Exception as e:
                 logger.warning(
                     "OpenLineage client failed to emit event %s runId %s. Exception: %s",
-                    event.eventType.value,
+                    event.eventType.value if event.eventType else None,
                     event.run.runId,
                     e,
                     exc_info=True,
@@ -349,7 +349,7 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
     finally:
         try:
             # Runs the processor's cleanup now, also when an interrupt arrives while an event is being sent.
-            events.close()
+            events.close()  # type: ignore
         finally:
             # Will wait for async events to be sent if async config is enabled
             logger.debug("Waiting for events to be sent.")
@@ -366,11 +366,11 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
 
 def consume_local_artifacts(
     args: list[str],
-    target: str,
+    target: str | None,
     target_path: str | None,
     project_dir: str,
-    profile_name: str,
-    model_selector: str,
+    profile_name: str | None,
+    model_selector: str | None,
     models: list[str],
     openlineage_job_name: str | None = None,
 ):
@@ -493,16 +493,16 @@ def consume_local_artifacts(
         # Pass some run facets from extracted dbt events to wrapping start and stop events
         event = events[0]
         if "dbt_version" in event.run.facets:
-            start_event.run.facets["dbt_version"] = event.run.facets["dbt_version"]  # type: ignore[index]
-            terminal_event.run.facets["dbt_version"] = event.run.facets["dbt_version"]  # type: ignore[index]
+            start_event.run.facets["dbt_version"] = event.run.facets["dbt_version"]  # type: ignore
+            terminal_event.run.facets["dbt_version"] = event.run.facets["dbt_version"]  # type: ignore
 
         if "processing_engine" in event.run.facets:
-            start_event.run.facets["processing_engine"] = event.run.facets["processing_engine"]  # type: ignore[index]
-            terminal_event.run.facets["processing_engine"] = event.run.facets["processing_engine"]  # type: ignore[index]
+            start_event.run.facets["processing_engine"] = event.run.facets["processing_engine"]  # type: ignore
+            terminal_event.run.facets["processing_engine"] = event.run.facets["processing_engine"]  # type: ignore
 
         if "dbt_run" in event.run.facets:
-            start_event.run.facets["dbt_run"] = event.run.facets["dbt_run"]  # type: ignore[index]
-            terminal_event.run.facets["dbt_run"] = event.run.facets["dbt_run"]  # type: ignore[index]
+            start_event.run.facets["dbt_run"] = event.run.facets["dbt_run"]  # type: ignore
+            terminal_event.run.facets["dbt_run"] = event.run.facets["dbt_run"]  # type: ignore
 
     emitted_events = 0
     all_events = [start_event, *events, terminal_event]
@@ -516,7 +516,7 @@ def consume_local_artifacts(
         except Exception as e:
             logger.warning(
                 "OpenLineage client failed to emit event %s runId %s. Exception: %s",
-                event.eventType.value,
+                event.eventType.value if event.eventType else None,
                 event.run.runId,
                 e,
                 exc_info=True,

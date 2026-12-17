@@ -182,7 +182,7 @@ class GCPLineageTransport(Transport):
         if not job_facets:
             return False
 
-        job_type_facet = job_facets.get("jobType")
+        job_type_facet = job_facets.get("jobType")  # type: ignore
         if not job_type_facet:
             return False
 

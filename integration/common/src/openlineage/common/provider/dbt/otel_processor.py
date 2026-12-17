@@ -167,7 +167,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
 
     # ---------------------------------------------------------------- run
 
-    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore[override]
+    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore
         """Run dbt and yield OpenLineage events while it runs.
 
         dbt always runs: when preparing fails, it runs untouched. Only a Ctrl-C or SIGTERM during the
@@ -419,7 +419,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
                 otel_file.close()
 
     @contextlib.contextmanager
-    def _stop_on_sigterm(self) -> Iterator[None]:
+    def _stop_on_sigterm(self) -> Generator[None, None, None]:
         """Until dbt starts, make SIGTERM unwind the preparation, so its cleanup runs."""
         if threading.current_thread() is not threading.main_thread():
             yield
@@ -435,7 +435,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
             signal.signal(signal.SIGTERM, previous)
 
     @contextlib.contextmanager
-    def _forward_signals(self, process: subprocess.Popen) -> Iterator[None]:
+    def _forward_signals(self, process: subprocess.Popen) -> Generator[None, None, None]:
         """Keep reading until dbt exits after SIGINT or SIGTERM, so the runs still open can be closed.
 
         SIGTERM is passed on to dbt. SIGINT is not: a Ctrl-C in a terminal reaches dbt through the shared
@@ -683,7 +683,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
             },
         )
 
-    def _node_inputs(self, unique_id: str) -> list[ModelNode]:
+    def _node_inputs(self, unique_id: str) -> list[ModelNode]:  # type: ignore
         if not self._has_manifest_entry(unique_id):
             return []
         return self._get_model_inputs(unique_id)
@@ -697,7 +697,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
         outputs: list[OutputDataset] = []
         # A unit test runs against mocked rows in a temporary relation: it reads and writes no dataset.
         if not unique_id.startswith("unit_test."):
-            inputs = [self.node_to_dataset(node=n, has_facets=True) for n in self._node_inputs(unique_id)]  # type: ignore[misc]
+            inputs = [self.node_to_dataset(node=n, has_facets=True) for n in self._node_inputs(unique_id)]  # type: ignore
             if output_node := self._output_node(node):
                 outputs = [self.node_to_output_dataset(node=output_node, has_facets=True)]
         run_facets = self._node_run_facets(unique_id)
