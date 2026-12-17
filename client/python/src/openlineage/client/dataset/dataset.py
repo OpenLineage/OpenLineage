@@ -159,7 +159,9 @@ class DatasetReducer:
         for ds in datasets:
             original_name = ds.name
             trimmed_name, name_was_trimmed = self._trim(ds.name)
-            ds = attr.evolve(ds, name=trimmed_name)
+            if trimmed_name != ds.name:
+                # Copy only datasets that change, so untouched ones stay shared with the caller's event
+                ds = attr.evolve(ds, name=trimmed_name)
 
             reduced = self._find_matching_reduced(ds, reduced_datasets)
             if reduced:
@@ -184,32 +186,43 @@ class DatasetReducer:
         if not isinstance(cll, column_lineage_dataset.ColumnLineageDatasetFacet):
             return dataset
 
-        dataset = copy.copy(dataset)
-        dataset.facets = dict(dataset.facets)  # type: ignore[arg-type]
-        cll = copy.copy(cll)
-
+        # Copy only the parts that change, so the caller's dataset and its facets stay untouched
+        new_fields = None
         if cll.fields:
-            cll.fields = dict(cll.fields)
             for field_name, field in cll.fields.items():
                 if not field.inputFields:
                     continue
-                new_input_fields = list(field.inputFields)
-                for i, input_field in enumerate(new_input_fields):
-                    trimmed, was_trimmed = self._trim(input_field.name)
-                    if was_trimmed:
-                        new_input_fields[i] = attr.evolve(input_field, name=trimmed)
-                cll.fields[field_name] = attr.evolve(field, inputFields=new_input_fields)
+                new_input_fields = self._trim_input_fields(field.inputFields)
+                if new_input_fields is not None:
+                    if new_fields is None:
+                        new_fields = dict(cll.fields)
+                    new_fields[field_name] = attr.evolve(field, inputFields=new_input_fields)
 
-        if cll.dataset:
-            new_dataset = list(cll.dataset)
-            for i, input_field in enumerate(new_dataset):
-                trimmed, was_trimmed = self._trim(input_field.name)
-                if was_trimmed:
-                    new_dataset[i] = attr.evolve(input_field, name=trimmed)
-            cll.dataset = new_dataset
+        new_cll_dataset = self._trim_input_fields(cll.dataset) if cll.dataset else None
 
-        dataset.facets["columnLineage"] = cll
+        if new_fields is None and new_cll_dataset is None:
+            return dataset
+
+        cll = copy.copy(cll)
+        if new_fields is not None:
+            cll.fields = new_fields
+        if new_cll_dataset is not None:
+            cll.dataset = new_cll_dataset
+
+        dataset = copy.copy(dataset)
+        dataset.facets = {**(dataset.facets or {}), "columnLineage": cll}
         return dataset
+
+    def _trim_input_fields(self, input_fields: list[Any]) -> list[Any] | None:
+        """Return a list with trimmed input field names, or None when no name changes."""
+        new_input_fields = None
+        for i, input_field in enumerate(input_fields):
+            trimmed, was_trimmed = self._trim(input_field.name)
+            if was_trimmed:
+                if new_input_fields is None:
+                    new_input_fields = list(input_fields)
+                new_input_fields[i] = attr.evolve(input_field, name=trimmed)
+        return new_input_fields
 
     def _trim(self, name: str) -> tuple[str, bool]:
         max_passes = 16

@@ -220,7 +220,7 @@ def test_kafka_transport_emits_run_event(
         transport.producer.produce.assert_called_once_with(
             topic="random-topic",
             key="run:test-namespace/test-job",
-            value=Serde.to_json(event).encode("utf-8"),
+            value=Serde.to_json(client.update_event_tags_facets(event)).encode("utf-8"),
             on_delivery=ANY,
         )
         transport.producer.reset_mock()
@@ -246,7 +246,7 @@ def test_kafka_transport_emits_run_event_with_parent(
         transport.producer.produce.assert_called_once_with(
             topic="random-topic",
             key="run:parent-namespace/parent-job",
-            value=Serde.to_json(event).encode("utf-8"),
+            value=Serde.to_json(client.update_event_tags_facets(event)).encode("utf-8"),
             on_delivery=ANY,
         )
         transport.producer.reset_mock()
@@ -269,7 +269,7 @@ def test_kafka_transport_emits_run_event_with_root_parent(
     transport.producer.produce.assert_called_once_with(
         topic="random-topic",
         key="run:root-namespace/root-job",
-        value=Serde.to_json(run_event_with_root_parent_v2).encode("utf-8"),
+        value=Serde.to_json(client.update_event_tags_facets(run_event_with_root_parent_v2)).encode("utf-8"),
         on_delivery=ANY,
     )
     transport.producer.flush.assert_called_once()
@@ -296,7 +296,7 @@ def test_kafka_transport_emits_run_event_with_explicit_message_key(
         transport.producer.produce.assert_called_once_with(
             topic="random-topic",
             key="explicit-key",
-            value=Serde.to_json(event).encode("utf-8"),
+            value=Serde.to_json(client.update_event_tags_facets(event)).encode("utf-8"),
             on_delivery=ANY,
         )
         transport.producer.reset_mock()
@@ -322,7 +322,7 @@ def test_kafka_transport_emits_job_event(
         transport.producer.produce.assert_called_once_with(
             topic="random-topic",
             key="job:test-namespace/test-job",
-            value=Serde.to_json(event).encode("utf-8"),
+            value=Serde.to_json(client.update_event_tags_facets(event)).encode("utf-8"),
             on_delivery=ANY,
         )
         transport.producer.reset_mock()
@@ -348,7 +348,7 @@ def test_kafka_transport_emits_job_event_with_explicit_message_key(
         transport.producer.produce.assert_called_once_with(
             topic="random-topic",
             key="explicit-key",
-            value=Serde.to_json(event).encode("utf-8"),
+            value=Serde.to_json(client.update_event_tags_facets(event)).encode("utf-8"),
             on_delivery=ANY,
         )
         transport.producer.reset_mock()
@@ -374,7 +374,7 @@ def test_kafka_transport_emits_dataset_event(
         transport.producer.produce.assert_called_once_with(
             topic="random-topic",
             key="dataset:test-namespace/test-dataset",
-            value=Serde.to_json(event).encode("utf-8"),
+            value=Serde.to_json(client.update_event_tags_facets(event)).encode("utf-8"),
             on_delivery=ANY,
         )
         transport.producer.reset_mock()
@@ -401,7 +401,7 @@ def test_kafka_transport_emits_dataset_event_explicit_message_key(
         transport.producer.produce.assert_called_once_with(
             topic="random-topic",
             key="explicit-key",
-            value=Serde.to_json(event).encode("utf-8"),
+            value=Serde.to_json(client.update_event_tags_facets(event)).encode("utf-8"),
             on_delivery=ANY,
         )
         transport.producer.reset_mock()
@@ -428,7 +428,7 @@ def test_kafka_transport_emits_run_event_with_flush(
         transport.producer.produce.assert_called_once_with(
             topic="random-topic",
             key="run:test-namespace/test-job",
-            value=Serde.to_json(event).encode("utf-8"),
+            value=Serde.to_json(client.update_event_tags_facets(event)).encode("utf-8"),
             on_delivery=ANY,
         )
         transport.producer.flush.assert_called_once()
@@ -456,7 +456,7 @@ def test_kafka_transport_emits_run_event_without_flush(
         transport.producer.produce.assert_called_once_with(
             topic="random-topic",
             key="run:test-namespace/test-job",
-            value=Serde.to_json(event).encode("utf-8"),
+            value=Serde.to_json(client.update_event_tags_facets(event)).encode("utf-8"),
             on_delivery=ANY,
         )
         transport.producer.flush.assert_not_called()
@@ -597,12 +597,13 @@ def test_kafka_transport_emits_run_event_with_parent_job_facet(
         producer="prod",
     )
 
-    OpenLineageClient(transport=transport).emit(event)
+    client = OpenLineageClient(transport=transport)
+    client.emit(event)
 
     transport.producer.produce.assert_called_once_with(
         topic="random-topic",
         key=expected_key,
-        value=Serde.to_json(event).encode("utf-8"),
+        value=Serde.to_json(client.update_event_tags_facets(event)).encode("utf-8"),
         on_delivery=ANY,
     )
 
@@ -616,11 +617,12 @@ def test_kafka_transport_parent_run_facet_takes_precedence_over_parent_job_facet
     transport = KafkaTransport(config)
     run_event_with_parent_v2.job.facets = {"parent": _parent_job_facet(with_root=True)}
 
-    OpenLineageClient(transport=transport).emit(run_event_with_parent_v2)
+    client = OpenLineageClient(transport=transport)
+    client.emit(run_event_with_parent_v2)
 
     transport.producer.produce.assert_called_once_with(
         topic="random-topic",
         key="run:parent-namespace/parent-job",
-        value=Serde.to_json(run_event_with_parent_v2).encode("utf-8"),
+        value=Serde.to_json(client.update_event_tags_facets(run_event_with_parent_v2)).encode("utf-8"),
         on_delivery=ANY,
     )

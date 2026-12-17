@@ -6,7 +6,20 @@ from unittest import mock
 
 import pytest
 from openlineage.client.client import OpenLineageClient
-from openlineage.client.transport.noop import NoopConfig, NoopTransport
+from openlineage.client.transport.transport import Config, Transport
+
+
+class CapturingTransport(Transport):
+    """Keeps the events the client sends, which are enriched copies of the events given to `emit`."""
+
+    kind = "capturing"
+    config_class = Config
+
+    def __init__(self) -> None:
+        self.events = []
+
+    def emit(self, event):
+        self.events.append(event)
 
 
 def git(directory, *args):
@@ -59,7 +72,7 @@ def test_live_events_include_project_path_and_preserve_existing_facet(repository
     client = OpenLineageClient(
         source_code_location_dir=str(project),
         config={"facets": {"source_code_location": {"disabled": False}}},
-        transport=NoopTransport(NoopConfig()),
+        transport=CapturingTransport(),
     )
     client.emit = mock.Mock(wraps=client.emit)
 
@@ -75,9 +88,10 @@ def test_live_events_include_project_path_and_preserve_existing_facet(repository
     processor = mock.MagicMock(parse=parse, dbt_command_return_code=0)
     assert emit_live_events(processor, mock.MagicMock(), str(project)) == 0
     assert client.emit.call_count == 3
-    assert events[0].job.facets["sourceCodeLocation"].path == "selected"
-    assert events[1].job.facets["sourceCodeLocation"].path == "selected"
-    assert events[2].job.facets["sourceCodeLocation"] is existing
+    emitted = client.transport.events
+    assert emitted[0].job.facets["sourceCodeLocation"].path == "selected"
+    assert emitted[1].job.facets["sourceCodeLocation"].path == "selected"
+    assert emitted[2].job.facets["sourceCodeLocation"] is existing
 
 
 def test_artifact_wrapper_events_include_project_path(repository, monkeypatch):
@@ -93,7 +107,7 @@ def test_artifact_wrapper_events_include_project_path(repository, monkeypatch):
     client = OpenLineageClient(
         source_code_location_dir=str(project),
         config={"facets": {"source_code_location": {"disabled": False}}},
-        transport=NoopTransport(NoopConfig()),
+        transport=CapturingTransport(),
     )
     client.emit = mock.Mock(wraps=client.emit)
 
@@ -118,5 +132,6 @@ def test_artifact_wrapper_events_include_project_path(repository, monkeypatch):
         == 0
     )
     assert client.emit.call_count == 2
-    for call in client.emit.call_args_list:
-        assert call.args[0].job.facets["sourceCodeLocation"].path == "analytics"
+    assert len(client.transport.events) == 2
+    for event in client.transport.events:
+        assert event.job.facets["sourceCodeLocation"].path == "analytics"

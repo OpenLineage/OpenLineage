@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -54,6 +55,33 @@ if TYPE_CHECKING:
 Event_v1 = RunEvent | DatasetEvent | JobEvent
 Event_v2 = event_v2.RunEvent | event_v2.DatasetEvent | event_v2.JobEvent
 Event = Event_v1 | Event_v2
+_E = TypeVar("_E", bound=Event)
+
+
+def _with_run_facets(event: _E, facets: dict[str, Any]) -> _E:
+    """Return a copy of `event` whose run facets also hold `facets`; `event` is left unchanged.
+
+    Only the event, its run and the run facets dict are copied (shallowly). Everything else,
+    e.g. the job, datasets and facets that are not replaced, is shared with `event`.
+    """
+    run = copy.copy(event.run)  # type: ignore[union-attr]
+    run.facets = {**(run.facets or {}), **facets}
+    new_event = copy.copy(event)
+    new_event.run = run  # type: ignore[union-attr]
+    return new_event
+
+
+def _with_job_facets(event: _E, facets: dict[str, Any]) -> _E:
+    """Return a copy of `event` whose job facets also hold `facets`; `event` is left unchanged.
+
+    Only the event, its job and the job facets dict are copied (shallowly). Everything else,
+    e.g. the run, datasets and facets that are not replaced, is shared with `event`.
+    """
+    job = copy.copy(event.job)  # type: ignore[union-attr]
+    job.facets = {**(job.facets or {}), **facets}
+    new_event = copy.copy(event)
+    new_event.job = job  # type: ignore[union-attr]
+    return new_event
 
 
 @attr.define
@@ -189,6 +217,11 @@ class OpenLineageClient:
         return event
 
     def emit(self, event: Event) -> None:
+        """Enrich and send `event` through the configured transport.
+
+        The event passed in, and every object inside it, is never modified: each step that
+        changes the event works on a shallow copy of just the parts it changes.
+        """
         from typing import get_args
 
         if type(event) not in get_args(Event):
@@ -485,12 +518,12 @@ class OpenLineageClient:
     def add_environment_facets(self, event: Event) -> Event:
         """
         Adds environment variables as facets to the event object.
+
+        Returns a copy with the facet added; the event passed in is not modified.
         """
         if isinstance(event, (RunEvent, event_v2.RunEvent)) and (
             env_vars := self._collect_environment_variables()
         ):
-            event.run.facets = event.run.facets or {}
-
             # Vars the client was configured to collect from the environment
             client_collected_env_vars = [
                 environment_variables_run.EnvironmentVariable(name=name, value=value)
@@ -499,7 +532,7 @@ class OpenLineageClient:
 
             # Vars already provided in the event
             event_env_vars: list[environment_variables_run.EnvironmentVariable] = []
-            current_env_vars_facet = event.run.facets.get("environmentVariables")
+            current_env_vars_facet = (event.run.facets or {}).get("environmentVariables")
             if isinstance(current_env_vars_facet, environment_variables_run.EnvironmentVariablesRunFacet):
                 event_env_vars = current_env_vars_facet.environmentVariables or []
 
@@ -522,9 +555,10 @@ class OpenLineageClient:
                 else:
                     additional_env_vars.append(client_env_var)
 
-            event.run.facets["environmentVariables"] = environment_variables_run.EnvironmentVariablesRunFacet(
+            env_vars_facet = environment_variables_run.EnvironmentVariablesRunFacet(
                 environmentVariables=event_env_vars + additional_env_vars
             )
+            return _with_run_facets(event, {"environmentVariables": env_vars_facet})
         return event
 
     def _collect_environment_variables(self) -> dict[str, str]:
@@ -567,19 +601,19 @@ class OpenLineageClient:
     def update_event_tags_facets(self, event: Event) -> Event:
         """
         Creates or updates job and run tag facets based on user-supplied environment variables
+
+        Returns a copy with the updated facets; the event passed in is not modified.
         """
         run_event_types = (RunEvent, event_v2.RunEvent)
         run_and_job_event_types = (RunEvent, event_v2.RunEvent, JobEvent, event_v2.JobEvent)
 
-        if isinstance(event, run_and_job_event_types) and self._job_tags:
-            event.job.facets = {} if not event.job.facets else event.job.facets  # Ensure facets exists
-            tags_facet = event.job.facets.get("tags", tags_job.TagsJobFacet())
-            event.job.facets["tags"] = self._update_tag_facet(tags_facet, self._job_tags)  # type: ignore [arg-type, assignment]
+        if isinstance(event, run_and_job_event_types) and (job_tags := self._job_tags):
+            tags_facet = (event.job.facets or {}).get("tags", tags_job.TagsJobFacet())
+            event = _with_job_facets(event, {"tags": self._update_tag_facet(tags_facet, job_tags)})  # type: ignore [arg-type]
 
-        if isinstance(event, run_event_types) and self._run_tags:
-            event.run.facets = {} if not event.run.facets else event.run.facets  # Ensure facets exists
-            tags_facet = event.run.facets.get("tags", tags_run.TagsRunFacet())
-            event.run.facets["tags"] = self._update_tag_facet(tags_facet, self._run_tags)  # type: ignore [arg-type, assignment]
+        if isinstance(event, run_event_types) and (run_tags := self._run_tags):
+            tags_facet = (event.run.facets or {}).get("tags", tags_run.TagsRunFacet())
+            event = _with_run_facets(event, {"tags": self._update_tag_facet(tags_facet, run_tags)})  # type: ignore [arg-type]
 
         return event
 
@@ -589,7 +623,9 @@ class OpenLineageClient:
         user_tags: list[tags_job.TagsJobFacetFields | tags_run.TagsRunFacetFields],
     ) -> tags_job.TagsJobFacet | tags_run.TagsRunFacet:
         """
-        Handles updating tags in an existing tag facet
+        Returns a copy of `tags_facet` with `user_tags` merged in.
+
+        Neither `tags_facet`, its tags, nor `user_tags` are modified.
         """
 
         # Get tags from the facet that will not be updated (Do not have the same key as a user tag)
@@ -598,22 +634,25 @@ class OpenLineageClient:
         if tags_facet.tags is not None:
             keep_tags = [tag for tag in tags_facet.tags if tag.key.lower() not in user_tag_keys]
 
-        # Update tag key for any user tags that should override a facet tag.
+        # Use the facet tag key for any user tags that should override a facet tag.
         # This preserves case of the facet tag key while updating value and source.
         facet_tag_keys = {}
         if tags_facet.tags is not None:
             facet_tag_keys = {tag.key.lower(): tag.key for tag in tags_facet.tags}
 
+        merged_user_tags = []
         for user_tag in user_tags:
             if user_tag.key.lower() in facet_tag_keys:
                 facet_tag_key = facet_tag_keys[user_tag.key.lower()]
                 if user_tag.source == "USER":
                     log.info("Overriding integration-supplied tag `%s` with user-supplied tag", facet_tag_key)
-                user_tag.key = facet_tag_key
+                if user_tag.key != facet_tag_key:
+                    user_tag = attr.evolve(user_tag, key=facet_tag_key)  # noqa: PLW2901
+            merged_user_tags.append(user_tag)
 
-        all_tags = keep_tags + user_tags
-        tags_facet.tags = all_tags  # type: ignore [assignment]
-        return tags_facet
+        new_facet = copy.copy(tags_facet)
+        new_facet.tags = keep_tags + merged_user_tags  # type: ignore [assignment]
+        return new_facet
 
     @cached_property
     def _source_code_location(self) -> dict[str, str | None] | None:
@@ -660,7 +699,10 @@ class OpenLineageClient:
         }
 
     def add_source_code_location_facet(self, event: Event) -> Event:
-        """Adds sourceCodeLocation job facet if not already present and not disabled."""
+        """Adds sourceCodeLocation job facet if not already present and not disabled.
+
+        Returns a copy with the facet added; the event passed in is not modified.
+        """
         if self.config.facets.source_code_location.disabled:
             return event
         if not isinstance(event, (RunEvent, event_v2.RunEvent)):
@@ -670,21 +712,22 @@ class OpenLineageClient:
         if not scl or not scl["url"]:
             return event
 
-        event.job.facets = event.job.facets or {}
-        if "sourceCodeLocation" not in event.job.facets:
-            event.job.facets["sourceCodeLocation"] = source_code_location_job.SourceCodeLocationJobFacet(
-                type="git",
-                url=scl["url"],
-                repoUrl=scl["url"],
-                path=scl["path"],
-                version=scl["version"],
-                branch=scl["branch"],
-                tag=scl["tag"],
-                pullRequestNumber=scl["pullRequestNumber"],
-            )
-        return event
+        if "sourceCodeLocation" in (event.job.facets or {}):
+            return event
+        scl_facet = source_code_location_job.SourceCodeLocationJobFacet(
+            type="git",
+            url=scl["url"],
+            repoUrl=scl["url"],
+            path=scl["path"],
+            version=scl["version"],
+            branch=scl["branch"],
+            tag=scl["tag"],
+            pullRequestNumber=scl["pullRequestNumber"],
+        )
+        return _with_job_facets(event, {"sourceCodeLocation": scl_facet})
 
     def reduce_datasets(self, event: Event) -> Event:
+        """Return a copy of `event` with its datasets reduced; the event passed in is not modified."""
         if not self._dataset_reducer:
             self._dataset_reducer = DatasetReducer(self.config.dataset)
 
