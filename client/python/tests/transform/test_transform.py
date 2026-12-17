@@ -150,7 +150,7 @@ def test_client_with_transform_transport_emits(mocker: MockerFixture) -> None:
     client.emit(event)
     transport.transport.session.post.assert_called_once_with(
         url="http://backend:5000/api/v1/lineage",
-        data=Serde.to_json(event),
+        data=Serde.to_json(client.update_event_tags_facets(event)),
         headers={"Content-Type": "application/json"},
         timeout=5.0,
         verify=True,

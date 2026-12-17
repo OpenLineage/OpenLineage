@@ -620,8 +620,7 @@ def project_source_code_location(project_dir, config):
         run=Run(runId="987b54dc-7537-5edc-808e-cf56dbc77e7c"),
         job=Job(namespace="test", name="test"),
     )
-    client.add_source_code_location_facet(event)
-    return event.job.facets.get("sourceCodeLocation")
+    return client.add_source_code_location_facet(event).job.facets.get("sourceCodeLocation")
 
 
 def git(directory, *args):

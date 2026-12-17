@@ -77,7 +77,7 @@ def test_client_with_amazon_datazone_transport_emits_run_event(
 
     transport.datazone.post_lineage_event.assert_called_once_with(
         domainIdentifier=domain_id,
-        event=Serde.to_json(run_event).encode("utf-8"),
+        event=Serde.to_json(client.update_event_tags_facets(run_event)).encode("utf-8"),
     )
 
 

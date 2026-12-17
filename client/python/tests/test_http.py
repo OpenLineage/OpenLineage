@@ -461,7 +461,7 @@ class TestHttpMock:
 
         # Verify the content is the serialized event
         actual_content = call_args.kwargs["data"]
-        expected_content = Serde.to_json(event)
+        expected_content = Serde.to_json(client.update_event_tags_facets(event))
         assert actual_content == expected_content
 
     def test_client_with_http_transport_emits_custom_endpoint(self, mock_http_session_class):
