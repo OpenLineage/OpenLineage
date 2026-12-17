@@ -136,10 +136,6 @@ public class GcpLineageTransport extends Transport {
                   "Failed to collect a lineage event for parent {}: {}",
                   request.getParent(),
                   t.getMessage());
-              log.debug(
-                  "Exception details while collecting lineage event for parent {}",
-                  request.getParent(),
-                  t);
             }
 
             @Override
