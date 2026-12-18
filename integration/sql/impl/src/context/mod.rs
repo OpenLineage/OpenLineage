@@ -4,14 +4,18 @@
 mod alias_table;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::dialect::{allows_forward_cte_reference, fold_ident, ident_key, CanonicalDialect};
 use crate::lineage::*;
 use alias_table::AliasTable;
-use sqlparser::ast::Ident;
-use sqlparser::dialect::Dialect;
+use sqlparser::ast::{
+    ExcludeSelectItem, Ident, ObjectName, RenameSelectItem, TableAliasColumnDef,
+    WildcardAdditionalOptions,
+};
 #[cfg(test)]
 use sqlparser::dialect::SnowflakeDialect;
+use sqlparser::dialect::{Dialect, MySqlDialect};
 
 type ColumnAncestors = HashSet<ColumnMeta>;
 
@@ -52,6 +56,126 @@ impl TableDependency {
     }
 }
 
+/// The (source, alias) identifier pairs of a wildcard RENAME modifier.
+fn rename_pairs(options: &WildcardAdditionalOptions) -> Vec<(&Ident, &Ident)> {
+    options
+        .opt_rename
+        .iter()
+        .flat_map(|rename| match rename {
+            RenameSelectItem::Single(item) => vec![item],
+            RenameSelectItem::Multiple(items) => items.iter().collect(),
+        })
+        .map(|item| (&item.ident, &item.alias))
+        .collect()
+}
+
+/// Whether a wildcard modifier's identifier refers to a column of the given
+/// name. The modifier and the column name are compared by their stored
+/// forms under the dialect, the same rule a wildcard qualifier is matched
+/// by ([`fold_ident`]): the modifier keeps its own quoting, while the
+/// column name - whose quoting is not retained at this layer - is read as
+/// an unquoted identifier, so a quoted `"ID"` names the column an unquoted
+/// `id` produces in Snowflake. In the dialects whose identifiers compare
+/// without regard to case, quoted or not (BigQuery, Databricks, Hive,
+/// DuckDB, MSSQL, SQLite - see [`fold_ident`]), a backtick-quoted `SECRET`
+/// likewise names the column `secret`.
+fn ident_matches_column(ident: &Ident, column_name: &str, dialect: &dyn Dialect) -> bool {
+    // MySQL column names are case-insensitive even though its table
+    // aliases are not, so they never reach the folding comparison.
+    if dialect.is::<MySqlDialect>() {
+        return ident.value.eq_ignore_ascii_case(column_name);
+    }
+    fold_ident(&ident.value, ident.quote_style.is_some(), dialect)
+        == fold_ident(column_name, false, dialect)
+}
+
+/// The counter value of a generated column name (`_0`, `_1`, ...), as
+/// assigned to unaliased expression outputs, or None for a real name.
+pub(crate) fn generated_column_index(name: &str) -> Option<usize> {
+    name.strip_prefix('_')?.parse().ok()
+}
+
+/// Whether a wildcard qualifier names a frame origin. Both sides are
+/// identifiers, and the origin carries the quote style of the alias it
+/// was stamped from. Identifiers denote the same name when their stored
+/// forms agree, so each side is canonicalized with the dialect's folding
+/// for unquoted identifiers before comparing: the unquoted qualifier T
+/// names the quoted alias "t" in Postgres (both stored as t) but not in
+/// Snowflake (stored as T), and the quoted qualifier "t" names only the
+/// identifier t, never an unquoted alias the dialect folds elsewhere.
+///
+/// In the dialects whose identifiers compare without regard to case,
+/// quoted or not (BigQuery, Databricks, Hive, DuckDB, SQL Server under
+/// its default handling, SQLite - see [`fold_ident`]), the folded forms
+/// agree whatever case each side was written in, so a backtick-quoted
+/// lower-case alias in Databricks is named by the same qualifier as an
+/// unquoted one. MySQL is the
+/// exception in the other direction: its table aliases are
+/// case-sensitive on Unix under the default configuration, so a
+/// qualifier names only the alias written with the same case there
+/// (its column names stay case-insensitive - see ident_matches_column).
+/// Only alias origins are matched here - physical table names are
+/// matched elsewhere, and BigQuery table names stay case-sensitive
+/// there.
+fn ident_matches_origin(qualifier: &Ident, origin: &DbTableMeta, dialect: &dyn Dialect) -> bool {
+    if dialect.is::<MySqlDialect>() {
+        return qualifier.value == origin.name;
+    }
+    let origin_quoted = origin
+        .quote_style
+        .as_ref()
+        .and_then(|style| style.name)
+        .is_some();
+    fold_ident(&qualifier.value, qualifier.quote_style.is_some(), dialect)
+        == fold_ident(&origin.name, origin_quoted, dialect)
+}
+
+/// Case-insensitive SQL LIKE match, as used by the wildcard ILIKE modifier:
+/// `%` matches any run of characters, `_` exactly one character.
+fn ilike_matches(pattern: &str, value: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let value: Vec<char> = value.chars().collect();
+    let (mut p, mut v) = (0, 0);
+    // Position just past the last `%` seen, and the value position it had
+    // consumed up to; on a mismatch, retry with the `%` eating one more char.
+    let (mut star_p, mut star_v) = (usize::MAX, 0);
+    while v < value.len() {
+        if p < pattern.len() && (pattern[p] == '_' || pattern[p].eq_ignore_ascii_case(&value[v])) {
+            p += 1;
+            v += 1;
+        } else if p < pattern.len() && pattern[p] == '%' {
+            star_p = p;
+            star_v = v;
+            p += 1;
+        } else if star_p != usize::MAX {
+            p = star_p + 1;
+            star_v += 1;
+            v = star_v;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '%' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+/// The output name of a column named by a wildcard REPLACE modifier. When
+/// the same wildcard also renames that column, the RENAME alias wins: it is
+/// the name the column has in the query result.
+pub(crate) fn wildcard_replacement_name(
+    options: &WildcardAdditionalOptions,
+    column_name: &Ident,
+    dialect: &dyn Dialect,
+) -> String {
+    rename_pairs(options)
+        .iter()
+        .find(|(from, _)| ident_matches_column(from, &column_name.value, dialect))
+        .map(|(_, alias)| alias.value.clone())
+        .unwrap_or_else(|| column_name.value.clone())
+}
+
 #[derive(Debug)]
 pub struct ContextFrame {
     // Indicates whether we are talking about columns in a context of some specific table.
@@ -64,6 +188,11 @@ pub struct ContextFrame {
     // symbol. Only those symbols are meaningful outside of the processed query.
     aliases: AliasTable,
     pub column_ancestry: HashMap<ColumnMeta, ColumnAncestors>,
+    // Columns kept for explicit references but withheld from wildcard
+    // expansion: a set-operation fold that refused leaves its body's
+    // columns unaligned, so a wildcard must not offer them, while an
+    // explicit reference still resolves through them.
+    pub wildcard_withheld: HashSet<ColumnMeta>,
     pub dependencies: HashSet<TableDependency>,
     // Keyed by `ident_key` of the CTE's name. Populated only on a `Query`'s
     // `WITH` frame and resolved when that `Query` finishes, so CTE registrations
@@ -73,10 +202,25 @@ pub struct ContextFrame {
     // (`(ident_key, name)`), kept apart from `cte_dependencies` so a nested
     // CTE of the same folded name cannot replace it.
     recursive_cte: Option<(String, Ident)>,
+    // `ident_key`s of every CTE this frame's `WITH` clause declares, when
+    // the dialect allows referencing a sibling defined later in the same
+    // clause. A reference to a name here that is not yet in
+    // `cte_dependencies` is a forward reference to that sibling, so it
+    // must not resolve to an outer CTE of the same name.
+    forward_cte_names: HashSet<String>,
     // Whether this frame's region is the main body of its statement, where
     // table references become inputs directly. Frame merges must never
     // overwrite the receiving frame's flag with the merged frame's.
     pub is_main_body: bool,
+    // Whether scalar subquery operands in this frame register their
+    // columns here instead of being visited isolated. Set only for a
+    // join condition, whose frame is withheld from wildcard expansion
+    // but whose ancestry explicit references resolve through, as they
+    // did before operand isolation. Not inherited by nested frames: a
+    // subquery inside the condition is a new query scope, where operand
+    // isolation applies as usual and only its projection columns
+    // register back into the condition's frame.
+    pool_subquery_operands: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -86,19 +230,40 @@ pub struct CteDependency {
     pub name: Ident,
     pub is_used: bool,
     pub deps: HashSet<TableDependency>,
+    // The CTE's output columns, each with the ancestors its body resolved
+    // it to, so a `FROM` naming the CTE can offer them to a wildcard the
+    // way a derived table offers its own. Behind an `Rc`: dependencies
+    // are cloned every time a frame is collected into its parent, which
+    // happens once per SELECT clause, and the recorded columns are never
+    // mutated once set - `set_cte_columns` replaces the handle instead.
+    pub columns: Rc<HashMap<String, ColumnAncestors>>,
+    // The output column names in projection order, for a column list at a
+    // reference (`FROM d AS x(p, q)`), which renames them by position. None
+    // when the order cannot be known statically, as for a `*` projection.
+    pub output_names: Rc<Option<Vec<Option<String>>>>,
 }
 
 impl ContextFrame {
+    /// Withhold every column this frame currently holds from wildcard
+    /// expansion, keeping them for explicit references.
+    pub fn withhold_wildcard_columns(&mut self) {
+        self.wildcard_withheld
+            .extend(self.column_ancestry.keys().cloned());
+    }
+
     fn new() -> Self {
         ContextFrame {
             table: None,
             column: None,
             aliases: AliasTable::new(),
             column_ancestry: HashMap::new(),
+            wildcard_withheld: HashSet::new(),
             dependencies: HashSet::new(),
             cte_dependencies: HashMap::new(),
             recursive_cte: None,
+            forward_cte_names: HashSet::new(),
             is_main_body: true,
+            pool_subquery_operands: false,
         }
     }
 
@@ -295,6 +460,94 @@ impl<'a> Context<'a> {
             .or_insert_with(|| HashSet::from_iter(ancestors));
     }
 
+    /// Registers column lineage for a wildcard projection (`*` or
+    /// `qualifier.*`) using the output columns the FROM frame already knows.
+    ///
+    /// Only derived tables contribute known output columns to the frame:
+    /// their select outputs are the frame's column_ancestry keys, stamped
+    /// with the derived table's alias as origin when one is present. Plain
+    /// tables carry no column information at this layer, so a wildcard over
+    /// them registers nothing.
+    ///
+    /// Wildcard modifiers are honored: ILIKE keeps only the columns whose
+    /// names match its pattern, EXCLUDE and EXCEPT drop columns, RENAME
+    /// renames the descendant, and columns named by REPLACE are skipped
+    /// here - the visitor attributes those to the replacement expression
+    /// instead.
+    pub fn add_wildcard_lineage(
+        &mut self,
+        tables_frame: &ContextFrame,
+        qualifier: Option<&ObjectName>,
+        options: &WildcardAdditionalOptions,
+    ) {
+        // The qualifier is kept as an identifier, not reduced to its
+        // value: whether it may fold against the origin's name depends on
+        // its quoting, exactly as for the wildcard modifiers below.
+        let last_part = |name: &ObjectName| name.0.last().and_then(|part| part.as_ident()).cloned();
+
+        let mut excluded: Vec<Ident> = Vec::new();
+        if let Some(exclude) = &options.opt_exclude {
+            let names = match exclude {
+                ExcludeSelectItem::Single(name) => vec![name],
+                ExcludeSelectItem::Multiple(names) => names.iter().collect(),
+            };
+            for name in names {
+                if let Some(ident) = name.0.last().and_then(|part| part.as_ident()) {
+                    excluded.push(ident.clone());
+                }
+            }
+        }
+        if let Some(except) = &options.opt_except {
+            excluded.push(except.first_element.clone());
+            excluded.extend(except.additional_elements.iter().cloned());
+        }
+
+        let replaced: Vec<&Ident> = options
+            .opt_replace
+            .iter()
+            .flat_map(|replace| replace.items.iter())
+            .map(|item| &item.column_name)
+            .collect();
+
+        let renames = rename_pairs(options);
+
+        let qualifier_ident = qualifier.and_then(last_part);
+
+        for col in tables_frame.column_ancestry.keys() {
+            if tables_frame.wildcard_withheld.contains(col) {
+                continue;
+            }
+            if let Some(qualifier) = &qualifier_ident {
+                match &col.origin {
+                    Some(origin)
+                        if ident_matches_origin(qualifier, origin, self.dialect().as_base()) => {}
+
+                    _ => continue,
+                }
+            }
+            if let Some(ilike) = &options.opt_ilike {
+                if !ilike_matches(&ilike.pattern, &col.name) {
+                    continue;
+                }
+            }
+            if excluded
+                .iter()
+                .any(|ident| ident_matches_column(ident, &col.name, self.dialect().as_base()))
+                || replaced
+                    .iter()
+                    .any(|ident| ident_matches_column(ident, &col.name, self.dialect().as_base()))
+            {
+                continue;
+            }
+            let descendant = renames
+                .iter()
+                .find(|(from, _)| ident_matches_column(from, &col.name, self.dialect().as_base()))
+                .map(|(_, alias)| alias.value.clone())
+                .unwrap_or_else(|| col.name.clone());
+            self.add_column_ancestors(ColumnMeta::new(descendant, None), vec![col.clone()]);
+        }
+    }
+
     // --- Context Manipulators ---
 
     pub fn push_frame(&mut self) {
@@ -317,6 +570,16 @@ impl<'a> Context<'a> {
 
     pub fn unset_frame_to_main_body(&mut self) {
         self.frames.last_mut().unwrap().is_main_body = false;
+    }
+
+    pub fn set_pool_subquery_operands(&mut self) {
+        self.frames.last_mut().unwrap().pool_subquery_operands = true;
+    }
+
+    pub fn pool_subquery_operands(&self) -> bool {
+        self.frames
+            .last()
+            .is_some_and(|frame| frame.pool_subquery_operands)
     }
 
     pub fn pop_frame(&mut self) -> Option<ContextFrame> {
@@ -344,14 +607,27 @@ impl<'a> Context<'a> {
     }
 
     fn cte_by_key(&self, key: &str) -> Option<&Ident> {
-        self.frames.iter().rev().find_map(|frame| {
-            frame
+        for frame in self.frames.iter().rev() {
+            if let Some((_, name)) = frame
                 .recursive_cte
                 .as_ref()
-                .filter(|(k, _)| k == key)
-                .map(|(_, name)| name)
-                .or_else(|| frame.cte_dependencies.get(key).map(|cte| &cte.name))
-        })
+                .filter(|(recursive_key, _)| recursive_key == key)
+            {
+                return Some(name);
+            }
+            if let Some(cte) = frame.cte_dependencies.get(key) {
+                return Some(&cte.name);
+            }
+            // A sibling this `WITH` clause has yet to define shadows
+            // any outer CTE of the same name: the reference is a
+            // forward reference to that sibling, whose name as
+            // defined is not recorded yet, so it resolves to nothing
+            // here and stays as written.
+            if frame.forward_cte_names.contains(key) {
+                return None;
+            }
+        }
+        None
     }
 
     /// The name, as defined, of the CTE in scope that the table reference
@@ -379,6 +655,19 @@ impl<'a> Context<'a> {
         let key = ident_key(&cte_name, self.dialect.as_base());
         if let Some(frame) = self.frames.last_mut() {
             frame.recursive_cte = Some((key, cte_name));
+        }
+    }
+
+    /// Records every name a `WITH` clause declares on its frame, so a
+    /// reference to a sibling that has not been visited yet is known to
+    /// be a forward reference to it rather than a reference to an outer
+    /// CTE of the same name. Only called when the dialect allows forward
+    /// sibling references.
+    pub fn declare_forward_cte_names(&mut self, names: &[Ident]) {
+        let dialect = self.dialect.as_base();
+        let keys: HashSet<String> = names.iter().map(|name| ident_key(name, dialect)).collect();
+        if let Some(frame) = self.frames.last_mut() {
+            frame.forward_cte_names = keys;
         }
     }
 
@@ -461,6 +750,9 @@ impl<'a> Context<'a> {
             }
             if let Some(cte) = frame.cte_dependencies.get_mut(&key) {
                 cte.is_used = true;
+                return;
+            }
+            if frame.forward_cte_names.contains(&key) {
                 return;
             }
         }
@@ -596,6 +888,7 @@ impl<'a> Context<'a> {
                     .and_modify(|existing| existing.extend(ancestors.iter().cloned()))
                     .or_insert(ancestors);
             }
+            frame.wildcard_withheld.extend(old.wildcard_withheld);
             frame.dependencies.extend(old.dependencies);
         }
     }
@@ -714,11 +1007,25 @@ impl<'a> Context<'a> {
                 })
                 .collect::<HashMap<ColumnMeta, ColumnAncestors>>();
 
+            for mut col in old.wildcard_withheld {
+                col.origin = col.origin.or_else(|| Some(from_table.clone()));
+                frame.wildcard_withheld.insert(col);
+            }
+
             let removed_circular_deps =
                 Context::remove_circular_deps(&old_ancestry, frame, from_table);
 
             if !removed_circular_deps.is_empty() {
-                frame.column_ancestry.extend(old_ancestry);
+                // Union per key, as in `collect`: replacing the set
+                // would drop ancestors a previous contributor pooled
+                // under the same column key.
+                for (column, ancestors) in old_ancestry {
+                    frame
+                        .column_ancestry
+                        .entry(column)
+                        .or_default()
+                        .extend(ancestors);
+                }
             }
 
             frame.dependencies.extend(old.dependencies);
@@ -793,6 +1100,8 @@ impl<'a> Context<'a> {
                 name: cte_name,
                 is_used: always_used,
                 deps: resolved,
+                columns: Rc::new(HashMap::new()),
+                output_names: Rc::new(None),
             },
         );
     }
@@ -802,6 +1111,231 @@ impl<'a> Context<'a> {
     pub fn collect_dependencies(&mut self, old: ContextFrame) {
         if let Some(frame) = self.frames.last_mut() {
             frame.dependencies.extend(old.dependencies);
+        }
+    }
+
+    /// Records the output columns of CTE `cte_name`, declared in the
+    /// current frame, with the ancestors its body resolved each one to, and
+    /// their names in projection order where that order is known.
+    pub fn set_cte_columns(
+        &mut self,
+        cte_name: &Ident,
+        columns: HashMap<String, ColumnAncestors>,
+        output_names: Option<Vec<Option<String>>>,
+    ) {
+        let key = ident_key(cte_name, self.dialect.as_base());
+        if let Some(cte) = self
+            .frames
+            .last_mut()
+            .and_then(|frame| frame.cte_dependencies.get_mut(&key))
+        {
+            cte.columns = Rc::new(columns);
+            cte.output_names = Rc::new(output_names);
+        }
+    }
+
+    /// Offers the output columns of the CTE referenced by `reference` to
+    /// the current frame, so that a wildcard over it can expand them as it
+    /// expands a derived table's. Only a reference written without a schema
+    /// or database can name a CTE, and the lookup follows the dialect's
+    /// identifier folding (see [`Context::cte_named_by`]), so `orders`
+    /// offers CTE `Orders`' columns in Snowflake while a qualified
+    /// `schema.d` never names CTE `d`.
+    ///
+    /// The columns are stamped with the CTE's name as defined, and with
+    /// the alias when one is given. The alias is what a qualifier such
+    /// as `x.*` matches, while column ancestors are resolved back through the
+    /// alias to the CTE's name, so both must find the columns.
+    ///
+    /// A column list at the reference (`FROM d AS x(p, q)`) renames the
+    /// columns by position. When the CTE's column order is not known, no
+    /// columns are offered, since the names it would report are not the
+    /// names the query outputs.
+    pub fn add_cte_columns(
+        &mut self,
+        reference: &[Ident],
+        alias: Option<&Ident>,
+        alias_columns: &[TableAliasColumnDef],
+    ) {
+        let [reference] = reference else {
+            return;
+        };
+        let key = ident_key(reference, self.dialect.as_base());
+        // The offered columns are gathered by reference first: stamping
+        // them into the frame below needs `&mut self`, and only the
+        // ancestor sets are copied (they are extended per origin) - the
+        // dependency itself is not cloned just to read its columns.
+        let mut offered: Vec<(String, ColumnAncestors)> = Vec::new();
+        let mut origins: Vec<DbTableMeta> = Vec::new();
+        {
+            // Resolve the name the way `cte_named_by` does, frame by
+            // frame from the innermost out: a recursive CTE whose body
+            // is being visited shadows any outer CTE of the same name,
+            // and so does a sibling this `WITH` clause has yet to
+            // define when forward references are allowed. In both
+            // cases the reference names a CTE whose columns are not
+            // recorded yet, so offer nothing rather than an outer
+            // CTE's columns; explicit references still resolve through
+            // the `WITH` frame once the CTE is recorded.
+            let mut found = None;
+            for frame in self.frames.iter().rev() {
+                if frame
+                    .recursive_cte
+                    .as_ref()
+                    .is_some_and(|(recursive_key, _)| recursive_key == &key)
+                {
+                    return;
+                }
+                if let Some(cte) = frame.cte_dependencies.get(&key) {
+                    found = Some(cte);
+                    break;
+                }
+                if frame.forward_cte_names.contains(&key) {
+                    return;
+                }
+            }
+            let Some(cte) = found else {
+                return;
+            };
+            origins.push(self.table_meta(vec![cte.name.clone()]));
+            if let Some(alias) = alias {
+                origins.push(self.table_meta(vec![alias.clone()]));
+            }
+            if alias_columns.is_empty() {
+                offered.extend(
+                    cte.columns
+                        .iter()
+                        .map(|(name, ancestors)| (name.clone(), ancestors.clone())),
+                );
+            } else {
+                let Some(order) = cte.output_names.as_deref() else {
+                    return;
+                };
+                // The recorded columns are keyed by name alone, so the
+                // same two shapes the definition side refuses are
+                // unsound here too: a name covering several positions in
+                // the list's range has a single pooled entry that cannot
+                // be split between the aliases, and a real output column
+                // named like a generated one (`_0`, `_1`, ...) pools with
+                // an unaliased expression's entry when the body has an
+                // unnamed position. Offer nothing in those shapes.
+                let mut positions_by_name: HashMap<&str, usize> = HashMap::new();
+                for name in order.iter().take(alias_columns.len()).flatten() {
+                    *positions_by_name.entry(name.as_str()).or_default() += 1;
+                }
+                let range = order.len().min(alias_columns.len());
+                let generated_name = |name: &Option<String>| matches!(name, Some(name) if generated_column_index(name).is_some());
+                if positions_by_name.values().any(|positions| *positions > 1)
+                    || ((order[..range].iter().any(generated_name)
+                        && order.iter().any(|name| name.is_none()))
+                        || (order[..range].iter().any(|name| name.is_none())
+                            && order.iter().any(generated_name)))
+                {
+                    return;
+                }
+                // Positions the list renames, and the names it renames
+                // them to; a name an earlier position already consumed
+                // contributes nothing the second time.
+                let mut renamed: HashMap<String, ColumnAncestors> = HashMap::new();
+                let mut consumed: HashSet<&str> = HashSet::new();
+                for (position, alias) in alias_columns.iter().enumerate() {
+                    if let Some(Some(name)) = order.get(position) {
+                        if consumed.insert(name.as_str()) {
+                            if let Some(ancestors) = cte.columns.get(name) {
+                                renamed
+                                    .entry(alias.name.value.clone())
+                                    .or_default()
+                                    .extend(ancestors.iter().cloned());
+                            }
+                        }
+                    }
+                }
+                // A position whose projection is an unaliased expression
+                // is recorded under a generated name (`_0`, `_1`, ...)
+                // rather than an output name, so the loop above cannot
+                // bind it. The recorded columns are
+                // keyed by name alone, so the candidates are exactly the
+                // unconsumed keys that are not output names. Generated
+                // entries are registered in projection order, so when
+                // every candidate is generated and their count equals
+                // the number of unnamed positions in the list's range -
+                // which also rules out a lineage-less position, like a
+                // constant, shifting the alignment - they correspond to
+                // those positions in order and rename the same way; a
+                // lone candidate for a lone unnamed position binds by
+                // elimination whatever its key. When the candidates are
+                // fewer than the unnamed positions and no unnamed
+                // position lies beyond the list's range, every candidate
+                // belongs to a renamed position but cannot be attributed
+                // to one, so it is consumed without being offered rather
+                // than reported under a name the query does not output.
+                let unnamed_positions: Vec<usize> = (0..alias_columns.len())
+                    .filter(|&position| matches!(order.get(position), Some(None)))
+                    .collect();
+                if !unnamed_positions.is_empty() {
+                    let known_names: HashSet<&str> =
+                        order.iter().flatten().map(String::as_str).collect();
+                    let mut candidates: Vec<&String> = cte
+                        .columns
+                        .keys()
+                        .filter(|name| {
+                            !consumed.contains(name.as_str())
+                                && !known_names.contains(name.as_str())
+                        })
+                        .collect();
+                    if candidates.len() == unnamed_positions.len()
+                        && candidates
+                            .iter()
+                            .all(|name| generated_column_index(name).is_some())
+                    {
+                        candidates.sort_by_key(|name| generated_column_index(name));
+                        for (name, position) in candidates.into_iter().zip(&unnamed_positions) {
+                            consumed.insert(name.as_str());
+                            if let Some(ancestors) = cte.columns.get(name) {
+                                renamed
+                                    .entry(alias_columns[*position].name.value.clone())
+                                    .or_default()
+                                    .extend(ancestors.iter().cloned());
+                            }
+                        }
+                    } else if candidates.len() == 1 && unnamed_positions.len() == 1 {
+                        let name = candidates[0];
+                        consumed.insert(name.as_str());
+                        if let Some(ancestors) = cte.columns.get(name) {
+                            renamed
+                                .entry(alias_columns[unnamed_positions[0]].name.value.clone())
+                                .or_default()
+                                .extend(ancestors.iter().cloned());
+                        }
+                    } else if candidates.len() < unnamed_positions.len()
+                        && !order
+                            .iter()
+                            .skip(alias_columns.len())
+                            .any(|name| name.is_none())
+                    {
+                        for name in candidates {
+                            consumed.insert(name.as_str());
+                        }
+                    }
+                }
+                for (name, ancestors) in cte.columns.iter() {
+                    if !consumed.contains(name.as_str()) {
+                        offered.push((name.clone(), ancestors.clone()));
+                    }
+                }
+                offered.extend(renamed);
+            }
+        }
+        if let Some(frame) = self.frames.last_mut() {
+            for (name, ancestors) in offered {
+                for origin in &origins {
+                    frame
+                        .column_ancestry
+                        .entry(ColumnMeta::new(name.clone(), Some(origin.clone())))
+                        .or_default()
+                        .extend(ancestors.iter().cloned());
+                }
+            }
         }
     }
 

@@ -1,9 +1,11 @@
 // Copyright 2018-2026 contributors to the OpenLineage project
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::context::{Context, ContextFrame};
-use crate::dialect::allows_implicit_recursive_cte;
+use crate::context::{generated_column_index, wildcard_replacement_name, Context, ContextFrame};
+use crate::dialect::{allows_forward_cte_reference, allows_implicit_recursive_cte};
 use crate::lineage::*;
+
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{anyhow, Result};
 use sqlparser::ast::{
@@ -11,8 +13,9 @@ use sqlparser::ast::{
     Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident,
     InTarget, Join, JoinConstraint, JoinOperator, MergeAction, MergeInsertKind, MergeUpdateKind,
     MultiTableInsertIntoClause, ObjectName, ObjectNamePart, Query, RenameTableNameKind, Select,
-    SelectItem, SetExpr, Statement, Subscript, Table, TableAlias, TableFactor, TableFunctionArgs,
-    TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan, WindowSpec,
+    SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Statement, Subscript, Table, TableAlias,
+    TableAliasColumnDef, TableFactor, TableFunctionArgs, TableObject, TableWithJoins,
+    UpdateTableFromKind, Use, Value, ValueWithSpan, WildcardAdditionalOptions, WindowSpec,
     WindowType, With,
 };
 use sqlparser::dialect::{
@@ -29,6 +32,14 @@ impl Visit for With {
     fn visit(&self, context: &mut Context) -> Result<()> {
         let recursive =
             self.recursive || allows_implicit_recursive_cte(context.dialect().as_base());
+        if allows_forward_cte_reference(context.dialect().as_base(), self.recursive) {
+            let names: Vec<Ident> = self
+                .cte_tables
+                .iter()
+                .map(|cte| cte.alias.name.clone())
+                .collect();
+            context.declare_forward_cte_names(&names);
+        }
         for cte in &self.cte_tables {
             if recursive {
                 context.declare_recursive_cte(cte.alias.name.clone());
@@ -39,15 +50,140 @@ impl Visit for With {
             );
             context.push_frame();
             cte.query.visit(context)?;
-            if let Some(frame) = context.pop_frame() {
+            let frame = context.pop_frame();
+            let alias_columns = &cte.alias.columns;
+            // The output names in projection order, after the CTE's own
+            // column list has renamed the leading positions.
+            let output_names = derived_output_names(&cte.query).map(|names| {
+                names
+                    .into_iter()
+                    .enumerate()
+                    .map(|(position, name)| match alias_columns.get(position) {
+                        Some(alias) => Some(alias.name.value.clone()),
+                        None => name,
+                    })
+                    .collect()
+            });
+            let mut columns = HashMap::new();
+            if let Some(mut f) = frame {
+                // A branch that projects the CTE's declared columns in a
+                // different order than the definition list declares them
+                // (`SELECT y, x FROM r` for `r(x, y)`) defeats the
+                // name-based fold and rename below when the branch
+                // references the CTE itself: its entries align by
+                // position while their ancestors are attributed by name,
+                // and a source column is lost in the scramble. Offer
+                // nothing for that shape.
+                let permuted_recursive_branch = if alias_columns.is_empty() {
+                    false
+                } else {
+                    // Only an ancestor whose origin is the CTE itself -
+                    // the bare name as defined, not a schema-qualified
+                    // table that shares it - is a self-reference.
+                    let cte_table = context.table_meta(vec![cte.alias.name.clone()]);
+                    let self_referencing = f
+                        .column_ancestry
+                        .values()
+                        .flatten()
+                        .any(|ancestor| ancestor.origin.as_ref() == Some(&cte_table));
+                    self_referencing
+                        && set_operation_branch_names(&cte.query.body)
+                            .map(|branches| {
+                                let declared_order: HashMap<&str, usize> = alias_columns
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(position, column)| {
+                                        (column.name.value.as_str(), position)
+                                    })
+                                    .collect();
+                                branches[1..].iter().any(|branch| {
+                                    branch
+                                        .iter()
+                                        .flatten()
+                                        .filter_map(|name| {
+                                            declared_order.get(name.as_str()).copied()
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .windows(2)
+                                        .any(|pair| pair[0] > pair[1])
+                                })
+                            })
+                            .unwrap_or(false)
+                };
+                // A set operation's branches all name the same output
+                // columns, so fold them onto the left branch's names.
+                // When a branch's names cannot be known the fold refuses:
+                // the columns are then withheld from the wildcard offer
+                // below, but the frame keeps them, because explicit
+                // references resolve through it - they resolved on main,
+                // before the fold existed, and a refused fold must not
+                // take that lineage away.
+                let folded = fold_set_operation_columns(&mut f, &cte.query);
+                // A column list (`WITH d(x, y) AS ...`) renames the CTE's
+                // output columns by position, as it does for a derived table.
+                let alias_list_applied = alias_columns.is_empty()
+                    || apply_column_alias_list(&mut f, &cte.query, alias_columns);
+                // When the list cannot be applied - the body projects `*`,
+                // or a repeated output name cannot be split by position -
+                // the columns keep names the CTE does not output, so none
+                // are offered to a wildcard.
+                if folded && alias_list_applied && !permuted_recursive_branch {
+                    for (column, ancestors) in &f.column_ancestry {
+                        columns
+                            .entry(column.name.clone())
+                            .or_insert_with(HashSet::new)
+                            .extend(ancestors.iter().cloned());
+                    }
+                }
+                // The list renames the body's output columns, but an
+                // ancestor that references the CTE itself - the recursive
+                // case - is recorded under the body's own name for its
+                // position. Rename it to the declared name as well, or it
+                // no longer resolves against the recorded columns when
+                // the CTE is used, and the CTE leaks into its own lineage
+                // as if it were an input table's column. Only a recursive
+                // CTE can reference itself, and only through the bare
+                // name as defined: a schema-qualified table that shares
+                // the name, or the real table of that name in a
+                // non-recursive body, is an input whose columns keep
+                // their own names.
+                if recursive && !alias_columns.is_empty() {
+                    if let Some(body_names) = derived_output_names(&cte.query) {
+                        let cte_table = context.table_meta(vec![cte.alias.name.clone()]);
+                        for ancestors in columns.values_mut() {
+                            let renamed: HashSet<ColumnMeta> = ancestors
+                                .iter()
+                                .map(|ancestor| {
+                                    let is_self_reference =
+                                        ancestor.origin.as_ref() == Some(&cte_table);
+                                    if is_self_reference {
+                                        if let Some(position) = body_names.iter().position(|name| {
+                                            name.as_deref() == Some(ancestor.name.as_str())
+                                        }) {
+                                            if let Some(alias) = alias_columns.get(position) {
+                                                return ColumnMeta::new(
+                                                    alias.name.value.clone(),
+                                                    ancestor.origin.clone(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    ancestor.clone()
+                                })
+                                .collect();
+                            *ancestors = renamed;
+                        }
+                    }
+                }
                 let table = context.table_meta(vec![cte.alias.name.clone()]);
-                context.collect_with_table(frame, table);
+                context.collect_with_table(f, table);
             }
             let is_dml = matches!(
                 *cte.query.body,
                 SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_)
             );
             context.adjust_cte_dependencies(cte.alias.name.clone(), recursive, is_dml);
+            context.set_cte_columns(&cte.alias.name, columns, output_names);
         }
         Ok(())
     }
@@ -93,7 +229,17 @@ impl Visit for TableFactor {
                 Ok(())
             }
             TableFactor::Pivot { table, alias, .. } | TableFactor::Unpivot { table, alias, .. } => {
-                table.visit(context)?;
+                // A pivot's outputs are not its input's columns: the
+                // pivoted columns are consumed and new ones produced,
+                // so the inner table's columns are withheld from
+                // wildcard expansion. They stay in the frame, so an
+                // explicit reference to a pass-through column still
+                // resolves.
+                context.push_frame();
+                let result = table.visit(context);
+                let frame = context.pop_frame().unwrap();
+                collect_withheld(context, frame);
+                result?;
                 if let (Some(alias), Some(ident)) =
                     (alias, get_table_name_from_table_factor(table, context))
                 {
@@ -111,12 +257,37 @@ impl Visit for TableFactor {
             } => {
                 context.push_frame();
                 subquery.visit(context)?;
-                let frame = context.pop_frame().unwrap();
+                let mut frame = context.pop_frame().unwrap();
+
+                // A set operation's branches all name the same output
+                // columns, so fold them onto the left branch's names.
+                // When a branch's names cannot be known the fold refuses:
+                // the frame keeps its columns, because explicit references
+                // resolve through it, but they are withheld from the
+                // wildcard offer when the frame is collected below.
+                let folded = fold_set_operation_columns(&mut frame, subquery);
 
                 if let Some(alias) = alias {
+                    // A column alias list (`AS d(x, y)`) renames the
+                    // subquery's output columns by position. When the
+                    // positions cannot be known, the frame keeps the
+                    // inner names the query does not output, so offer
+                    // nothing - as the CTE path does in that case -
+                    // instead of reporting them.
+                    if !alias.columns.is_empty()
+                        && !apply_column_alias_list(&mut frame, subquery, &alias.columns)
+                    {
+                        frame.column_ancestry.clear();
+                    }
+                    if !folded {
+                        frame.withhold_wildcard_columns();
+                    }
                     let table = context.table_meta(vec![alias.name.clone()]);
                     context.collect_with_table(frame, table);
                 } else {
+                    if !folded {
+                        frame.withhold_wildcard_columns();
+                    }
                     context.collect(frame);
                 }
 
@@ -133,11 +304,19 @@ impl Visit for TableFactor {
             } => table_with_joins.visit(context),
             TableFactor::UNNEST { array_exprs, .. } => {
                 // https://cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unnest_operator
-                // BigQuery's `UNNEST(...)` is a row generator over an array expression, not a
-                // real table, so UNNEST itself contributes no input; still visit array_exprs
-                // in case they contain subqueries referencing real tables.
+                // BigQuery's `UNNEST(...)` (e.g. UNNEST(GENERATE_ARRAY(1, 1000)) AS n) is a
+                // row generator over an array expression, not a real table - so UNNEST itself
+                // contributes no input. But the array expression can still reference real
+                // tables (e.g. UNNEST(ARRAY(SELECT id FROM source_table))), so visit each one
+                // rather than discarding them outright. Each is visited in its own frame
+                // and collected with its columns withheld from wildcard expansion: the
+                // tables stay inputs, but a subquery's selected columns are not output
+                // columns of this query and must not reach the wildcard.
                 for array_expr in array_exprs {
+                    context.push_frame();
                     array_expr.visit(context)?;
+                    let frame = context.pop_frame().unwrap();
+                    collect_withheld(context, frame);
                 }
                 Ok(())
             }
@@ -147,6 +326,73 @@ impl Visit for TableFactor {
             )),
         }
     }
+}
+
+/// Whether an expression is a scalar subquery, possibly parenthesised.
+fn is_scalar_subquery(expr: &Expr) -> bool {
+    match expr {
+        Expr::Subquery(_) => true,
+        Expr::Nested(inner) => is_scalar_subquery(inner),
+        _ => false,
+    }
+}
+
+/// Visits an operand of a larger expression. A scalar subquery operand -
+/// a comparison against one, `ANY(ARRAY(SELECT ...))`'s array, a
+/// function argument - is not a projection of the enclosing query: its
+/// selected columns must not register in this frame, where they would
+/// pool into an outer column that shares their inner name. It is
+/// visited isolated, as `EXISTS` and `IN` subqueries are; its tables
+/// still count as inputs, and the enclosing expression's other operands
+/// still contribute to the enclosing column. Every composite arm of
+/// `Expr::visit` (and the function and window visits) goes through
+/// here for its child expressions. The exception is a
+/// join condition: its frame is already withheld from wildcard
+/// expansion, and explicit references resolve through the ancestry it
+/// pools, so operands there keep registering as they did before.
+fn visit_operand(expr: &Expr, context: &mut Context) -> Result<()> {
+    if is_scalar_subquery(expr) && !context.pool_subquery_operands() {
+        visit_isolated(context, |ctx| expr.visit(ctx))
+    } else {
+        expr.visit(context)
+    }
+}
+
+/// Visits a projection expression, whose output column is the current
+/// column context. A bare scalar subquery projection is visited in
+/// its own frame: visited directly, its selected columns would
+/// register in the enclosing frame under their inner names, pooling
+/// into an outer column of the same name or reporting a phantom
+/// output column the query does not have. Instead the union of the
+/// frame's ancestors - a scalar subquery has one output column, so
+/// every ancestor in the frame belongs to it - is registered under
+/// the outer column's name, and the frame's dependencies carry up.
+/// That keeps the lineage a scalar projection has always reported
+/// (`(SELECT orders.id FROM helper) AS id` traces id to orders.id)
+/// without the inner name ever reaching the enclosing frame.
+fn visit_projection_expr(expr: &Expr, context: &mut Context) -> Result<()> {
+    if !is_scalar_subquery(expr) {
+        return expr.visit(context);
+    }
+    let Some(outer) = context.column_context().clone() else {
+        return visit_isolated(context, |ctx| expr.visit(ctx));
+    };
+    context.push_frame();
+    let result = expr.visit(context);
+    let mut frame = context.pop_frame().unwrap();
+    result?;
+    let ancestors: HashSet<ColumnMeta> = frame
+        .column_ancestry
+        .drain()
+        .filter(|(column, _)| !frame.wildcard_withheld.contains(column))
+        .flat_map(|(_, ancestors)| ancestors)
+        .collect();
+    frame.wildcard_withheld.clear();
+    if !ancestors.is_empty() {
+        frame.column_ancestry.insert(outer, ancestors);
+    }
+    context.collect(frame);
+    Ok(())
 }
 
 /// Process expression in case where we want to extract lineage (for eg. in subqueries)
@@ -159,27 +405,37 @@ impl Visit for Expr {
             }
             Expr::In { expr, target, .. } => match target {
                 InTarget::Subquery(subquery) => {
-                    subquery.visit(context)?;
+                    // The subquery is a predicate, not a projection:
+                    // its selected columns are not outputs of the
+                    // enclosing query, so visit it isolated, as a
+                    // WHERE clause is visited. The tested expression
+                    // still contributes to the enclosing column.
+                    visit_operand(expr, context)?;
+                    visit_isolated(context, |ctx| subquery.visit(ctx))?;
                 }
                 InTarget::List(list) => {
-                    expr.visit(context)?;
+                    visit_operand(expr, context)?;
                     for e in list {
-                        e.visit(context)?;
+                        visit_operand(e, context)?;
                     }
                 }
                 InTarget::Unnest(array_expr) => {
-                    expr.visit(context)?;
-                    array_expr.visit(context)?;
+                    // `x IN UNNEST(ARRAY(SELECT ...))` is a predicate
+                    // like `IN (SELECT ...)`; the array expression's
+                    // subquery is isolated by the operand visit and by
+                    // the function visit inside it.
+                    visit_operand(expr, context)?;
+                    visit_operand(array_expr, context)?;
                 }
                 // `x IN table_name` (SQLite) is not supported for lineage extraction.
                 InTarget::Table { .. } => {}
             },
             Expr::BinaryOp { left, op: _, right } => {
-                left.visit(context)?;
-                right.visit(context)?;
+                visit_operand(left, context)?;
+                visit_operand(right, context)?;
             }
             Expr::UnaryOp { op: _, expr } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
             }
             Expr::Case {
                 operand,
@@ -188,16 +444,16 @@ impl Visit for Expr {
                 ..
             } => {
                 if let Some(expr) = operand {
-                    expr.visit(context)?;
+                    visit_operand(expr, context)?;
                 }
 
                 for case_when in conditions {
-                    case_when.condition.visit(context)?;
-                    case_when.result.visit(context)?;
+                    visit_operand(&case_when.condition, context)?;
+                    visit_operand(&case_when.result, context)?;
                 }
 
                 if let Some(expr) = else_result {
-                    expr.visit(context)?;
+                    visit_operand(expr, context)?;
                 }
             }
             Expr::Identifier(id) => {
@@ -233,7 +489,7 @@ impl Visit for Expr {
             | Expr::IsUnknown(expr)
             | Expr::IsNotUnknown(expr)
             | Expr::IsJson { expr, .. } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
             }
             Expr::AnyOp {
                 left,
@@ -246,8 +502,11 @@ impl Visit for Expr {
                 compare_op: _,
                 right,
             } => {
-                left.visit(context)?;
-                right.visit(context)?;
+                visit_operand(left, context)?;
+                // `x = ANY (SELECT ...)` and `x = ANY(ARRAY(SELECT
+                // ...))` are predicates like `IN`: the subquery's
+                // columns are not outputs here.
+                visit_operand(right, context)?;
             }
             Expr::Between {
                 expr,
@@ -255,9 +514,9 @@ impl Visit for Expr {
                 low,
                 high,
             } => {
-                expr.visit(context)?;
-                low.visit(context)?;
-                high.visit(context)?;
+                visit_operand(expr, context)?;
+                visit_operand(low, context)?;
+                visit_operand(high, context)?;
             }
             Expr::Like {
                 negated: _,
@@ -280,28 +539,28 @@ impl Visit for Expr {
                 escape_char,
                 ..
             } => {
-                expr.visit(context)?;
-                pattern.visit(context)?;
+                visit_operand(expr, context)?;
+                visit_operand(pattern, context)?;
                 if let Some(escape) = escape_char {
-                    escape.visit(context)?;
+                    visit_operand(escape, context)?;
                 }
             }
             Expr::Cast { expr, .. } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
             }
             Expr::AtTimeZone { timestamp, .. } => {
-                timestamp.visit(context)?;
+                visit_operand(timestamp, context)?;
             }
             Expr::Extract {
                 field: _,
                 syntax: _,
                 expr,
             } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
             }
             Expr::Position { expr, r#in } => {
-                expr.visit(context)?;
-                r#in.visit(context)?;
+                visit_operand(expr, context)?;
+                visit_operand(r#in, context)?;
             }
             Expr::Substring {
                 expr,
@@ -309,12 +568,12 @@ impl Visit for Expr {
                 substring_for,
                 ..
             } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
                 if let Some(e) = substring_from {
-                    e.visit(context)?;
+                    visit_operand(e, context)?;
                 }
                 if let Some(e) = substring_for {
-                    e.visit(context)?;
+                    visit_operand(e, context)?;
                 }
             }
             Expr::Trim {
@@ -323,9 +582,9 @@ impl Visit for Expr {
                 trim_what,
                 ..
             } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
                 if let Some(e) = trim_what {
-                    e.visit(context)?;
+                    visit_operand(e, context)?;
                 }
             }
             Expr::Overlay {
@@ -334,39 +593,39 @@ impl Visit for Expr {
                 overlay_from,
                 overlay_for,
             } => {
-                expr.visit(context)?;
-                overlay_what.visit(context)?;
-                overlay_from.visit(context)?;
+                visit_operand(expr, context)?;
+                visit_operand(overlay_what, context)?;
+                visit_operand(overlay_from, context)?;
                 if let Some(e) = overlay_for {
-                    e.visit(context)?;
+                    visit_operand(e, context)?;
                 }
             }
             Expr::Collate { expr, .. } => {
-                expr.visit(context)?;
+                visit_operand(expr, context)?;
             }
             Expr::Nested(expr) => {
                 expr.visit(context)?;
             }
             Expr::CompoundFieldAccess { root, access_chain } => {
-                root.visit(context)?;
+                visit_operand(root, context)?;
                 for access_expr in access_chain {
                     match access_expr {
-                        AccessExpr::Dot(expr) => expr.visit(context)?,
+                        AccessExpr::Dot(expr) => visit_operand(expr, context)?,
                         AccessExpr::Subscript(subscript) => match subscript {
-                            Subscript::Index { index } => index.visit(context)?,
+                            Subscript::Index { index } => visit_operand(index, context)?,
                             Subscript::Slice {
                                 lower_bound,
                                 upper_bound,
                                 stride,
                             } => {
                                 if let Some(lower) = lower_bound {
-                                    lower.visit(context)?;
+                                    visit_operand(lower, context)?;
                                 }
                                 if let Some(upper) = upper_bound {
-                                    upper.visit(context)?;
+                                    visit_operand(upper, context)?;
                                 }
                                 if let Some(stride_expr) = stride {
-                                    stride_expr.visit(context)?;
+                                    visit_operand(stride_expr, context)?;
                                 }
                             }
                         },
@@ -374,31 +633,34 @@ impl Visit for Expr {
                 }
             }
             Expr::Exists { subquery, .. } => {
-                subquery.visit(context)?;
+                // A predicate, not a projection: the subquery's
+                // selected columns are not outputs of the enclosing
+                // query, so visit it isolated, as a WHERE clause is.
+                visit_isolated(context, |ctx| subquery.visit(ctx))?;
             }
             Expr::GroupingSets(list) | Expr::Cube(list) | Expr::Rollup(list) => {
                 for exprs in list {
                     for expr in exprs {
-                        expr.visit(context)?;
+                        visit_operand(expr, context)?;
                     }
                 }
             }
             Expr::Tuple(exprs) => {
                 for expr in exprs {
-                    expr.visit(context)?;
+                    visit_operand(expr, context)?;
                 }
             }
             Expr::Array(array) => {
                 for e in &array.elem {
-                    e.visit(context)?;
+                    visit_operand(e, context)?;
                 }
             }
             Expr::JsonAccess { value, path: _ } => {
-                value.visit(context)?;
+                visit_operand(value, context)?;
             }
             Expr::IsDistinctFrom(left, right) | Expr::IsNotDistinctFrom(left, right) => {
-                left.visit(context)?;
-                right.visit(context)?;
+                visit_operand(left, context)?;
+                visit_operand(right, context)?;
             }
             _ => {}
         }
@@ -410,20 +672,30 @@ impl Visit for Function {
     fn visit(&self, context: &mut Context) -> Result<()> {
         match &self.args {
             FunctionArguments::None => {}
-            FunctionArguments::Subquery(query) => query.visit(context)?,
+            // A function over a subquery (`ARRAY(SELECT ...)`) does
+            // not project the subquery's columns into this frame;
+            // they would register under their inner names and pool
+            // with real outputs. Its tables still count as inputs.
+            FunctionArguments::Subquery(query) => {
+                if context.pool_subquery_operands() {
+                    query.visit(context)?
+                } else {
+                    visit_isolated(context, |ctx| query.visit(ctx))?
+                }
+            }
             FunctionArguments::List(arguments) => {
                 for arg in &arguments.args {
                     arg.visit(context)?;
                 }
                 for clause in &arguments.clauses {
                     if let FunctionArgumentClause::Where(predicate) = clause {
-                        predicate.visit(context)?;
+                        visit_operand(predicate, context)?;
                     }
                 }
             }
         }
         if let Some(filter) = &self.filter {
-            filter.visit(context)?;
+            visit_operand(filter, context)?;
         }
         if let Some(spec) = &self.over {
             spec.visit(context)?;
@@ -454,7 +726,7 @@ impl Visit for FunctionArg {
 impl Visit for FunctionArgExpr {
     fn visit(&self, context: &mut Context) -> Result<()> {
         match self {
-            FunctionArgExpr::Expr(expr) => expr.visit(context),
+            FunctionArgExpr::Expr(expr) => visit_operand(expr, context),
             _ => Ok(()),
         }
     }
@@ -471,11 +743,11 @@ impl Visit for WindowType {
 impl Visit for WindowSpec {
     fn visit(&self, context: &mut Context) -> Result<()> {
         for expr in &self.partition_by {
-            expr.visit(context)?;
+            visit_operand(expr, context)?;
         }
 
         for order in &self.order_by {
-            order.expr.visit(context)?;
+            visit_operand(&order.expr, context)?;
         }
 
         Ok(())
@@ -506,7 +778,13 @@ impl Visit for Join {
                 match_condition,
                 constraint,
             } => {
+                // A match condition is a join condition like the ON
+                // clause below, so it gets the same withheld frame.
+                context.push_frame();
+                context.set_pool_subquery_operands();
                 match_condition.visit(context)?;
+                let frame = context.pop_frame().unwrap();
+                collect_withheld(context, frame);
                 constraint
             }
             JoinOperator::CrossApply
@@ -517,10 +795,86 @@ impl Visit for Join {
         };
 
         if let JoinConstraint::On(expr) = constraint {
+            // A join condition is not a FROM item: the columns a
+            // subquery inside it selects are not output columns of the
+            // query, so a wildcard must not expand them. The condition
+            // is visited in its own frame and collected with its
+            // columns withheld from wildcard expansion; the ancestry
+            // itself carries up, as it does for explicit references.
+            context.push_frame();
+            context.set_pool_subquery_operands();
             expr.visit(context)?;
+            let frame = context.pop_frame().unwrap();
+            collect_withheld(context, frame);
         }
 
         Ok(())
+    }
+}
+
+/// Collects a popped frame whose columns are not output columns of the
+/// enclosing query (a join condition's or UNNEST argument's subquery):
+/// its ancestry, dependencies and aliases carry up for explicit
+/// references, but every column it holds is withheld from wildcard
+/// expansion.
+fn collect_withheld(context: &mut Context, mut frame: ContextFrame) {
+    frame.withhold_wildcard_columns();
+    context.collect_aliases(&frame);
+    context.collect(frame);
+}
+
+/// Visits the expressions of a wildcard REPLACE modifier: each replaced
+/// column's lineage comes from its replacement expression, evaluated
+/// against the same FROM clause as the wildcard itself. When the wildcard
+/// also renames the replaced column, the descendant is registered under
+/// the renamed name.
+fn visit_wildcard_replacements(
+    context: &mut Context,
+    options: &WildcardAdditionalOptions,
+) -> Result<()> {
+    if let Some(replace) = &options.opt_replace {
+        for item in &replace.items {
+            let descendant =
+                wildcard_replacement_name(options, &item.column_name, context.dialect().as_base());
+            context.set_column_context(Some(ColumnMeta::new(descendant, None)));
+            // The replacement is an operand of the wildcard, not a
+            // projection: a scalar subquery there registers nothing
+            // under its inner name.
+            visit_operand(&item.expr, context)?;
+        }
+        context.set_column_context(None);
+    }
+    Ok(())
+}
+
+/// Offers the output columns of each CTE a SELECT's FROM clause names to the
+/// current frame, as a derived table offers its own, so that a wildcard over
+/// it can expand them. Only a SELECT's FROM frame is consumed by the
+/// wildcard, which is why this runs here and not for every table reference:
+/// an `UPDATE ... FROM` would otherwise report the CTE's columns as lineage
+/// of their own.
+fn offer_cte_columns(context: &mut Context, relation: &TableFactor) {
+    match relation {
+        TableFactor::Table { alias, .. } => {
+            let Some(effective_idents) = get_table_name_from_table_factor(relation, context) else {
+                return;
+            };
+            let alias_columns = alias.as_ref().map_or(&[][..], |alias| &alias.columns[..]);
+            context.add_cte_columns(
+                &effective_idents,
+                alias.as_ref().map(|alias| &alias.name),
+                alias_columns,
+            );
+        }
+        TableFactor::NestedJoin {
+            table_with_joins, ..
+        } => {
+            offer_cte_columns(context, &table_with_joins.relation);
+            for join in &table_with_joins.joins {
+                offer_cte_columns(context, &join.relation);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -558,7 +912,7 @@ impl Visit for Select {
         }
         let tables_frame = context.with_correlation_names(names, |context| {
             let tables_frame = visit_from(&self.from, context)?;
-            visit_select_clauses(self, context)?;
+            visit_select_clauses(self, &tables_frame, context)?;
             Ok(tables_frame)
         })?;
 
@@ -591,9 +945,10 @@ impl Visit for Select {
 /// Visits the FROM items of a SELECT and returns the frame holding their
 /// tables.
 fn visit_from(from: &[TableWithJoins], context: &mut Context) -> Result<ContextFrame> {
-    fn visit_item(item: &impl Visit, context: &mut Context) -> Result<()> {
+    fn visit_item(item: &impl Visit, relation: &TableFactor, context: &mut Context) -> Result<()> {
         context.push_frame();
         item.visit(context)?;
+        offer_cte_columns(context, relation);
         let frame = context.pop_frame().unwrap();
         context.collect_aliases(&frame);
         context.collect(frame);
@@ -602,9 +957,9 @@ fn visit_from(from: &[TableWithJoins], context: &mut Context) -> Result<ContextF
 
     context.push_frame();
     for table in from {
-        visit_item(&table.relation, context)?;
+        visit_item(&table.relation, &table.relation, context)?;
         for join in &table.joins {
-            visit_item(join, context)?;
+            visit_item(join, &join.relation, context)?;
         }
     }
 
@@ -669,7 +1024,11 @@ fn table_factor_alias(relation: &TableFactor) -> Option<&TableAlias> {
     }
 }
 
-fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
+fn visit_select_clauses(
+    select: &Select,
+    tables_frame: &ContextFrame,
+    context: &mut Context,
+) -> Result<()> {
     for projection in &select.projection {
         match projection {
             SelectItem::UnnamedExpr(expr) => {
@@ -682,11 +1041,22 @@ fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
                     )),
                     _ => context.set_unnamed_column_context(),
                 };
-                expr.visit(context)?;
+                visit_projection_expr(expr, context)?;
             }
             SelectItem::ExprWithAlias { expr, alias } => {
                 context.set_column_context(Some(ColumnMeta::new(alias.value.clone(), None)));
-                expr.visit(context)?;
+                visit_projection_expr(expr, context)?;
+            }
+            SelectItem::Wildcard(options) => {
+                context.add_wildcard_lineage(tables_frame, None, options);
+                visit_wildcard_replacements(context, options)?;
+            }
+            SelectItem::QualifiedWildcard(
+                SelectItemQualifiedWildcardKind::ObjectName(name),
+                options,
+            ) => {
+                context.add_wildcard_lineage(tables_frame, Some(name), options);
+                visit_wildcard_replacements(context, options)?;
             }
             _ => {}
         }
@@ -709,9 +1079,35 @@ impl Visit for SetExpr {
         match self {
             SetExpr::Select(select) => select.visit(context),
             SetExpr::Values(values) => {
+                // A VALUES position has no name of its own, so a bare
+                // scalar subquery there registers under a generated
+                // name for its position, shared across rows, as an
+                // unaliased expression projection does - not under
+                // the subquery's inner column name.
+                let mut generated: Vec<Option<ColumnMeta>> = Vec::new();
                 for row in &values.rows {
-                    for expression in row.iter() {
-                        expression.visit(context)?;
+                    for (position, expression) in row.iter().enumerate() {
+                        if is_scalar_subquery(expression) {
+                            if generated.len() <= position {
+                                generated.resize(position + 1, None);
+                            }
+                            let previous = context.column_context().clone();
+                            let outer = match &generated[position] {
+                                Some(outer) => outer.clone(),
+                                None => {
+                                    context.set_unnamed_column_context();
+                                    let outer = context.column_context().clone().unwrap();
+                                    generated[position] = Some(outer.clone());
+                                    outer
+                                }
+                            };
+                            context.set_column_context(Some(outer));
+                            let result = visit_projection_expr(expression, context);
+                            context.set_column_context(previous);
+                            result?;
+                        } else {
+                            expression.visit(context)?;
+                        }
                     }
                 }
                 Ok(())
@@ -1104,6 +1500,288 @@ impl Visit for Table {
 }
 
 // --- Utils ---
+
+/// Whether an output name has the generated form (`_0`, `_1`, ...) that
+/// unaliased expression outputs are registered under.
+fn is_generated_output_name(name: &Option<String>) -> bool {
+    matches!(name, Some(name) if generated_column_index(name).is_some())
+}
+
+/// Renames a derived table's output columns according to a column alias
+/// list (`AS d(x, y)`), which binds by position: the first alias renames
+/// the subquery's first output column, and so on. Outputs that carry no
+/// lineage of their own - a constant, say - occupy a position without
+/// appearing in the frame, so positions are taken from the subquery's
+/// projection list rather than from the frame's keys.
+fn apply_column_alias_list(
+    frame: &mut ContextFrame,
+    subquery: &Query,
+    columns: &[TableAliasColumnDef],
+) -> bool {
+    let Some(names) = derived_output_names(subquery) else {
+        return false;
+    };
+
+    // A real output column named like a generated one (`_0`, `_1`, ...)
+    // pools into one frame entry with an unaliased expression's entry
+    // when the generated counter reaches its name, and the pooled entry
+    // cannot be attributed to either position. That endangers the list
+    // only when one side of such a collision is a position the list
+    // binds and the other side exists anywhere in the body: a
+    // generated-pattern name in the list's range together with an
+    // unnamed position anywhere, or an unnamed position in the range
+    // together with a generated-pattern name anywhere. A collision
+    // entirely beyond the range leaves the bound positions untouched.
+    let range = names.len().min(columns.len());
+    if (names[..range].iter().any(is_generated_output_name)
+        && names.iter().any(|name| name.is_none()))
+        || (names[..range].iter().any(|name| name.is_none())
+            && names.iter().any(is_generated_output_name))
+    {
+        return false;
+    }
+
+    // A name that covers several positions in the list's range can only
+    // be split between them when the frame holds an entry per position;
+    // two projections of one column name are registered as a single
+    // entry, and there is then no sound way to say which ancestors
+    // belong to which alias.
+    let mut positions_by_name: HashMap<&str, usize> = HashMap::new();
+    for name in names.iter().take(columns.len()).flatten() {
+        *positions_by_name.entry(name.as_str()).or_default() += 1;
+    }
+    for (name, positions) in &positions_by_name {
+        if *positions > 1 {
+            let entries = frame
+                .column_ancestry
+                .keys()
+                .filter(|column| column.name == *name)
+                .count();
+            if entries < *positions {
+                return false;
+            }
+        }
+    }
+
+    let mut entries: Vec<_> = frame.column_ancestry.drain().collect();
+    let mut renamed: HashSet<usize> = HashSet::new();
+    for (position, alias) in columns.iter().enumerate() {
+        let Some(Some(output_name)) = names.get(position) else {
+            continue;
+        };
+        for (index, (column, _)) in entries.iter_mut().enumerate() {
+            if !renamed.contains(&index) && &column.name == output_name {
+                *column = ColumnMeta::new(alias.name.value.clone(), column.origin.clone());
+                renamed.insert(index);
+                break;
+            }
+        }
+    }
+    // A position whose projection is an unaliased expression is keyed in
+    // the frame under a generated name (`_0`, `_1`, ...) rather than an
+    // output name, so the loop above cannot bind it.
+    // The entries such positions leave are exactly the unrenamed,
+    // origin-less entries whose names are not output names of the body.
+    // Generated entries are registered in projection order, so when
+    // every candidate is generated and their count equals the number of
+    // unnamed positions in the list's range - which also rules out a
+    // lineage-less position, like a constant, shifting the alignment -
+    // they correspond to those positions in order and rename the same
+    // way; a lone candidate for a lone unnamed position binds by
+    // elimination whatever its key. When the candidates are fewer than
+    // the unnamed positions and no unnamed position lies beyond the
+    // list's range, every candidate belongs to a renamed position but
+    // cannot be attributed to one of them, so the entries are dropped
+    // rather than reported under names the query does not output.
+    let unnamed_positions: Vec<usize> = (0..columns.len())
+        .filter(|&position| matches!(names.get(position), Some(None)))
+        .collect();
+    let mut dropped: HashSet<usize> = HashSet::new();
+    if !unnamed_positions.is_empty() {
+        let known_names: HashSet<&str> = names.iter().flatten().map(String::as_str).collect();
+        let mut candidates: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(index, (column, _))| {
+                !renamed.contains(index)
+                    && column.origin.is_none()
+                    && !known_names.contains(column.name.as_str())
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if candidates.len() == unnamed_positions.len()
+            && candidates
+                .iter()
+                .all(|&index| generated_column_index(&entries[index].0.name).is_some())
+        {
+            candidates.sort_by_key(|&index| generated_column_index(&entries[index].0.name));
+            for (index, position) in candidates.into_iter().zip(&unnamed_positions) {
+                let origin = entries[index].0.origin.clone();
+                entries[index].0 = ColumnMeta::new(columns[*position].name.value.clone(), origin);
+                renamed.insert(index);
+            }
+        } else if candidates.len() == 1 && unnamed_positions.len() == 1 {
+            let index = candidates[0];
+            let origin = entries[index].0.origin.clone();
+            entries[index].0 =
+                ColumnMeta::new(columns[unnamed_positions[0]].name.value.clone(), origin);
+            renamed.insert(index);
+        } else if candidates.len() < unnamed_positions.len()
+            && !names.iter().skip(columns.len()).any(|name| name.is_none())
+        {
+            dropped.extend(candidates);
+        }
+    }
+    // A positional rename can land on a name another output column
+    // already carries; merge the ancestry sets then, as the insertion
+    // path in Context does, instead of letting one overwrite the other.
+    for (index, (column, ancestors)) in entries.into_iter().enumerate() {
+        if dropped.contains(&index) {
+            continue;
+        }
+        frame
+            .column_ancestry
+            .entry(column)
+            .or_default()
+            .extend(ancestors);
+    }
+    true
+}
+
+/// The output column names of each branch of a set operation, in
+/// order, or None when some branch's names cannot be known.
+fn set_operation_branch_names(body: &SetExpr) -> Option<Vec<Vec<Option<String>>>> {
+    match body {
+        SetExpr::SetOperation { left, right, .. } => {
+            let mut branches = set_operation_branch_names(left)?;
+            branches.extend(set_operation_branch_names(right)?);
+            Some(branches)
+        }
+        SetExpr::Select(select) => select_output_names(select).map(|names| vec![names]),
+        SetExpr::Query(query) => set_operation_branch_names(&query.body),
+        _ => None,
+    }
+}
+
+/// Folds a set operation's branch columns onto the left branch's names
+/// by position, in place: a set operation's output columns are named by
+/// its left branch, so the other branches' columns are those same
+/// outputs, not extra columns of their own. Returns false when the
+/// query is a set operation but the fold cannot be done positionally -
+/// some branch's output names cannot be known, the branches disagree
+/// on arity, or a name changes position between branches - the caller
+/// then offers nothing, rather than names the query does not output.
+fn fold_set_operation_columns(frame: &mut ContextFrame, query: &Query) -> bool {
+    fn body_is_set_operation(body: &SetExpr) -> bool {
+        match body {
+            SetExpr::SetOperation { .. } => true,
+            SetExpr::Query(query) => body_is_set_operation(&query.body),
+            _ => false,
+        }
+    }
+
+    if !body_is_set_operation(&query.body) {
+        return true;
+    }
+    let Some(branches) = set_operation_branch_names(&query.body) else {
+        return false;
+    };
+    let left = &branches[0];
+    // Renaming by name in the pooled frame is the positional fold only
+    // when each name sits at one position across all branches. A name
+    // that moves position between branches (SELECT a, b ... UNION ALL
+    // SELECT b, a ...) would pool one position's ancestors under another
+    // position's output name, and a branch of a different arity, or an
+    // unnamed position anywhere, leaves positions the fold cannot
+    // attribute - return false for those shapes too, so the caller
+    // offers nothing rather than scrambled lineage.
+    let mut position_of: HashMap<&str, usize> = HashMap::new();
+    for branch in &branches {
+        if branch.len() != left.len() {
+            return false;
+        }
+        for (position, name) in branch.iter().enumerate() {
+            let Some(name) = name else {
+                return false;
+            };
+            match position_of.get(name.as_str()) {
+                Some(&existing) if existing != position => return false,
+                Some(_) => {}
+                None => {
+                    position_of.insert(name.as_str(), position);
+                }
+            }
+        }
+    }
+    let mut entries: Vec<_> = frame.column_ancestry.drain().collect();
+    for branch in &branches[1..] {
+        for (position, name) in branch.iter().enumerate() {
+            let (Some(right_name), Some(Some(left_name))) = (name, left.get(position)) else {
+                continue;
+            };
+            if right_name == left_name {
+                continue;
+            }
+            for (column, _) in entries.iter_mut() {
+                if &column.name == right_name {
+                    *column = ColumnMeta::new(left_name.clone(), column.origin.clone());
+                }
+            }
+        }
+    }
+    for (column, ancestors) in entries {
+        frame
+            .column_ancestry
+            .entry(column)
+            .or_default()
+            .extend(ancestors);
+    }
+    true
+}
+
+/// The output column names of a query in projection order, or None when
+/// they cannot be determined statically - a wildcard projection expands to
+/// an unknown number of columns, which breaks positional alignment. A
+/// single name is None when that projection's output name is not knowable
+/// here (a bare expression is registered under a generated name), but its
+/// position still counts.
+fn derived_output_names(query: &Query) -> Option<Vec<Option<String>>> {
+    fn body_names(body: &SetExpr) -> Option<Vec<Option<String>>> {
+        match body {
+            SetExpr::Select(select) => select_output_names(select),
+            SetExpr::Query(query) => body_names(&query.body),
+            SetExpr::SetOperation { left, .. } => body_names(left),
+            _ => None,
+        }
+    }
+
+    body_names(&query.body)
+}
+
+/// The output column names of a single SELECT in projection order;
+/// see [`derived_output_names`] for what a None entry or a None
+/// result means.
+fn select_output_names(select: &Select) -> Option<Vec<Option<String>>> {
+    let mut names = Vec::new();
+    for item in &select.projection {
+        match item {
+            SelectItem::ExprWithAlias { alias, .. } => names.push(Some(alias.value.clone())),
+            SelectItem::UnnamedExpr(Expr::Identifier(ident)) => {
+                names.push(Some(ident.value.clone()))
+            }
+            SelectItem::UnnamedExpr(Expr::CompoundIdentifier(idents)) => {
+                names.push(idents.last().map(|ident| ident.value.clone()))
+            }
+            SelectItem::UnnamedExpr(_) => names.push(None),
+            // A wildcard, or one expression aliased to several
+            // columns, expands to an unknown number of outputs.
+            SelectItem::Wildcard(_)
+            | SelectItem::QualifiedWildcard(..)
+            | SelectItem::ExprWithAliases { .. } => return None,
+        }
+    }
+    Some(names)
+}
 
 /// Visits a predicate or action clause in a temporary frame so subqueries
 /// contribute table inputs/dependencies without leaking projected columns or
