@@ -85,7 +85,7 @@ class DataSourceV2ScanRelationOnEndInputDatasetBuilderTest {
         mockStatic(DataSourceV2RelationDatasetExtractor.class)) {
       try (MockedStatic<DatasetVersionUtils> facetUtilsMockedStatic =
           mockStatic(DatasetVersionUtils.class)) {
-        when(DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
+        when(DataSourceV2RelationDatasetExtractor.extractIncludingLoadedVersionFacet(
                 eq(factory), eq(context), eq(relation), any()))
             .thenReturn(datasets);
 

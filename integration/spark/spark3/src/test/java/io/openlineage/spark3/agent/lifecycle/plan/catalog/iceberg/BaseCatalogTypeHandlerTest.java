@@ -11,16 +11,22 @@ import static org.mockito.Mockito.when;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.openlineage.client.OpenLineage;
+import io.openlineage.client.OpenLineage.InputDataset;
 import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.Versions;
 import io.openlineage.spark.agent.lifecycle.DatasetBuilderFactory;
+import io.openlineage.spark.agent.lifecycle.SparkOpenLineageExtensionVisitorWrapper;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
+import io.openlineage.spark.api.DatasetFactory;
 import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
+import io.openlineage.spark3.agent.lifecycle.plan.DataSourceV2RelationInputOnEndDatasetBuilder;
+import io.openlineage.spark3.agent.lifecycle.plan.DataSourceV2ScanRelationOnEndInputDatasetBuilder;
 import io.openlineage.spark3.agent.utils.DataSourceV2RelationDatasetExtractor;
 import io.openlineage.spark3.agent.utils.DatasetVersionDatasetFacetUtils;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -30,6 +36,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import org.apache.iceberg.CachingCatalog;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.DataFiles;
@@ -49,6 +56,8 @@ import org.apache.spark.sql.catalyst.analysis.NoSuchTableException;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation;
+import org.apache.spark.sql.execution.datasources.v2.DataSourceV2ScanRelation;
+import org.apache.spark.sql.types.StructType;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -334,8 +343,7 @@ class BaseCatalogTypeHandlerTest {
   void dataSourceV2RelationLocationAndLoadedVersionReuseRelationTableWithoutCatalogLoad() {
     AtomicInteger backendLoads = new AtomicInteger();
     SparkCatalog sparkCatalog = countingSparkCatalog(backendLoads);
-    session.conf().set("spark.sql.catalog.test.type", "hadoop");
-    session.conf().set("spark.sql.catalog.test.warehouse", warehouse.toString());
+    configureHadoopTestCatalog();
 
     Table icebergTable = createTable(sparkCatalog.icebergCatalog());
     append(icebergTable, FIRST_PARQUET);
@@ -367,10 +375,105 @@ class BaseCatalogTypeHandlerTest {
         .as("location and START loaded-version extraction must not hit the catalog")
         .hasValue(0);
 
-    // END/COMPLETE version extraction still reads fresh from the isolated catalog.
+    // Output versions still read fresh from the isolated catalog.
     Optional<String> freshVersion =
         DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(olContext, relation);
     assertThat(freshVersion).contains(Long.toString(expectedSnapshot));
+    assertThat(backendLoads).hasValue(1);
+  }
+
+  @Test
+  void endInputBuildersReadVersionFromRelationTableWithoutCatalogLoad() {
+    AtomicInteger backendLoads = new AtomicInteger();
+    SparkCatalog sparkCatalog = countingSparkCatalog(backendLoads);
+    configureHadoopTestCatalog();
+    Table icebergTable = createTable(sparkCatalog.icebergCatalog());
+    append(icebergTable, FIRST_PARQUET);
+    String expectedVersion = Long.toString(icebergTable.currentSnapshot().snapshotId());
+
+    DataSourceV2Relation relation = mock(DataSourceV2Relation.class);
+    when(relation.catalog()).thenReturn(Option.apply(sparkCatalog));
+    when(relation.identifier()).thenReturn(Option.apply(IDENTIFIER));
+    when(relation.table()).thenReturn(new SparkTable(icebergTable, false));
+    when(relation.schema()).thenReturn(new StructType());
+    DataSourceV2ScanRelation scan = mock(DataSourceV2ScanRelation.class);
+    when(scan.relation()).thenReturn(relation);
+
+    OpenLineageContext olContext = contextWithIcebergHandler();
+    backendLoads.set(0);
+
+    assertThat(endInputVersions(olContext, relation, scan)).containsOnly(expectedVersion);
+    assertThat(backendLoads).as("END input versions must not hit the catalog").hasValue(0);
+
+    append(icebergTable, "second.parquet");
+    String postCommitVersion = Long.toString(icebergTable.currentSnapshot().snapshotId());
+
+    assertThat(endInputVersions(olContext, relation, scan))
+        .as("a commit through the same table instance shows as the post-commit snapshot")
+        .containsOnly(postCommitVersion);
+    assertThat(backendLoads).hasValue(0);
+  }
+
+  @Test
+  void endInputVersionIsDroppedWithoutCatalogRetryWhenSnapshotReadFails() {
+    AtomicInteger backendLoads = new AtomicInteger();
+    SparkCatalog sparkCatalog = countingSparkCatalog(backendLoads);
+    Table icebergTable = mock(Table.class);
+    when(icebergTable.currentSnapshot()).thenThrow(new IllegalStateException("refresh failed"));
+    SparkTable sparkTable = mock(SparkTable.class);
+    when(sparkTable.table()).thenReturn(icebergTable);
+    when(sparkTable.properties()).thenReturn(Collections.emptyMap());
+
+    DataSourceV2Relation relation = mock(DataSourceV2Relation.class);
+    when(relation.catalog()).thenReturn(Option.apply(sparkCatalog));
+    when(relation.identifier()).thenReturn(Option.apply(IDENTIFIER));
+    when(relation.table()).thenReturn(sparkTable);
+
+    assertThat(
+            DatasetVersionDatasetFacetUtils.extractVersionFromLoadedDataSourceV2Relation(
+                contextWithIcebergHandler(), relation))
+        .isEmpty();
+    assertThat(backendLoads).hasValue(0);
+  }
+
+  private List<String> endInputVersions(
+      OpenLineageContext olContext, DataSourceV2Relation relation, DataSourceV2ScanRelation scan) {
+    DatasetFactory<InputDataset> factory = DatasetFactory.input(olContext);
+    List<InputDataset> datasets = new ArrayList<>();
+    try (OpenLineageContext.EventScope ignored = olContext.openEventScope()) {
+      datasets.addAll(
+          new DataSourceV2RelationInputOnEndDatasetBuilder(olContext, factory).apply(relation));
+      datasets.addAll(
+          new DataSourceV2ScanRelationOnEndInputDatasetBuilder(olContext, factory).apply(scan));
+    }
+    assertThat(datasets).hasSize(2);
+    return datasets.stream()
+        .map(dataset -> dataset.getFacets().getVersion().getDatasetVersion())
+        .collect(Collectors.toList());
+  }
+
+  @Test
+  void loadedVersionFallsBackToCatalogForNonIcebergRelationTable() {
+    AtomicInteger backendLoads = new AtomicInteger();
+    SparkCatalog sparkCatalog = countingSparkCatalog(backendLoads);
+    Table icebergTable = createTable(sparkCatalog.icebergCatalog());
+    append(icebergTable, FIRST_PARQUET);
+
+    org.apache.spark.sql.connector.catalog.Table nonIcebergTable =
+        mock(org.apache.spark.sql.connector.catalog.Table.class);
+    when(nonIcebergTable.properties()).thenReturn(Collections.emptyMap());
+    DataSourceV2Relation relation = mock(DataSourceV2Relation.class);
+    when(relation.catalog()).thenReturn(Option.apply(sparkCatalog));
+    when(relation.identifier()).thenReturn(Option.apply(IDENTIFIER));
+    when(relation.table()).thenReturn(nonIcebergTable);
+
+    OpenLineageContext olContext = contextWithIcebergHandler();
+    backendLoads.set(0);
+
+    assertThat(
+            DatasetVersionDatasetFacetUtils.extractVersionFromLoadedDataSourceV2Relation(
+                olContext, relation))
+        .contains(Long.toString(icebergTable.currentSnapshot().snapshotId()));
     assertThat(backendLoads).hasValue(1);
   }
 
@@ -459,8 +562,7 @@ class BaseCatalogTypeHandlerTest {
   @Test
   void icebergHandlerGetDatasetIdentifierFallsBackToHandlerContextSession() {
     SparkCatalog sparkCatalog = catalog(true);
-    session.conf().set("spark.sql.catalog.test.type", "hadoop");
-    session.conf().set("spark.sql.catalog.test.warehouse", warehouse.toString());
+    configureHadoopTestCatalog();
     Table icebergTable = createTable(sparkCatalog.icebergCatalog());
 
     IcebergHandler icebergHandler = new IcebergHandler(contextWithIcebergHandler());
@@ -626,6 +728,7 @@ class BaseCatalogTypeHandlerTest {
             .meterRegistry(new SimpleMeterRegistry())
             .openLineageConfig(new SparkOpenLineageConfig())
             .datasetBuilderFactory(factory)
+            .sparkExtensionVisitorWrapper(mock(SparkOpenLineageExtensionVisitorWrapper.class))
             .build();
     when(factory.getCatalogHandlers(olContext))
         .thenReturn(Collections.singletonList(new IcebergHandler(olContext)));
@@ -686,6 +789,11 @@ class BaseCatalogTypeHandlerTest {
     SparkSessionCatalog<?> wrapper = mock(SparkSessionCatalog.class);
     when(wrapper.icebergCatalog()).thenReturn(catalog.icebergCatalog());
     return wrapper;
+  }
+
+  private void configureHadoopTestCatalog() {
+    session.conf().set("spark.sql.catalog.test.type", "hadoop");
+    session.conf().set("spark.sql.catalog.test.warehouse", warehouse.toString());
   }
 
   private Table createTable(Catalog catalog) {
