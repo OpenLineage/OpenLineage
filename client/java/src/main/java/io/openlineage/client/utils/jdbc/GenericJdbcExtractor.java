@@ -29,7 +29,7 @@ public class GenericJdbcExtractor implements JdbcExtractor {
    */
   @Override
   public JdbcLocation extract(String rawUri, Properties properties) throws URISyntaxException {
-    String uri = dropSemicolonParameters(rawUri);
+    String uri = dropPathParameters(dropSemicolonParameters(rawUri));
     if (!uri.contains(",")) {
       return extractOneHost(uri);
     }
@@ -39,6 +39,17 @@ public class GenericJdbcExtractor implements JdbcExtractor {
   private static String dropSemicolonParameters(String uri) {
     int index = uri.indexOf(';');
     return index < 0 ? uri : uri.substring(0, index);
+  }
+
+  /**
+   * Drops 'db:key=value' parameters, e.g. jdbc:db2://host:50000/DB:user=u. Done before the path is
+   * decoded, so an encoded colon (%3A) stays part of the database name.
+   */
+  private static String dropPathParameters(String uri) {
+    int authority = uri.indexOf("://");
+    int path = authority < 0 ? -1 : uri.indexOf('/', authority + 3);
+    int colon = path < 0 ? -1 : uri.indexOf(':', path);
+    return colon < 0 ? uri : uri.substring(0, colon);
   }
 
   private JdbcLocation extractOneHost(String rawUri) throws URISyntaxException {
@@ -60,8 +71,6 @@ public class GenericJdbcExtractor implements JdbcExtractor {
     Optional<String> database =
         Optional.ofNullable(uri.getPath())
             .map(db -> db.replaceFirst("/", ""))
-            // 'db:key=value' parameters, e.g. jdbc:db2://host:50000/DB:user=u;password=p;
-            .map(db -> db.split(":", 2)[0])
             .filter(db -> !db.isEmpty());
 
     return new JdbcLocation(scheme, Optional.of(authority), Optional.empty(), database);
