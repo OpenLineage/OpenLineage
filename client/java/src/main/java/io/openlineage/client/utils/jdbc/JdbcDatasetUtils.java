@@ -34,6 +34,7 @@ public class JdbcDatasetUtils {
     new AthenaJdbcExtractor(),
     new SpannerJdbcExtractor(),
     new DremioJdbcExtractor(),
+    new BigQueryJdbcExtractor(),
     new GenericJdbcExtractor()
   };
 

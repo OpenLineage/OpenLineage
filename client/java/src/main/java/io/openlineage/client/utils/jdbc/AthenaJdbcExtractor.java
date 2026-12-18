@@ -22,12 +22,9 @@ import java.util.regex.Pattern;
 public class AthenaJdbcExtractor implements JdbcExtractor {
   private static final String SCHEME = "awsathena";
   private static final String DEFAULT_CATALOG = "AwsDataCatalog";
-  private static final Pattern REGION_PARAM =
-      Pattern.compile("(?i)(?:^|[;:/])(?:AwsRegion|Region)=(?<region>[a-z0-9-]+)");
+  private static final String DEFAULT_DATABASE = "default";
   private static final Pattern REGION_HOST =
-      Pattern.compile("(?i)://athena(?:-fips)?\\.(?<region>[a-z0-9-]+)\\.amazonaws\\.com");
-  private static final Pattern CATALOG_PARAM =
-      Pattern.compile("(?i)(?:^|[;:/])Catalog=(?<catalog>[^;]+)");
+      Pattern.compile("(?i)^\\w+://athena(?:-fips)?\\.(?<region>[a-z0-9-]+)\\.amazonaws\\.com.*");
 
   @Override
   public boolean isDefinedAt(String jdbcUri) {
@@ -37,42 +34,19 @@ public class AthenaJdbcExtractor implements JdbcExtractor {
 
   @Override
   public JdbcLocation extract(String rawUri, Properties properties) throws URISyntaxException {
-    String region =
-        find(REGION_PARAM, rawUri, "region")
-            .orElseGet(
-                () ->
-                    property(properties, "AwsRegion")
-                        .orElseGet(
-                            () ->
-                                property(properties, "Region")
-                                    .orElseGet(
-                                        () -> find(REGION_HOST, rawUri, "region").orElse(null))));
-    if (region == null) {
+    JdbcParameters parameters = new JdbcParameters(rawUri, properties);
+    Optional<String> region = parameters.get("AwsRegion", "Region");
+    if (!region.isPresent()) {
+      Matcher host = REGION_HOST.matcher(rawUri.split(";", 2)[0]);
+      region = host.matches() ? Optional.of(host.group("region")) : Optional.empty();
+    }
+    if (!region.isPresent()) {
       throw new URISyntaxException(rawUri, "Missing Athena region");
     }
-    String catalog =
-        find(CATALOG_PARAM, rawUri, "catalog")
-            .orElseGet(() -> property(properties, "Catalog").orElse(DEFAULT_CATALOG));
-
-    return new JdbcLocation(
+    return new DefaultSchemaJdbcLocation(
         SCHEME,
-        Optional.of(String.format("athena.%s.amazonaws.com", region)),
-        Optional.empty(),
-        Optional.of(catalog));
-  }
-
-  private static Optional<String> find(Pattern pattern, String uri, String group) {
-    Matcher matcher = pattern.matcher(uri);
-    return matcher.find() ? Optional.of(matcher.group(group)) : Optional.empty();
-  }
-
-  private static Optional<String> property(Properties properties, String key) {
-    if (properties == null) {
-      return Optional.empty();
-    }
-    return properties.stringPropertyNames().stream()
-        .filter(name -> name.equalsIgnoreCase(key))
-        .findFirst()
-        .map(properties::getProperty);
+        Optional.of(String.format("athena.%s.amazonaws.com", region.get())),
+        Optional.of(parameters.get("Catalog").orElse(DEFAULT_CATALOG)),
+        Optional.of(parameters.get("Database", "Schema").orElse(DEFAULT_DATABASE)));
   }
 }

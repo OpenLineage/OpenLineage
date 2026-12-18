@@ -174,6 +174,15 @@ class JdbcDatasetUtilsTestForUnknown {
   }
 
   @Test
+  void testGetDatasetIdentifierWithEncodedColonInDatabase() {
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                "jdbc:unknown://hostname/db%3Aone", "schema.table1", new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", "unknown://hostname")
+        .hasFieldOrPropertyWithValue("name", "db:one.schema.table1");
+  }
+
+  @Test
   void testGetDatasetIdentifierWithoutHostAndWithParameters() {
     assertThat(
             JdbcDatasetUtils.getDatasetIdentifier(

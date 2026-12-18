@@ -71,4 +71,37 @@ class JdbcDatasetUtilsTestForAthena {
         .hasFieldOrPropertyWithValue("namespace", "awsathena")
         .hasFieldOrPropertyWithValue("name", TABLE);
   }
+
+  @Test
+  void testGetDatasetIdentifierIgnoresParameterNamesInValues() {
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                "jdbc:athena://OutputLocation=s3://bucket/Region=us-west-2/Catalog=wrong;"
+                    + "Region=us-east-1;Catalog=real",
+                TABLE,
+                new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", NAMESPACE)
+        .hasFieldOrPropertyWithValue("name", "real.schema.table1");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "jdbc:athena://Region=us-east-1;Database=analytics",
+        "jdbc:awsathena://AwsRegion=us-east-1;Schema=analytics"
+      })
+  void testGetDatasetIdentifierOfOnePartNameUsesConnectionDatabase(String url) {
+    assertThat(JdbcDatasetUtils.getDatasetIdentifier(url, "orders", new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", NAMESPACE)
+        .hasFieldOrPropertyWithValue("name", "AwsDataCatalog.analytics.orders");
+  }
+
+  @Test
+  void testGetDatasetIdentifierOfOnePartNameUsesDefaultDatabase() {
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                "jdbc:athena://Region=us-east-1", "orders", new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", NAMESPACE)
+        .hasFieldOrPropertyWithValue("name", "AwsDataCatalog.default.orders");
+  }
 }

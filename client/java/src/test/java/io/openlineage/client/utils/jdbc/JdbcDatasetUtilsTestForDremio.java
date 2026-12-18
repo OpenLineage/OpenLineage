@@ -19,7 +19,8 @@ class JdbcDatasetUtilsTestForDremio {
         "jdbc:dremio:direct=dremio-host:31010",
         "jdbc:dremio:direct=dremio-host",
         "jdbc:dremio:direct=dremio-host:31010;schema=space;token=token",
-        "jdbc:dremio:schema=space;direct=dremio-host:31010;password=pwd"
+        "jdbc:dremio:schema=space;direct=dremio-host:31010;password=pwd",
+        "jdbc:dremio:direct=dremio-host;password=prefix:direct=other-host"
       })
   void testGetDatasetIdentifier(String url) {
     assertThat(JdbcDatasetUtils.getDatasetIdentifier(url, "schema.table1", new Properties()))
