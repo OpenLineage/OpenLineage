@@ -102,13 +102,21 @@ impl ContextFrame {
         }
     }
 
-    pub fn coalesce(&mut self, old: &ContextFrame) {
+    pub fn coalesce(&mut self, old: &ContextFrame, derived_table: Option<&DbTableMeta>) {
         let mut result: HashMap<ColumnMeta, ColumnAncestors> = HashMap::new();
 
         for (col, ancestors) in &self.column_ancestry {
             let mut expanded = ColumnAncestors::new();
             for ancestor in ancestors {
-                let traversed = Context::expand_ancestors(ancestor.clone(), old);
+                let mut reference = ancestor.clone();
+                if let Some(table) = derived_table.filter(|_| ancestor.origin.is_none()) {
+                    // An unqualified reference can match a projection of the sole FROM relation.
+                    reference.origin = Some(table.clone());
+                    if !old.column_ancestry.contains_key(&reference) {
+                        reference.origin = None;
+                    }
+                }
+                let traversed = Context::expand_ancestors(reference, old);
                 if !traversed.is_empty() {
                     expanded.extend(traversed);
                 }
@@ -534,9 +542,9 @@ impl<'a> Context<'a> {
     // from the narrower scope and allow the visitor
     // to compute synthesized attributes.
 
-    pub fn coalesce(&mut self, old: ContextFrame) {
+    pub fn coalesce(&mut self, old: ContextFrame, derived_table: Option<&DbTableMeta>) {
         if let Some(frame) = self.frames.last_mut() {
-            frame.coalesce(&old);
+            frame.coalesce(&old, derived_table);
         }
     }
 
@@ -551,30 +559,17 @@ impl<'a> Context<'a> {
                 break;
             }
 
-            let column_ancestors = old
-                .column_ancestry
-                .get(&current)
-                // try to find by name in case of column without origin
-                // this can happen when selecting from subquery without alias.
-                // An origin that names a CTE carries the CTE's name as
-                // defined (references are replaced where they are read),
-                // so no folded match is needed here - and one would be
-                // wrong: a qualifier kept as written because it names an
-                // alias or a real table (orders, o) must not be expanded
-                // through a CTE that merely folds to the same key.
-                .or_else(|| {
-                    if current.origin.is_some() {
-                        return None;
-                    }
-                    old.column_ancestry
-                        .iter()
-                        .find_map(|(col, anc)| (col.name == current.name).then_some(anc))
-                });
-            match column_ancestors {
+            // Match the origin as well as the name. Each SELECT binds its own
+            // references, and a later frame can contain unrelated projections.
+            match old.column_ancestry.get(&current) {
                 None => result.push(current),
                 Some(ancestors) => {
                     for anc in ancestors {
-                        if anc != &current {
+                        if anc.origin.is_none() {
+                            // This unresolved source came from the matched projection's scope.
+                            // Looking it up again here could bind it to a sibling projection.
+                            result.push(anc.clone());
+                        } else if anc != &current {
                             stack.push(anc.clone());
                         }
                     }
@@ -923,7 +918,7 @@ mod tests {
 
         // Coalesce ancestry from frame #2
         let old_frame = context.pop_frame().unwrap();
-        context.coalesce(old_frame);
+        context.coalesce(old_frame, None);
 
         let mut ancestry = Vec::from_iter(context.frames.last().unwrap().column_ancestry.iter());
         ancestry.sort_by(|a, b| a.0.cmp(b.0));

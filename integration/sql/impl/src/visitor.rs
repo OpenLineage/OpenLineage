@@ -540,13 +540,19 @@ fn table_with_joins_relations(table: &TableWithJoins) -> impl Iterator<Item = &T
 
 impl Visit for Select {
     fn visit(&self, context: &mut Context) -> Result<()> {
-        // If we're selecting from a single table, that table becomes the default
-        if let [t] = self.from.as_slice() {
-            if let Some(ident) = get_table_name_from_table_factor(&t.relation, context) {
-                let resolved = context.resolve_cte_reference(ident);
-                let table = context.table_meta(resolved);
-                context.set_table_context(Some(table));
+        // Only a single table without joins is the default for unqualified
+        // columns. With joins or several FROM items, an unqualified column
+        // may belong to any of them, so it must not inherit a default.
+        match self.from.as_slice() {
+            [] => {}
+            [t] if t.joins.is_empty() => {
+                if let Some(ident) = get_table_name_from_table_factor(&t.relation, context) {
+                    let resolved = context.resolve_cte_reference(ident);
+                    let table = context.table_meta(resolved);
+                    context.set_table_context(Some(table));
+                }
             }
+            _ => context.set_table_context(None),
         }
 
         // The names this SELECT's FROM clause introduces, in scope until the
@@ -582,9 +588,25 @@ impl Visit for Select {
         }
 
         context.set_table_context(None);
-        context.coalesce(tables_frame);
+        let derived_table = match self.from.as_slice() {
+            [item] if item.joins.is_empty() => derived_table_alias(&item.relation)
+                .map(|alias| context.table_meta(vec![alias.name.clone()])),
+            _ => None,
+        };
+        context.coalesce(tables_frame, derived_table.as_ref());
 
         Ok(())
+    }
+}
+
+fn derived_table_alias(relation: &TableFactor) -> Option<&TableAlias> {
+    match relation {
+        TableFactor::Derived { alias, .. } => alias.as_ref(),
+        // The wrappers keep passthrough projections under the source's alias.
+        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+            derived_table_alias(table)
+        }
+        _ => None,
     }
 }
 
@@ -791,7 +813,7 @@ impl Visit for Query {
 
         // Resolve column lineage and CTE inputs/dependencies within this
         // query's scope before merging `body_frame` into the enclosing frame.
-        body_frame.coalesce(&with_frame);
+        body_frame.coalesce(&with_frame, None);
         context.resolve_cte_scope(with_frame, &mut body_frame, with.recursive);
         context.collect(body_frame);
 
