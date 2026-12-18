@@ -12,13 +12,13 @@ import threading
 import time
 from enum import Enum
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote_plus, urljoin
+from urllib.parse import quote_plus
 
 import attr
 import requests
 import urllib3.util
 from openlineage.client.serde import Serde
-from openlineage.client.transport.http_common import DEFAULT_RETRY_CONFIG
+from openlineage.client.transport.http_common import DEFAULT_RETRY_CONFIG, append_endpoint
 from openlineage.client.transport.transport import Config, Transport
 from openlineage.client.utils import (
     config_value_to_str,
@@ -539,7 +539,7 @@ class HttpTransport(Transport):
         log.debug(
             "Constructing OpenLineage transport that will send events "
             "to HTTP endpoint `%s` using the following config: %s",
-            urljoin(url, config.endpoint),
+            append_endpoint(url, config.endpoint),
             config,
         )
         try:
@@ -577,7 +577,7 @@ class HttpTransport(Transport):
             body, headers = self._prepare_request(Serde.to_json(event))
 
             post_kwargs: dict[str, Any] = {
-                "url": urljoin(self.url, self.endpoint),
+                "url": append_endpoint(self.url, self.endpoint),
                 "data": body,
                 "headers": headers,
                 "timeout": self.timeout,
