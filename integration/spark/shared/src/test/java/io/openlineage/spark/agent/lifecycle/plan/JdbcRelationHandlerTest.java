@@ -230,6 +230,24 @@ class JdbcRelationHandlerTest {
   @CsvSource(
       delimiter = '|',
       value = {
+        "jdbc:ns://acct.connect.api.netsuite.com:1708;ServerDataSource=NetSuite2.com;Encrypted=1;"
+            + "CustomProperties=(AccountID=acct;RoleID=3;OAuth2Token=token)"
+            + "|ns://acct.connect.api.netsuite.com:1708|Transaction",
+        "jdbc:databricks://adb-1.azuredatabricks.net:443/default;transportMode=http;"
+            + "httpPath=/sql/1.0/warehouses/abc;AuthMech=3;UID=token;PWD=pwd"
+            + "|databricks://adb-1.azuredatabricks.net:443|default.Transaction"
+      })
+  void testConnectionParametersAreLeftOutOfDataset(
+      String url, String expectedNamespace, String expectedName) {
+    DatasetIdentifier di = getDatasetOfDbTable(url, "Transaction");
+    assertEquals(expectedNamespace, di.getNamespace());
+    assertEquals(expectedName, di.getName());
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
         "jdbc:postgresql://localhost:5432/app|select id from app.public.orders|app.public.orders",
         "jdbc:sqlserver://localhost:1433;databaseName=app|select id from otherdb.dbo.orders|otherdb.dbo.orders"
       })
