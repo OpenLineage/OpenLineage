@@ -77,6 +77,19 @@ pub struct ContextFrame {
     // table references become inputs directly. Frame merges must never
     // overwrite the receiving frame's flag with the merged frame's.
     pub is_main_body: bool,
+    // The output columns of the query visited in this frame, in order, when
+    // they are all known. A set operation names its output columns after its
+    // first arm.
+    pub output_columns: Option<Vec<OutputColumn>>,
+}
+
+/// An output column of a query: its name, and the key under which the dialect
+/// compares it with the names of other columns (see `ident_key`), which
+/// depends on whether the name was quoted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputColumn {
+    pub name: String,
+    pub key: String,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +112,7 @@ impl ContextFrame {
             cte_dependencies: HashMap::new(),
             recursive_cte: None,
             is_main_body: true,
+            output_columns: None,
         }
     }
 
@@ -478,6 +492,20 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// The name of the column that is being visited, if any.
+    pub fn column_name(&self) -> Option<String> {
+        self.frames
+            .last()
+            .and_then(|frame| frame.column.as_ref())
+            .map(|column| column.name.clone())
+    }
+
+    pub fn set_output_columns(&mut self, columns: Option<Vec<OutputColumn>>) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.output_columns = columns;
+        }
+    }
+
     pub fn set_unnamed_column_context(&mut self) {
         let name = self.next_unnamed_column();
         if let Some(frame) = self.frames.last_mut() {
@@ -597,6 +625,11 @@ impl<'a> Context<'a> {
                     .or_insert(ancestors);
             }
             frame.dependencies.extend(old.dependencies);
+            // A query's output columns name the frame it is merged into, unless
+            // that frame already named its own (a select with a subquery).
+            if frame.output_columns.is_none() {
+                frame.output_columns = old.output_columns;
+            }
         }
     }
 
