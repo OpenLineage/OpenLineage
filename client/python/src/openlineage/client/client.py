@@ -219,6 +219,10 @@ class OpenLineageClient:
             # will work on these modified values.
             event = self.reduce_datasets(event)
 
+        if log.isEnabledFor(logging.DEBUG):
+            val = Serde.to_json(event).encode("utf-8")
+            log.debug("OpenLineageClient will *try* to emit event %s", val)
+
         if not self.transport:
             log.error("Tried to emit OpenLineage event, but transport is not configured.")
             return
@@ -230,11 +234,24 @@ class OpenLineageClient:
             return
 
         if self.config.lineage.compatibility != LineageCompatibility.NONE:
-            event = self.convert_lineage_compatibility(event)
-
-        if log.isEnabledFor(logging.DEBUG):
-            val = Serde.to_json(event).encode("utf-8")
-            log.debug("OpenLineageClient will *try* to emit event %s", val)
+            try:
+                converted = self.convert_lineage_compatibility(event)
+            except Exception:
+                log.warning(
+                    "Failed to apply lineage compatibility conversion (%s); emitting original event.",
+                    self.config.lineage.compatibility.value,
+                    exc_info=log.isEnabledFor(logging.DEBUG),
+                )
+            else:
+                if converted is not event:
+                    event = converted
+                    if log.isEnabledFor(logging.DEBUG):
+                        val = Serde.to_json(event).encode("utf-8")
+                        log.debug(
+                            "OpenLineageClient converted event for lineage compatibility (%s): %s",
+                            self.config.lineage.compatibility.value,
+                            val,
+                        )
 
         self.transport.emit(event)
         log.debug("OpenLineage event successfully emitted.")
@@ -711,7 +728,8 @@ class OpenLineageClient:
 
         new_inputs = self._dataset_reducer.reduce_inputs(event.inputs) if event.inputs else event.inputs
         new_outputs = self._dataset_reducer.reduce_outputs(event.outputs) if event.outputs else event.outputs
-        return attr.evolve(event, inputs=new_inputs, outputs=new_outputs)
+        new_job = self._dataset_reducer.reduce_job(event.job) if event.job else event.job
+        return attr.evolve(event, job=new_job, inputs=new_inputs, outputs=new_outputs)
 
     def convert_lineage_compatibility(self, event: Event) -> Event:
         return LineageCompatibilityConverter.convert(event, self.config.lineage.compatibility)

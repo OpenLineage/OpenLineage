@@ -191,6 +191,7 @@ def test_client_reads_lineage_compatibility_from_env_and_yaml(
     assert client_env.config.lineage.compatibility == LineageCompatibility.LEGACY
 
     monkeypatch.delenv("OPENLINEAGE_CONFIG")
+    monkeypatch.setattr(OpenLineageClient, "_find_yaml_config_path", staticmethod(lambda: None))
     client_env_only = OpenLineageClient(config={"transport": {"type": "console"}})
     assert client_env_only.config.lineage.compatibility == LineageCompatibility.BOTH
 
@@ -452,8 +453,9 @@ def test_legacy_mode_merges_existing_cll_and_dedups_ignoring_additional_properti
     assert (out.facets or {})["custom"] == _CustomDatasetFacet(custom_key="ok")
 
     # Running BOTH a second time must be strictly idempotent
+    converted_dict = Serde.to_dict(converted)
     converted_again = LineageCompatibilityConverter.convert(converted, LineageCompatibility.BOTH)
-    assert Serde.to_dict(converted_again) == Serde.to_dict(converted)
+    assert Serde.to_dict(converted_again) == converted_dict
 
 
 def test_legacy_mode_skips_deleted_and_custom_column_lineage_slots() -> None:
@@ -683,11 +685,10 @@ def test_modern_mode_single_output_with_cll_and_empty_event_inputs_omits_inputs_
     # BOTH backfills event.inputs from CLL and stays idempotent
     both = LineageCompatibilityConverter.convert(event, LineageCompatibility.BOTH)
     assert [(i.namespace, i.name) for i in both.inputs or []] == [("db", "raw.orders")]
-    both_entry_dict = Serde.to_dict(both)["job"]["facets"]["lineage"]["entries"][0]
+    both_dict = Serde.to_dict(both)
+    both_entry_dict = both_dict["job"]["facets"]["lineage"]["entries"][0]
     assert "inputs" not in both_entry_dict
-    assert Serde.to_dict(
-        LineageCompatibilityConverter.convert(both, LineageCompatibility.BOTH)
-    ) == Serde.to_dict(both)
+    assert Serde.to_dict(LineageCompatibilityConverter.convert(both, LineageCompatibility.BOTH)) == both_dict
 
 
 def test_modern_mode_multi_output_omits_cartesian_inputs_on_cll_outputs() -> None:
@@ -779,14 +780,14 @@ def test_modern_mode_empty_deleted_custom_and_malformed_cll_fall_back_to_event_i
         assert "fields" not in entries[name]
 
 
-def test_modern_mode_output_without_inputs_emits_explicit_empty_inputs() -> None:
+def test_modern_mode_output_without_inputs_omits_inputs() -> None:
     event = _run_event(
         inputs=[],
         outputs=[event_v2.OutputDataset(namespace="db", name="generated.table")],
     )
     converted = LineageCompatibilityConverter.convert(event, LineageCompatibility.MODERN)
     entry_dict = Serde.to_dict(converted)["job"]["facets"]["lineage"]["entries"][0]
-    assert entry_dict["inputs"] == []
+    assert "inputs" not in entry_dict
     assert "fields" not in entry_dict
 
 
@@ -976,9 +977,10 @@ def test_conversion_is_idempotent_and_non_mutating(
 
     first = LineageCompatibilityConverter.convert(original, mode)
     assert Serde.to_dict(original) == original_dict
+    first_dict = Serde.to_dict(first)
 
     second = LineageCompatibilityConverter.convert(first, mode)
-    assert Serde.to_dict(second) == Serde.to_dict(first)
+    assert Serde.to_dict(second) == first_dict
 
 
 def test_modern_mode_merges_duplicate_outputs_for_same_target() -> None:
@@ -1144,3 +1146,224 @@ def test_client_emit_skips_conversion_when_noop_or_filtered(mocker: Any) -> None
     )
     filtered_client.emit(_run_event(outputs=[event_v2.OutputDataset(namespace="db", name="out.a")]))
     spy.assert_not_called()
+
+
+def test_client_emit_dataset_reducer_produces_same_canonical_datasets_in_legacy_and_both(
+    transport: Any,
+) -> None:
+    partitioned_event = _run_event(
+        inputs=[
+            event_v2.InputDataset(namespace="s3://warehouse", name="/data/raw/dt=2026-04-01"),
+            event_v2.InputDataset(namespace="s3://warehouse", name="/data/raw/dt=2026-04-02"),
+        ],
+        outputs=[
+            event_v2.OutputDataset(namespace="s3://warehouse", name="/data/out/dt=2026-04-01"),
+        ],
+        job_facets={
+            "lineage": lineage.LineageJobFacet(
+                entries=[
+                    lineage.LineageDatasetEntry(
+                        namespace="s3://warehouse",
+                        name="/data/out/dt=2026-04-01",
+                        type="DATASET",
+                        inputs=[
+                            lineage.LineageDatasetInput(
+                                namespace="s3://warehouse",
+                                name="/data/raw/dt=2026-04-01",
+                                type="DATASET",
+                            ),
+                            lineage.LineageDatasetInput(
+                                namespace="s3://warehouse",
+                                name="/data/raw/dt=2026-04-02",
+                                type="DATASET",
+                            ),
+                        ],
+                    )
+                ]
+            )
+        },
+    )
+
+    for mode in ("legacy", "both"):
+        client = OpenLineageClient(
+            transport=transport,
+            config={
+                "dataset": {"reducing_enabled": True},
+                "lineage": {"compatibility": mode},
+            },
+        )
+        client.emit(partitioned_event)
+        emitted = transport.event
+        assert [(i.namespace, i.name) for i in emitted.inputs or []] == [("s3://warehouse", "/data/raw")]
+        assert [(o.namespace, o.name) for o in emitted.outputs or []] == [("s3://warehouse", "/data/out")]
+        lf = (emitted.job.facets or {})["lineage"]
+        assert isinstance(lf, lineage.LineageJobFacet)
+        assert len(lf.entries) == 1
+        entry = lf.entries[0]
+        assert isinstance(entry, lineage.LineageDatasetEntry)
+        assert (entry.namespace, entry.name) == ("s3://warehouse", "/data/out")
+        assert [(i.namespace, i.name) for i in entry.inputs or []] == [("s3://warehouse", "/data/raw")]
+
+
+def test_client_emit_catches_converter_error_and_emits_original(
+    transport: Any, mocker: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    mocker.patch.object(
+        LineageCompatibilityConverter,
+        "convert",
+        side_effect=RuntimeError("boom"),
+    )
+    client = OpenLineageClient(
+        transport=transport,
+        config={"lineage": {"compatibility": "both"}},
+    )
+    event = _run_event(outputs=[event_v2.OutputDataset(namespace="db", name="out.a")])
+    with caplog.at_level("WARNING"):
+        client.emit(event)
+
+    assert transport.event is event
+    assert "Failed to apply lineage compatibility conversion" in caplog.text
+
+
+def test_client_emit_logs_debug_before_early_returns(caplog: pytest.LogCaptureFixture) -> None:
+    client = OpenLineageClient(
+        transport=NoopTransport(NoopConfig()),
+        config={"lineage": {"compatibility": "both"}},
+    )
+    event = _run_event(outputs=[event_v2.OutputDataset(namespace="db", name="out.a")])
+    with caplog.at_level("DEBUG"):
+        client.emit(event)
+
+    assert "OpenLineageClient will *try* to emit event" in caplog.text
+
+
+def test_legacy_mode_ignores_lineage_job_entry_for_other_run_id() -> None:
+    other_run_id = "01936c3e-7f0a-7000-8000-000000000999"
+    lineage_facet = lineage.LineageJobFacet(
+        entries=[
+            lineage.LineageJobEntry(
+                namespace="jobs",
+                name="etl",
+                runId=RUN_ID,
+                type="JOB",
+                inputs=[lineage.LineageDatasetInput(namespace="db", name="raw.same_run", type="DATASET")],
+            ),
+            lineage.LineageJobEntry(
+                namespace="jobs",
+                name="etl",
+                runId=other_run_id,
+                type="JOB",
+                inputs=[lineage.LineageDatasetInput(namespace="db", name="raw.other_run", type="DATASET")],
+            ),
+            lineage.LineageJobEntry(
+                runId=other_run_id,
+                type="JOB",
+                inputs=[
+                    lineage.LineageDatasetInput(namespace="db", name="raw.anon_other_run", type="DATASET")
+                ],
+            ),
+        ]
+    )
+    run_event = _run_event(job_facets={"lineage": lineage_facet})
+    converted_run = LineageCompatibilityConverter.convert(run_event, LineageCompatibility.LEGACY)
+    assert [(i.namespace, i.name) for i in converted_run.inputs or []] == [("db", "raw.same_run")]
+
+    # JobEvent has no runId, so run-specific LineageJobEntries do not match it
+    job_event = _job_event(job_facets={"lineage": lineage_facet})
+    converted_job = LineageCompatibilityConverter.convert(job_event, LineageCompatibility.LEGACY)
+    assert converted_job is job_event
+
+
+def test_malformed_field_dict_missing_field_and_null_cll_elements_are_handled_safely() -> None:
+    missing_field_input = column_lineage_dataset.InputField(
+        namespace="db",
+        name="raw.missing_field",
+        field=None,  # type: ignore[arg-type]
+    )
+    valid_input = column_lineage_dataset.InputField(namespace="db", name="raw.valid", field="id")
+    event = _run_event(
+        inputs=[event_v2.InputDataset(namespace="db", name="raw.orders")],
+        outputs=[
+            event_v2.OutputDataset(
+                namespace="db",
+                name="out.dict_field",
+                facets={
+                    "columnLineage": _cll_facet(
+                        fields={"id": {"inputFields": []}},  # type: ignore[dict-item]
+                    )
+                },
+            ),
+            event_v2.OutputDataset(
+                namespace="db",
+                name="out.missing_field",
+                facets={
+                    "columnLineage": _cll_facet(
+                        dataset=[missing_field_input],
+                        fields={"id": column_lineage_dataset.Fields(inputFields=[missing_field_input])},
+                    )
+                },
+            ),
+            event_v2.OutputDataset(
+                namespace="db",
+                name="out.null_member",
+                facets={
+                    "columnLineage": _cll_facet(
+                        dataset=[None, valid_input],  # type: ignore[list-item]
+                        fields={"id": column_lineage_dataset.Fields(inputFields=[None, valid_input])},  # type: ignore[list-item]
+                    )
+                },
+            ),
+        ],
+    )
+
+    first = LineageCompatibilityConverter.convert(event, LineageCompatibility.BOTH)
+    first_dict = Serde.to_dict(first)
+    entries = {e["name"]: e for e in first_dict["job"]["facets"]["lineage"]["entries"]}
+    # Both out.dict_field and out.missing_field fall back to event inputs cleanly
+    assert [i["name"] for i in entries["out.dict_field"]["inputs"]] == ["raw.orders"]
+    assert [i["name"] for i in entries["out.missing_field"]["inputs"]] == ["raw.orders"]
+    assert "fields" not in entries["out.missing_field"]
+    # Second pass in BOTH mode (legacy dedup) must not raise on None members
+    second = LineageCompatibilityConverter.convert(first, LineageCompatibility.BOTH)
+    assert Serde.to_dict(second) == first_dict
+
+
+def test_legacy_mode_skips_dataset_entry_whose_only_sources_are_foreign_job_inputs() -> None:
+    lineage_facet = lineage.LineageJobFacet(
+        entries=[
+            lineage.LineageDatasetEntry(
+                namespace="db",
+                name="out.foreign_job_only",
+                type="DATASET",
+                inputs=[lineage.LineageJobInput(namespace="jobs", name="other_loader", type="JOB")],
+            ),
+            lineage.LineageDatasetEntry(
+                namespace="db",
+                name="out.own_job_input",
+                type="DATASET",
+                inputs=[lineage.LineageJobInput(namespace="jobs", name="etl", runId=RUN_ID, type="JOB")],
+            ),
+            lineage.LineageDatasetEntry(
+                namespace="db",
+                name="out.no_inputs",
+                type="DATASET",
+            ),
+            lineage.LineageDatasetEntry(
+                namespace="db",
+                name="out.mixed_inputs",
+                type="DATASET",
+                inputs=[
+                    lineage.LineageJobInput(namespace="jobs", name="other_loader", type="JOB"),
+                    lineage.LineageDatasetInput(namespace="db", name="raw.src", type="DATASET"),
+                ],
+            ),
+        ]
+    )
+    event = _run_event(job_facets={"lineage": lineage_facet})
+    converted = LineageCompatibilityConverter.convert(event, LineageCompatibility.LEGACY)
+    assert [(o.namespace, o.name) for o in converted.outputs or []] == [
+        ("db", "out.own_job_input"),
+        ("db", "out.no_inputs"),
+        ("db", "out.mixed_inputs"),
+    ]
+    assert [(i.namespace, i.name) for i in converted.inputs or []] == [("db", "raw.src")]
