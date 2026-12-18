@@ -546,12 +546,34 @@ openlineage.lineage.compatibility = none | legacy | modern | both
 | `modern` | inputs, outputs, column lineage | lineage facets | old producer, new consumers |
 | `both` | either or both | whichever is missing | transition period, the default |
 
-Forward translation to the old model is lossy. Dataset-level inputs with no
-field, field entries whose source has no field, and identity-less job inputs
-cannot be represented in `ColumnLineageDatasetFacet`. Reverse translation from
-the old model is lossless, because column lineage is a subset of what the
-lineage facets express. Translation applies to RunEvent and JobEvent only. For a
-DatasetEvent, `LineageDatasetFacet` is the only representation.
+Forward translation from `LineageJobFacet` to the legacy model (`event.inputs`,
+`event.outputs`, and `ColumnLineageDatasetFacet`) is lossy. Dataset-level
+inputs without a `field`, field entries whose source has no `field`,
+identity-less job inputs, and `LineageJobEntry` entries that name a different
+job cannot be represented in `ColumnLineageDatasetFacet` or the emitting job's
+`event.inputs` array. A `LineageJobEntry` populates `event.inputs` only when it
+refers to the event's own job (by omitting `namespace` and `name`, or by
+matching `event.job`). For example, if an orchestrator emits a
+`LineageJobEntry` describing a downstream job `daily.load`, that entry's
+dataset sources are not added to the orchestrator's `event.inputs`.
+
+Reverse translation from the legacy model to `LineageJobFacet` depends on how
+many output datasets the event writes:
+
+- **Single output dataset**: All datasets in `event.inputs` are kept on the
+  generated `LineageDatasetEntry.inputs` even when `ColumnLineageDatasetFacet`
+  is present, so inputs missed by partial column lineage keep their
+  dataset-level link without creating false cross-output edges.
+- **Multiple output datasets**: Outputs with usable `ColumnLineageDatasetFacet`
+  data are translated from column lineage alone (omitting `inputs` when only
+  `fields` exist, rather than emitting `"inputs": []`, which means "no upstream
+  sources"). Outputs without usable column lineage — including deleted
+  (`_deleted: true`) or empty facets — fall back to all datasets in
+  `event.inputs`.
+
+Translation applies to `RunEvent` and `JobEvent` only and respects deleted and
+disabled facets. On a `DatasetEvent`, `LineageDatasetFacet` is the only
+representation.
 
 The transition should be generous, measured in years. See the
 [proposal](ExplicitLineageProposal.md) for the full translation mapping and the
