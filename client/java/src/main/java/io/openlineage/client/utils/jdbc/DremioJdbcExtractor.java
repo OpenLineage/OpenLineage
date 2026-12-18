@@ -18,8 +18,7 @@ import java.util.regex.Pattern;
  */
 public class DremioJdbcExtractor implements JdbcExtractor {
   private static final String DEFAULT_PORT = "31010";
-  private static final Pattern DIRECT_PARAM =
-      Pattern.compile("(?i)^dremio:(?:.*[;:])?direct=(?<host>[^;:,]+)(?::(?<port>\\d+))?.*");
+  private static final Pattern HOST_PORT = Pattern.compile("(?<host>[^:,]+)(?::(?<port>\\d+))?");
 
   @Override
   public boolean isDefinedAt(String jdbcUri) {
@@ -28,7 +27,8 @@ public class DremioJdbcExtractor implements JdbcExtractor {
 
   @Override
   public JdbcLocation extract(String rawUri, Properties properties) throws URISyntaxException {
-    Matcher matcher = DIRECT_PARAM.matcher(rawUri);
+    Optional<String> direct = new JdbcParameters(rawUri, properties).get("direct");
+    Matcher matcher = HOST_PORT.matcher(direct.orElse(""));
     if (!matcher.matches()) {
       throw new URISyntaxException(rawUri, "Missing Dremio host");
     }
