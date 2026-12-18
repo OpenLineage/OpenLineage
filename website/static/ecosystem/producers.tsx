@@ -206,4 +206,13 @@ export const Producers: Array<Partner> = [
     docs_url: "https://docs.foundational.io/en/articles/10304496-openlineage-support-in-foundational",
     org_url: "https://www.foundational.io/",
   },
+  {
+    image: "art30_emit_logo.svg",
+    org: "art30-emit",
+    full_name: "art30-emit",
+    description:
+      "art30-emit is an open-source Python package that emits OpenLineage events from code that emits none today, such as a Lambda function, a cron job or a stored procedure behind a shell wrapper, as a context manager or a wrapper around any command. The events carry a custom job facet with the processing purpose and legal basis a GDPR Art. 30 record needs.",
+    docs_url: "https://github.com/cordata-tech/art30-emit#readme",
+    org_url: "https://cordata.tech/",
+  },
 ];

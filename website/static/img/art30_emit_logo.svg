@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -64 400 200" width="400" height="200" role="img" aria-label="art30-emit">
+  <title>art30-emit</title>
+  <style>
+    .ink { fill: #0f172a; }
+    .word { font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace; font-size: 44px; font-weight: 600; }
+  </style>
+  <text x="6" y="50" class="word ink" textLength="288" lengthAdjust="spacing">art30-emit</text>
+</svg>
