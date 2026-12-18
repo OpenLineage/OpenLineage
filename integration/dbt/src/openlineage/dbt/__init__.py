@@ -36,6 +36,7 @@ from openlineage.common.provider.dbt.utils import (
     get_dbt_command,
     get_dbt_project_dir,
     get_parent_run_metadata,
+    is_freshness_command,
     is_truthy,
 )
 from openlineage.common.utils import (
@@ -384,10 +385,12 @@ def consume_local_artifacts(
     parent_run_metadata = get_parent_run_metadata()
     client = OpenLineageClient(source_code_location_dir=project_dir)
 
+    dbt_command_line = ["dbt", *args]
     processor = DbtLocalArtifactProcessor(
         producer=PRODUCER,
         target=target,
         target_path=target_path,
+        dbt_command_line=dbt_command_line if is_freshness_command(dbt_command_line) else None,
         job_namespace=job_namespace,
         project_dir=project_dir,
         profile_name=profile_name,
@@ -455,15 +458,15 @@ def consume_local_artifacts(
     # If run_result has modification time before dbt command
     # or does not exist, do not emit dbt events.
     try:
-        if os.stat(processor.run_result_path).st_mtime < pre_run_time and not force_send_events:
+        if os.stat(processor.result_path).st_mtime < pre_run_time and not force_send_events:
             logger.info(
                 "OpenLineage events not emitted: run_result file (%s) was not modified by dbt",
-                processor.run_result_path,
+                processor.result_path,
             )
             return return_code
     except FileNotFoundError:
         logger.info(
-            "OpenLineage events not emitted: did not find run_result file (%s)", processor.run_result_path
+            "OpenLineage events not emitted: did not find run_result file (%s)", processor.result_path
         )
         return return_code
 

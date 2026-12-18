@@ -19,6 +19,7 @@ from openlineage.client.facet_v2 import (
     extraction_error_run,
     job_type_job,
     sql_job,
+    test_run,
 )
 from openlineage.client.uuid import generate_new_uuid
 from openlineage.common.provider.dbt.facets import (
@@ -45,6 +46,8 @@ from openlineage.common.provider.dbt.utils import (
     get_node_unique_id,
     get_parent_run_metadata,
     is_random_logfile,
+    source_freshness_message,
+    source_freshness_test,
 )
 from openlineage.common.utils import (
     IncrementalFileReader,
@@ -449,7 +452,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
                 original_file_path=node_metadata.get("original_file_path"),
                 database=node_metadata.get("database"),
                 schema=node_metadata.get("schema"),
-                alias=node_metadata.get("alias"),
+                alias=node_metadata.get("alias") or node_metadata.get("identifier"),
                 unique_id=node_metadata.get("unique_id"),
                 test_type=test_type,
                 tested_node_unique_id=self._tested_node_unique_id(node_unique_id),
@@ -458,8 +461,10 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
 
         inputs = []
         outputs = []
+        if resource_type == "source":
+            inputs = self._source_datasets(node_unique_id)
         # A unit test runs against mocked rows in a temporary relation: it reads and writes no dataset.
-        if resource_type != "unit_test":
+        elif resource_type != "unit_test":
             inputs = [
                 self.node_to_dataset(node=model_input, has_facets=True)
                 for model_input in self._get_model_inputs(node_unique_id)
@@ -528,7 +533,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
                 original_file_path=node_metadata.get("original_file_path"),
                 database=node_metadata.get("database"),
                 schema=node_metadata.get("schema"),
-                alias=node_metadata.get("alias"),
+                alias=node_metadata.get("alias") or node_metadata.get("identifier"),
                 unique_id=node_metadata.get("unique_id"),
                 test_type=test_type,
                 tested_node_unique_id=self._tested_node_unique_id(node_unique_id),
@@ -542,6 +547,11 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         elif node_status in ("fail", "error", "runtime error"):
             event_type = RunState.FAIL
             error_message = event["data"]["run_result"]["message"]
+            if resource_type == "source" and not error_message:
+                source = self._node_metadata(node_unique_id)
+                error_message = source_freshness_message(
+                    node_unique_id, source.get("source_name"), source.get("name"), node_status
+                )
             run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
                 message=error_message, programmingLanguage="sql"
             )
@@ -552,7 +562,17 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
 
         inputs: list = []
         outputs: list = []
-        if resource_type != "unit_test":
+        if resource_type == "source":
+            inputs = self._source_datasets(node_unique_id)
+            if node_status in ("pass", "warn", "error", "runtime error"):
+                run_facets["test"] = test_run.TestRunFacet(
+                    tests=[
+                        source_freshness_test(
+                            node_unique_id, self._node_metadata(node_unique_id), node_status, None
+                        )
+                    ]
+                )
+        elif resource_type != "unit_test":
             inputs, outputs = self._node_end_datasets(
                 node_unique_id, self._get_output_node(node_unique_id), event_type
             )
@@ -586,6 +606,12 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             inputs=inputs,
             outputs=outputs,
         )
+
+    def _source_datasets(self, node_unique_id: str) -> list:
+        """The table a source's freshness check reads."""
+        if source_node := self._get_model_node(node_unique_id):
+            return [self.node_to_dataset(node=source_node, has_facets=True)]
+        return []
 
     def _parse_sql_query_event(self, event) -> RunEvent:
         node_unique_id = get_node_unique_id(event)

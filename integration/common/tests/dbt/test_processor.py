@@ -22,7 +22,12 @@ from openlineage.common.provider.dbt.processor import (
 )
 from openlineage.common.provider.dbt.structured_logs import DbtStructuredLogsProcessor
 from openlineage.common.provider.dbt.utils import __version__ as openlineage_version
-from openlineage.common.provider.dbt.utils import get_dbt_command, get_dbt_profiles_dir
+from openlineage.common.provider.dbt.utils import (
+    get_dbt_command,
+    get_dbt_profiles_dir,
+    is_freshness_command,
+    source_freshness_test,
+)
 
 DBT_VERSION = "0.0.1"
 JOB_NAMESPACE = "job-namespace"
@@ -1165,13 +1170,77 @@ class TestModelRunStatus:
         (["dbt", "--log-path=logs", "test"], "test"),
         (["dbt", "--debug", "seed"], "seed"),
         (["dbt", "--target", "prod", "--debug", "snapshot"], "snapshot"),
+        # the value of an option that takes one, even when it's a command name
+        (["dbt", "--target", "freshness", "run"], "run"),
+        (["dbt", "-t", "freshness", "run"], "run"),
+        (["dbt", "--log-path", "freshness", "run"], "run"),
+        (["dbt", "--profile", "source", "test"], "test"),
         (["dbt", "deps"], None),
         (["dbt", "--version"], None),
         (["dbt"], None),
+        (["dbt", "source", "freshness", "--select", "source:raw"], "source freshness"),
+        (["dbt", "freshness"], "freshness"),
+        (["dbt", "source"], None),
     ],
 )
 def test_get_dbt_command_takes_the_subcommand_not_option_values(command_line, expected):
     assert get_dbt_command(command_line) == expected
+
+
+@pytest.mark.parametrize(
+    "command_line, expected",
+    [
+        (["dbt", "source", "freshness"], True),
+        (["dbt", "source", "freshness", "--select", "source:raw"], True),
+        (["dbt", "freshness"], True),
+        (["dbt", "--debug", "source", "freshness"], True),
+        (["dbt", "--target", "prod", "source", "freshness"], True),
+        (["dbt", "--log-path", "logs", "freshness"], True),
+        (["dbt", "source"], False),
+        (["dbt", "run", "--select", "freshness"], False),
+        (["dbt", "debug", "--log-path", "freshness"], False),
+        (["dbt", "--target", "freshness", "run"], False),
+        (["dbt", "--log-path", "freshness", "run"], False),
+        (["dbt"], False),
+    ],
+)
+def test_is_freshness_command(command_line, expected):
+    assert is_freshness_command(command_line) is expected
+
+
+@pytest.mark.parametrize(
+    "status, test_status, severity",
+    [
+        ("pass", "pass", None),
+        ("warn", "fail", "warn"),
+        ("error", "fail", "error"),
+        ("runtime error", "error", None),
+        (None, "error", None),
+    ],
+)
+def test_source_freshness_test_status(status, test_status, severity):
+    test = source_freshness_test("source.shop.raw.orders", {}, status, None)
+
+    assert (test.status, test.severity) == (test_status, severity)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"loaded_at_query": "select max(loaded_at) from raw.orders"},
+        {"config": {"loaded_at_query": "select max(loaded_at) from raw.orders"}},
+    ],
+    ids=["top-level", "config"],
+)
+def test_source_freshness_test_records_a_loaded_at_query(source):
+    source = {**source, "freshness": {"warn_after": {"count": 1, "period": "hour"}}}
+
+    test = source_freshness_test("source.shop.raw.orders", source, "pass", 0)
+
+    assert test.params == {
+        "warn_after": {"count": 1, "period": "hour"},
+        "loaded_at_query": "select max(loaded_at) from raw.orders",
+    }
 
 
 @pytest.mark.parametrize(
