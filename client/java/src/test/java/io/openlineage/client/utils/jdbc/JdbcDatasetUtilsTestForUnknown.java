@@ -135,8 +135,7 @@ class JdbcDatasetUtilsTestForUnknown {
                 "jdbc:unknown://hostname:ssl=true;applicationName=MyApp",
                 "schema.table1",
                 new Properties()))
-        .hasFieldOrPropertyWithValue(
-            "namespace", "unknown://hostname:ssl=true;applicationName=MyApp")
+        .hasFieldOrPropertyWithValue("namespace", "unknown://hostname")
         .hasFieldOrPropertyWithValue("name", "schema.table1");
 
     assertThat(
@@ -144,8 +143,51 @@ class JdbcDatasetUtilsTestForUnknown {
                 "jdbc:unknown://hostname;ssl=true;applicationName=MyApp;",
                 "schema.table1",
                 new Properties()))
-        .hasFieldOrPropertyWithValue(
-            "namespace", "unknown://hostname;ssl=true;applicationName=MyApp;")
+        .hasFieldOrPropertyWithValue("namespace", "unknown://hostname")
+        .hasFieldOrPropertyWithValue("name", "schema.table1");
+  }
+
+  @Test
+  void testGetDatasetIdentifierWithParametersAfterPort() {
+    // NetSuite SuiteAnalytics Connect
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                "jdbc:ns://acct.connect.api.netsuite.com:1708;ServerDataSource=NetSuite2.com;"
+                    + "Encrypted=1;CustomProperties=(AccountID=acct;RoleID=3;OAuth2Token=token)",
+                "schema.table1",
+                new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", "ns://acct.connect.api.netsuite.com:1708")
+        .hasFieldOrPropertyWithValue("name", "schema.table1");
+  }
+
+  @Test
+  void testGetDatasetIdentifierWithParametersAfterDatabase() {
+    // Databricks (Simba)
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                "jdbc:databricks://adb-1.azuredatabricks.net:443/default;transportMode=http;"
+                    + "ssl=1;httpPath=/sql/1.0/warehouses/abc;AuthMech=3;UID=token;PWD=pwd",
+                "schema.table1",
+                new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", "databricks://adb-1.azuredatabricks.net:443")
+        .hasFieldOrPropertyWithValue("name", "default.schema.table1");
+  }
+
+  @Test
+  void testGetDatasetIdentifierWithoutHostAndWithParameters() {
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                "jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1", "schema.table1", new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", "h2:mem:testdb")
+        .hasFieldOrPropertyWithValue("name", "schema.table1");
+
+    // CData-style drivers: no host, only parameters
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                "jdbc:salesforce:User=u@corp.com;Password=pwd;SecurityToken=token;",
+                "schema.table1",
+                new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", "salesforce")
         .hasFieldOrPropertyWithValue("name", "schema.table1");
   }
 
