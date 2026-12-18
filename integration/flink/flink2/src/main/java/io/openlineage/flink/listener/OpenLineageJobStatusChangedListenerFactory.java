@@ -20,6 +20,7 @@ import io.openlineage.flink.visitor.identifier.KafkaTableLineageDatasetIdentifie
 import io.openlineage.flink.visitor.identifier.KafkaTopicListDatasetIdentifierVisitor;
 import io.openlineage.flink.visitor.identifier.KafkaTopicPatternDatasetIdentifierVisitor;
 import io.openlineage.flink.visitor.identifier.KinesisTableLineageDatasetIdentifierVisitor;
+import io.openlineage.flink.visitor.identifier.StarRocksTableLineageDatasetIdentifierVisitor;
 import java.util.Arrays;
 import java.util.Collection;
 import lombok.extern.slf4j.Slf4j;
@@ -59,6 +60,7 @@ public class OpenLineageJobStatusChangedListenerFactory implements JobStatusChan
             new KafkaTopicPatternDatasetIdentifierVisitor(context),
             new KafkaTopicListDatasetIdentifierVisitor(),
             new JdbcTableLineageDatasetIdentifierVisitor(),
+            new StarRocksTableLineageDatasetIdentifierVisitor(),
             new KafkaTableLineageDatasetIdentifierVisitor(),
             new KinesisTableLineageDatasetIdentifierVisitor());
       }
