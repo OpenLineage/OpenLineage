@@ -81,16 +81,13 @@ class _GeneratedColumnLineage:
 @dataclass
 class _ModernEntryAccumulator:
     target: _DatasetId
-    has_explicit_inputs: bool = False
     inputs: dict[_LineageDatasetInputKey, lineage.LineageDatasetInput] = field(default_factory=dict)
     fields: dict[str, dict[_LineageDatasetInputKey, lineage.LineageDatasetInput]] = field(
         default_factory=dict
     )
 
     def build(self) -> lineage.LineageDatasetEntry:
-        entry_inputs: list[lineage.LineageInput] | None = (
-            list(self.inputs.values()) if self.has_explicit_inputs else None
-        )
+        entry_inputs: list[lineage.LineageInput] | None = list(self.inputs.values()) if self.inputs else None
         entry_fields: dict[str, lineage.LineageFieldEntry] | None = (
             {
                 field_name: lineage.LineageFieldEntry(inputs=list(field_inputs.values()))
@@ -130,8 +127,10 @@ class LineageCompatibilityConverter:
         if not isinstance(event, (event_v2.RunEvent, event_v2.JobEvent)):
             return event
 
+        event_run_id = event.run.runId if isinstance(event, event_v2.RunEvent) and event.run else None
         translated = cls._translate(
             event_producer=event.producer,
+            event_run_id=event_run_id,
             job=event.job,
             inputs=event.inputs,
             outputs=event.outputs,
@@ -155,6 +154,7 @@ class LineageCompatibilityConverter:
         cls,
         *,
         event_producer: str,
+        event_run_id: str | None,
         job: event_v2.Job | None,
         inputs: list[event_v2.InputDataset] | None,
         outputs: list[event_v2.OutputDataset] | None,
@@ -167,7 +167,9 @@ class LineageCompatibilityConverter:
         if compatibility == LineageCompatibility.LEGACY:
             if state.active_facet is None:
                 return None
-            return cls._add_legacy_lineage(event_producer, job, inputs, outputs, state.active_facet)
+            return cls._add_legacy_lineage(
+                event_producer, event_run_id, job, inputs, outputs, state.active_facet
+            )
         if compatibility == LineageCompatibility.MODERN:
             if state.present:
                 return None
@@ -182,7 +184,9 @@ class LineageCompatibilityConverter:
             if state.present:
                 if state.active_facet is None:
                     return None
-                return cls._add_legacy_lineage(event_producer, job, inputs, outputs, state.active_facet)
+                return cls._add_legacy_lineage(
+                    event_producer, event_run_id, job, inputs, outputs, state.active_facet
+                )
             return cls._add_modern_lineage(
                 event_producer,
                 job,
@@ -196,6 +200,7 @@ class LineageCompatibilityConverter:
     def _add_legacy_lineage(
         cls,
         event_producer: str,
+        event_run_id: str | None,
         job: event_v2.Job,
         existing_inputs: list[event_v2.InputDataset] | None,
         existing_outputs: list[event_v2.OutputDataset] | None,
@@ -227,6 +232,11 @@ class LineageCompatibilityConverter:
 
         for entry in entries:
             if isinstance(entry, lineage.LineageDatasetEntry):
+                # Skip cross-job dataset entries whose only sources are LineageJobInputs
+                # targeting another job/run; otherwise legacy consumers would treat this
+                # job as the writer of a dataset produced by another job.
+                if _is_foreign_job_only_dataset_entry(entry, job, event_run_id):
+                    continue
                 target = _dataset_id_from(entry)
                 if target is not None and target not in output_indices_by_target:
                     new_output = event_v2.OutputDataset(namespace=target[0], name=target[1])
@@ -250,7 +260,7 @@ class LineageCompatibilityConverter:
                         added_inputs,
                         generated_cll,
                     )
-            elif isinstance(entry, lineage.LineageJobEntry) and _is_own_job_entry(entry, job):
+            elif isinstance(entry, lineage.LineageJobEntry) and _is_own_job_entry(entry, job, event_run_id):
                 _collect_legacy_inputs_and_dataset_lineage(
                     entry.inputs,
                     None,
@@ -330,7 +340,6 @@ class LineageCompatibilityConverter:
 
             has_cll = target in targets_with_cll
             if not has_cll or (single_output and common_inputs):
-                accumulator.has_explicit_inputs = True
                 for key, item in common_inputs.items():
                     accumulator.inputs.setdefault(key, item)
 
@@ -369,10 +378,49 @@ def _inspect_lineage_facet(job: event_v2.Job) -> _LineageFacetState:
     return _LineageFacetState(present=True, active_facet=raw)
 
 
-def _is_own_job_entry(entry: lineage.LineageJobEntry, event_job: event_v2.Job) -> bool:
-    if entry.namespace is None and entry.name is None:
+def _is_own_job_ref(
+    namespace: str | None,
+    name: str | None,
+    run_id: str | None,
+    event_job: event_v2.Job,
+    event_run_id: str | None,
+) -> bool:
+    if run_id is not None and run_id != event_run_id:
+        return False
+    if namespace is None and name is None:
         return True
-    return entry.namespace == event_job.namespace and entry.name == event_job.name
+    return namespace == event_job.namespace and name == event_job.name
+
+
+def _is_own_job_entry(
+    entry: lineage.LineageJobEntry,
+    event_job: event_v2.Job,
+    event_run_id: str | None,
+) -> bool:
+    return _is_own_job_ref(entry.namespace, entry.name, entry.runId, event_job, event_run_id)
+
+
+def _is_foreign_job_only_dataset_entry(
+    entry: lineage.LineageDatasetEntry,
+    event_job: event_v2.Job,
+    event_run_id: str | None,
+) -> bool:
+    has_any_input = False
+    all_inputs: list[lineage.LineageInput] = list(entry.inputs or [])
+    if entry.fields:
+        for field_entry in entry.fields.values():
+            if isinstance(field_entry, lineage.LineageFieldEntry) and field_entry.inputs:
+                all_inputs.extend(field_entry.inputs)
+
+    for inp in all_inputs:
+        if inp is None:
+            continue
+        has_any_input = True
+        if not isinstance(inp, lineage.LineageJobInput):
+            return False
+        if _is_own_job_ref(inp.namespace, inp.name, inp.runId, event_job, event_run_id):
+            return False
+    return has_any_input
 
 
 def _dataset_id_from(obj: object) -> _DatasetId | None:
@@ -383,6 +431,14 @@ def _dataset_id_from(obj: object) -> _DatasetId | None:
     if not isinstance(namespace, str) or not isinstance(name, str):
         return None
     return (namespace, name)
+
+
+def _cll_input_field_id(obj: object) -> _DatasetId | None:
+    if not isinstance(obj, column_lineage_dataset.InputField):
+        return None
+    if not isinstance(obj.namespace, str) or not isinstance(obj.name, str) or not isinstance(obj.field, str):
+        return None
+    return (obj.namespace, obj.name)
 
 
 def _add_legacy_input(
@@ -501,10 +557,9 @@ def _add_modern_column_lineage(
 ) -> None:
     if cll.dataset:
         for inp in cll.dataset:
-            input_id = _dataset_id_from(inp)
+            input_id = _cll_input_field_id(inp)
             if input_id is None:
                 continue
-            accumulator.has_explicit_inputs = True
             modern_input = _to_modern_input_field(inp)
             accumulator.inputs.setdefault(_lineage_input_key(modern_input), modern_input)
             referenced_column_inputs[input_id] = None
@@ -512,13 +567,13 @@ def _add_modern_column_lineage(
     if not cll.fields:
         return
     for field_name, field_value in cll.fields.items():
-        if field_value is None or field_value.inputFields is None:
+        if not isinstance(field_value, column_lineage_dataset.Fields) or field_value.inputFields is None:
             continue
         if len(field_value.inputFields) == 0:
             accumulator.fields.setdefault(field_name, {})
             continue
         for inp in field_value.inputFields:
-            input_id = _dataset_id_from(inp)
+            input_id = _cll_input_field_id(inp)
             if input_id is None:
                 continue
             modern_input = _to_modern_input_field(inp)
@@ -558,16 +613,16 @@ def _has_usable_column_lineage_data(
         return False
     if cll.dataset:
         for inp in cll.dataset:
-            if _dataset_id_from(inp) is not None:
+            if _cll_input_field_id(inp) is not None:
                 return True
     if cll.fields:
         for field_value in cll.fields.values():
-            if field_value is None or field_value.inputFields is None:
+            if not isinstance(field_value, column_lineage_dataset.Fields) or field_value.inputFields is None:
                 continue
             if len(field_value.inputFields) == 0:
                 return True
             for inp in field_value.inputFields:
-                if _dataset_id_from(inp) is not None:
+                if _cll_input_field_id(inp) is not None:
                     return True
     return False
 
@@ -606,14 +661,16 @@ def _merge_column_lineage(
             continue
         if existing.dataset:
             for inp in existing.dataset:
-                seen_dataset_inputs.add(_input_field_key(inp))
+                if isinstance(inp, column_lineage_dataset.InputField):
+                    seen_dataset_inputs.add(_input_field_key(inp))
         if existing.fields:
             for field_name, field_value in existing.fields.items():
                 field_owner_output_index.setdefault(field_name, idx)
                 seen = seen_field_inputs.setdefault(field_name, set())
-                if field_value is not None and field_value.inputFields:
+                if isinstance(field_value, column_lineage_dataset.Fields) and field_value.inputFields:
                     for inp in field_value.inputFields:
-                        seen.add(_input_field_key(inp))
+                        if isinstance(inp, column_lineage_dataset.InputField):
+                            seen.add(_input_field_key(inp))
 
     primary_output_idx = existing_facet_indices[0]
     added_dataset_inputs: list[column_lineage_dataset.InputField] = []

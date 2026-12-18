@@ -15,8 +15,8 @@ from openlineage.client.dataset.trimmers import (
     MultiDirDateTrimmer,
     YearMonthTrimmer,
 )
-from openlineage.client.event_v2 import Dataset, InputDataset, OutputDataset
-from openlineage.client.facet_v2 import base_subset_dataset, column_lineage_dataset
+from openlineage.client.event_v2 import Dataset, InputDataset, Job, OutputDataset
+from openlineage.client.facet_v2 import base_subset_dataset, column_lineage_dataset, lineage
 from openlineage.client.utils import LogDeduplicationFilter, import_from_string
 
 log = logging.getLogger(__name__)
@@ -150,6 +150,142 @@ class DatasetReducer:
     def reduce_outputs(self, datasets: list[Any]) -> list[Any]:
         datasets = [self._trim_cll_input_dataset_names(ds) for ds in datasets]
         return self._reduce_datasets(datasets, dataset_type="output")
+
+    def reduce_job(self, job: Job) -> Job:
+        if not job.facets:
+            return job
+
+        lf = job.facets.get("lineage")
+        if not isinstance(lf, lineage.LineageJobFacet) or getattr(lf, "_deleted", None) is True:
+            return job
+        if not lf.entries:
+            return job
+
+        changed = False
+        reduced_entries: list[lineage.LineageEntry] = []
+        dataset_entry_indices: dict[tuple[str, str], int] = {}
+
+        for entry in lf.entries:
+            if isinstance(entry, lineage.LineageDatasetEntry):
+                trimmed_name, name_trimmed = self._trim(entry.name)
+                new_inputs, inputs_changed = self._trim_lineage_inputs(entry.inputs)
+                new_fields, fields_changed = self._trim_lineage_fields(entry.fields)
+                if name_trimmed or inputs_changed or fields_changed:
+                    changed = True
+                    reduced_entry = attr.evolve(
+                        entry,
+                        name=trimmed_name,
+                        inputs=new_inputs,
+                        fields=new_fields,
+                    )
+                else:
+                    reduced_entry = entry
+
+                key = (reduced_entry.namespace, reduced_entry.name)
+                existing_idx = dataset_entry_indices.get(key)
+                if existing_idx is not None:
+                    changed = True
+                    existing_entry = reduced_entries[existing_idx]
+                    if isinstance(existing_entry, lineage.LineageDatasetEntry):
+                        reduced_entries[existing_idx] = self._merge_lineage_dataset_entries(
+                            existing_entry, reduced_entry
+                        )
+                else:
+                    dataset_entry_indices[key] = len(reduced_entries)
+                    reduced_entries.append(reduced_entry)
+            elif isinstance(entry, lineage.LineageJobEntry):
+                new_inputs, inputs_changed = self._trim_lineage_inputs(entry.inputs)
+                if inputs_changed:
+                    changed = True
+                    reduced_entries.append(attr.evolve(entry, inputs=new_inputs))
+                else:
+                    reduced_entries.append(entry)
+            else:
+                reduced_entries.append(entry)
+
+        if not changed:
+            return job
+
+        updated_lf = attr.evolve(lf, entries=reduced_entries)
+        if updated_lf._schemaURL != lf._schemaURL:
+            updated_lf._schemaURL = lf._schemaURL
+        updated_facets = dict(job.facets)
+        updated_facets["lineage"] = updated_lf
+        return attr.evolve(job, facets=updated_facets)
+
+    def _trim_lineage_inputs(
+        self, inputs: list[lineage.LineageInput] | None
+    ) -> tuple[list[lineage.LineageInput] | None, bool]:
+        if not inputs:
+            return inputs, False
+        changed = False
+        result: list[lineage.LineageInput] = []
+        for inp in inputs:
+            if isinstance(inp, lineage.LineageDatasetInput):
+                trimmed_name, was_trimmed = self._trim(inp.name)
+                if was_trimmed:
+                    changed = True
+                    inp = attr.evolve(inp, name=trimmed_name)
+            if inp not in result:
+                result.append(inp)
+            else:
+                changed = True
+        return result, changed
+
+    def _trim_lineage_fields(
+        self, fields: dict[str, lineage.LineageFieldEntry] | None
+    ) -> tuple[dict[str, lineage.LineageFieldEntry] | None, bool]:
+        if not fields:
+            return fields, False
+        changed = False
+        result: dict[str, lineage.LineageFieldEntry] = {}
+        for field_name, field_entry in fields.items():
+            if not isinstance(field_entry, lineage.LineageFieldEntry):
+                result[field_name] = field_entry
+                continue
+            new_inputs, inputs_changed = self._trim_lineage_inputs(field_entry.inputs)
+            if inputs_changed and new_inputs is not None:
+                changed = True
+                result[field_name] = attr.evolve(field_entry, inputs=new_inputs)
+            else:
+                result[field_name] = field_entry
+        return result, changed
+
+    @staticmethod
+    def _merge_lineage_dataset_entries(
+        first: lineage.LineageDatasetEntry,
+        second: lineage.LineageDatasetEntry,
+    ) -> lineage.LineageDatasetEntry:
+        merged_inputs: list[lineage.LineageInput] | None
+        if first.inputs is None and second.inputs is None:
+            merged_inputs = None
+        else:
+            combined: list[lineage.LineageInput] = []
+            for inp in [*(first.inputs or []), *(second.inputs or [])]:
+                if inp not in combined:
+                    combined.append(inp)
+            merged_inputs = combined
+
+        merged_fields: dict[str, lineage.LineageFieldEntry] | None
+        if first.fields is None and second.fields is None:
+            merged_fields = None
+        else:
+            combined_fields: dict[str, lineage.LineageFieldEntry] = dict(first.fields or {})
+            for field_name, field_entry in (second.fields or {}).items():
+                existing_field = combined_fields.get(field_name)
+                if existing_field is None:
+                    combined_fields[field_name] = field_entry
+                elif isinstance(existing_field, lineage.LineageFieldEntry) and isinstance(
+                    field_entry, lineage.LineageFieldEntry
+                ):
+                    combined_field_inputs: list[lineage.LineageInput] = []
+                    for inp in [*(existing_field.inputs or []), *(field_entry.inputs or [])]:
+                        if inp not in combined_field_inputs:
+                            combined_field_inputs.append(inp)
+                    combined_fields[field_name] = attr.evolve(existing_field, inputs=combined_field_inputs)
+            merged_fields = combined_fields
+
+        return attr.evolve(first, inputs=merged_inputs, fields=merged_fields)
 
     def _reduce_datasets(
         self, datasets: list[Dataset], dataset_type: Literal["input", "output"]
