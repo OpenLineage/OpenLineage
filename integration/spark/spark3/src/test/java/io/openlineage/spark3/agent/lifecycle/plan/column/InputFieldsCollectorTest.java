@@ -37,12 +37,15 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
 import lombok.SneakyThrows;
+import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.spark.scheduler.SparkListenerEvent;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.catalog.CatalogTable;
 import org.apache.spark.sql.catalyst.catalog.HiveTableRelation;
+import org.apache.spark.sql.catalyst.expressions.Attribute;
 import org.apache.spark.sql.catalyst.expressions.AttributeReference;
 import org.apache.spark.sql.catalyst.expressions.ExprId;
 import org.apache.spark.sql.catalyst.expressions.NamedExpression;
@@ -56,7 +59,12 @@ import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCRelation;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2ScanRelation;
+import org.apache.spark.sql.execution.datasources.v2.StreamingDataSourceV2Relation;
+import org.apache.spark.sql.kafka010.KafkaMicroBatchStream;
+import org.apache.spark.sql.kafka010.KafkaSourceOffset;
 import org.apache.spark.sql.sources.BaseRelation;
+import org.apache.spark.sql.types.DataTypes;
+import org.apache.spark.sql.types.StructType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -473,6 +481,46 @@ class InputFieldsCollectorTest {
     // builder.addInput SHOULD be called because there's no SQL column lineage,
     // so the normal extractInternalInputs path is used
     verify(builder, times(1)).addInput(any(), any(), any());
+  }
+
+  @Test
+  void collectWhenGrandChildNodeIsStreamingKafkaRelation() throws IllegalAccessException {
+    KafkaMicroBatchStream stream = mock(KafkaMicroBatchStream.class);
+    FieldUtils.writeDeclaredField(
+        stream,
+        "executorKafkaParams",
+        Collections.singletonMap("bootstrap.servers", "broker:9092"),
+        true);
+    KafkaSourceOffset offset = new KafkaSourceOffset(ScalaConversionUtils.asScalaMapEmpty());
+    FieldUtils.writeDeclaredField(
+        offset,
+        "partitionToOffsets",
+        ScalaConversionUtils.fromJavaMap(
+            Collections.singletonMap(new TopicPartition("orders", 0), 10L)),
+        true);
+
+    StreamingDataSourceV2Relation relation = mock(StreamingDataSourceV2Relation.class);
+    when(relation.stream()).thenReturn(stream);
+    when(relation.schema()).thenReturn(new StructType().add("value", DataTypes.BinaryType));
+    when(relation.startOffset()).thenReturn(Option.apply(offset));
+    when(relation.output())
+        .thenReturn(
+            scala.collection.JavaConverters.collectionAsScalaIterableConverter(
+                    Arrays.<Attribute>asList(attributeReference))
+                .asScala()
+                .toSeq());
+    when(relation.children()).thenReturn(ScalaConversionUtils.asScalaSeqEmpty());
+
+    InputFieldsCollector.collect(context, createPlanWithGrandChild(relation));
+
+    verify(builder, times(1))
+        .addInput(
+            eq(exprId),
+            org.mockito.ArgumentMatchers.argThat(
+                identifier ->
+                    "orders".equals(identifier.getName())
+                        && "kafka://broker:9092".equals(identifier.getNamespace())),
+            eq(SOME_NAME));
   }
 
   private LogicalPlan createPlanWithGrandChild(LogicalPlan grandChild) {
