@@ -31,6 +31,9 @@ public class JdbcDatasetUtils {
     new OceanBaseJdbcExtractor(),
     new ClickHouseJdbcExtractor(),
     new CassandraJdbcExtractor(),
+    new AthenaJdbcExtractor(),
+    new SpannerJdbcExtractor(),
+    new DremioJdbcExtractor(),
     new GenericJdbcExtractor()
   };
 
@@ -62,8 +65,8 @@ public class JdbcDatasetUtils {
       String jdbcUrl, List<String> parts, Properties properties) {
 
     String uri = jdbcUrl.replaceAll("^(?i)jdbc:", "");
+    JdbcExtractor extractor = getExtractor(uri);
     try {
-      JdbcExtractor extractor = getExtractor(uri);
       JdbcLocation location = extractor.extract(uri, properties);
       return extractor.enrich(
           new DatasetIdentifier(location.toName(parts), location.toNamespace()),
@@ -71,8 +74,7 @@ public class JdbcDatasetUtils {
           properties);
     } catch (URISyntaxException e) {
       log.debug("Failed to parse jdbc url", e);
-      return new DatasetIdentifier(
-          String.join(".", parts), JdbcUrlSanitizer.dropSensitiveData(uri));
+      return new DatasetIdentifier(String.join(".", parts), extractor.fallbackNamespace(uri));
     }
   }
 }
