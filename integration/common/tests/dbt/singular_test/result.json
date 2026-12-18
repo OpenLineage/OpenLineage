@@ -387,7 +387,7 @@
         }
       }
     },
-    "eventType": "FAIL",
+    "eventType": "COMPLETE",
     "inputs": [],
     "outputs": []
   }
