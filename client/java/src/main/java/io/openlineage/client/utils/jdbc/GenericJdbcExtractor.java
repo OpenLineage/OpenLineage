@@ -22,12 +22,23 @@ public class GenericJdbcExtractor implements JdbcExtractor {
     return true;
   }
 
+  /**
+   * Builds the location from the scheme, host(s), port and database only. Connection parameters,
+   * which can carry credentials, are left out: everything from the first {@code ;}, {@code :k=v}
+   * parameters after the database and the query string.
+   */
   @Override
   public JdbcLocation extract(String rawUri, Properties properties) throws URISyntaxException {
-    if (!rawUri.contains(",")) {
-      return extractOneHost(rawUri);
+    String uri = dropSemicolonParameters(rawUri);
+    if (!uri.contains(",")) {
+      return extractOneHost(uri);
     }
-    return extractMultipleHosts(rawUri);
+    return extractMultipleHosts(uri);
+  }
+
+  private static String dropSemicolonParameters(String uri) {
+    int index = uri.indexOf(';');
+    return index < 0 ? uri : uri.substring(0, index);
   }
 
   private JdbcLocation extractOneHost(String rawUri) throws URISyntaxException {
@@ -49,6 +60,8 @@ public class GenericJdbcExtractor implements JdbcExtractor {
     Optional<String> database =
         Optional.ofNullable(uri.getPath())
             .map(db -> db.replaceFirst("/", ""))
+            // 'db:key=value' parameters, e.g. jdbc:db2://host:50000/DB:user=u;password=p;
+            .map(db -> db.split(":", 2)[0])
             .filter(db -> !db.isEmpty());
 
     return new JdbcLocation(scheme, Optional.of(authority), Optional.empty(), database);

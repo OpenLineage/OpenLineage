@@ -48,4 +48,9 @@ public class MySqlJdbcExtractor implements JdbcExtractor {
       }
     };
   }
+
+  @Override
+  public String fallbackNamespace(String uri) {
+    return JdbcUrlSanitizer.dropSensitiveDataKeepingDescriptor(uri);
+  }
 }

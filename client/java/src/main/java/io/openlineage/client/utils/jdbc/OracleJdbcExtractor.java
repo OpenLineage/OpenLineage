@@ -156,4 +156,9 @@ public class OracleJdbcExtractor implements JdbcExtractor {
 
     return uri;
   }
+
+  @Override
+  public String fallbackNamespace(String uri) {
+    return JdbcUrlSanitizer.dropSensitiveDataKeepingDescriptor(uri);
+  }
 }
