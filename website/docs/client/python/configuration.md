@@ -603,8 +603,8 @@ Async transport API is experimental, and can change over the next few releases.
   - Configuration options for `oauth2` authentication are documented in the [OAuth2 Token Provider](#oauth2-token-provider) section.
 - `compression` - string, name of algorithm used by HTTP client to compress request body. Optional, default value `null`, allowed values: `gzip`.
 - `custom_headers` - dictionary of additional headers to be sent with each request. Optional, default: `{}`.
-- `max_queue_size` - integer specifying maximum events in processing queue. Optional, default: `10000`.
-- `max_concurrent_requests` - integer specifying maximum parallel HTTP requests. Optional, default: `100`.
+- `max_queue_size` - positive integer specifying maximum events in processing queue. Optional, default: `10000`.
+- `max_concurrent_requests` - positive integer specifying maximum parallel HTTP requests. Optional, default: `100`.
 - `retry` - dictionary of additional configuration options for HTTP retries. Added in v1.33.0. Defaults are below; those are non-exhaustive options, but the ones that are set by default.
   - `total` - total number of retries to be attempted. Default is `5`.
   - `read` - number of retries to be attempted on read errors. Default is `5`.
@@ -733,8 +733,8 @@ The Datadog transport sends OpenLineage events to Datadog's observability platfo
 - `site` - string, Datadog site endpoint. Can be one of the predefined sites or a custom URL. Can also be set via `DD_SITE` environment variable. Optional, default: `"datadoghq.com"`.
 - `timeout` - float specifying timeout (in seconds) value used while connecting to server. Optional, default: `5.0`.
 - `retry` - dictionary of additional configuration options for HTTP retries. Optional, same defaults as HTTP transport.
-- `max_queue_size` - integer specifying maximum events in async processing queue. Optional, default: `10000`.
-- `max_concurrent_requests` - integer specifying maximum parallel HTTP requests for async transport. Optional, default: `100`.
+- `max_queue_size` - positive integer specifying maximum events in async processing queue. Optional, default: `10000`.
+- `max_concurrent_requests` - positive integer specifying maximum parallel HTTP requests for async transport. Optional, default: `100`.
 - `async_transport_rules` - dictionary mapping integration and job types to transport selection. Optional, default: `{"dbt": {"*": True}}`.
 
 #### Predefined Datadog Sites
