@@ -16,8 +16,8 @@ import org.apache.spark.sql.connector.catalog.Identifier;
 
 /**
  * Handles S3 Tables catalogs configured as native {@code S3TablesCatalog}, REST catalogs pointing
- * at the S3 Tables endpoint/signing name, REST catalogs using Glue federation IDs, and {@code
- * GlueCatalog} configured with an S3 Tables federation ID.
+ * at the S3 Tables endpoint/signing name, REST catalogs using Glue federation IDs, and Iceberg Glue
+ * catalogs ({@code GlueCatalog} or {@code type=glue}) configured with an S3 Tables federation ID.
  */
 class S3TablesCatalogTypeHandler extends BaseCatalogTypeHandler {
 
