@@ -6,11 +6,12 @@ import logging
 import os
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlparse
 
 from openlineage.client import OpenLineageClient, OpenLineageClientOptions
-from openlineage.client.event_v2 import Job, Run, RunEvent, RunState
+from openlineage.client.event_v2 import Dataset as OpenLineageDataset
+from openlineage.client.event_v2 import InputDataset, Job, Run, RunEvent, RunState
 from openlineage.client.facet_v2 import (
     JobFacet,
     RunFacet,
@@ -23,7 +24,6 @@ from openlineage.client.serde import Serde
 from openlineage.client.uuid import generate_new_uuid
 from openlineage.common import __version__
 from openlineage.common.dataset import Dataset, Field, Source
-from openlineage.common.dataset import Dataset as OLDataset
 from openlineage.common.provider.great_expectations.facets import (
     GreatExpectationsAssertionsDatasetFacet,
     GreatExpectationsRunFacet,
@@ -37,7 +37,6 @@ from openlineage.common.provider.snowflake import fix_snowflake_sqlalchemy_uri
 from openlineage.common.sql import parse
 
 from great_expectations.checkpoint import ValidationAction
-from great_expectations.compatibility.pydantic import validator
 from great_expectations.core import ExpectationSuiteValidationResult
 from great_expectations.data_context.types.resource_identifiers import (
     ValidationResultIdentifier,
@@ -55,13 +54,20 @@ from great_expectations.validator.validator import Validator
 # Especially, it could be used only with Pandas datasets, in which case
 # we shouldn't try to import it.
 # Great Expectations itself tries hard to not import SqlAlchemy if not needed.
+# GE's compatibility layer picks pydantic.v1 at runtime when pydantic 2 is installed, through a
+# version check type checkers cannot follow, so they are pointed at the pydantic.v1 validator.
+if TYPE_CHECKING:
+    from pydantic.v1 import validator
+else:
+    from great_expectations.compatibility.pydantic import validator
+
+# These names are only used for SqlAlchemyExecutionEngine, which itself requires SqlAlchemy;
+# annotations using them are quoted so the module still imports without it.
 try:
     from sqlalchemy import MetaData, Table
     from sqlalchemy.engine import Connection
 except ImportError:
-    MetaData = None
-    Table = None
-    Connection = None
+    pass
 
 
 log = logging.getLogger(__name__)
@@ -98,7 +104,8 @@ class OpenLineageValidationAction(ValidationAction):
     """
 
     # Pydantic field definitions with defaults
-    type: Literal["openlineage"] = "openlineage"  # type: ignore
+    # GE discriminates actions by a Literal `type`, which narrows the base field on purpose
+    type: Literal["openlineage"] = "openlineage"  # type: ignore  # see comment above
     openlineage_host: str | None = None
     openlineage_namespace: str | None = None
     openlineage_apiKey: str | None = None
@@ -114,11 +121,11 @@ class OpenLineageValidationAction(ValidationAction):
     openlineage_run_id: str | None = None
     do_publish: bool = True
 
-    @validator("openlineage_namespace", pre=True, always=True)  # type: ignore
+    @validator("openlineage_namespace", pre=True, always=True)
     def set_namespace(cls, v):
         return v or os.getenv("OPENLINEAGE_NAMESPACE", "default")
 
-    @validator("openlineage_run_id", pre=True, always=True)  # type: ignore
+    @validator("openlineage_run_id", pre=True, always=True)
     def set_run_id(cls, v):
         return v or str(generate_new_uuid())
 
@@ -163,27 +170,31 @@ class OpenLineageValidationAction(ValidationAction):
             datasets = []
         run_facets: dict[str, RunFacet] = {}
         if self.openlineage_parent_run_id is not None:
+            parent_job_namespace = self.openlineage_parent_job_namespace
+            parent_job_name = self.openlineage_parent_job_name
+            root_job_namespace = self.openlineage_root_parent_job_namespace
+            root_job_name = self.openlineage_root_parent_job_name
             root = None
             if self.openlineage_root_parent_run_id is not None:
-                root = parent_run.Root(
-                    run=parent_run.RootRun(self.openlineage_root_parent_run_id),
-                    job=parent_run.RootJob(
-                        namespace=self.openlineage_root_parent_job_namespace,  # type: ignore
-                        name=self.openlineage_root_parent_job_name,  # type: ignore
-                    ),
+                if root_job_namespace is None or root_job_name is None:
+                    log.warning(
+                        "Root parent run id given without root parent job namespace and name, skipping root"
+                    )
+                else:
+                    root = parent_run.Root(
+                        run=parent_run.RootRun(self.openlineage_root_parent_run_id),
+                        job=parent_run.RootJob(namespace=root_job_namespace, name=root_job_name),
+                    )
+            if parent_job_namespace is None or parent_job_name is None:
+                log.warning(
+                    "Parent run id given without parent job namespace and name, skipping parent facet"
                 )
-            run_facets.update(
-                {
-                    "parent": parent_run.ParentRunFacet(
-                        run=parent_run.Run(runId=self.openlineage_parent_run_id),
-                        job=parent_run.Job(
-                            namespace=self.openlineage_parent_job_namespace,  # type: ignore
-                            name=self.openlineage_parent_job_name,  # type: ignore
-                        ),
-                        root=root,
-                    ),
-                }
-            )
+            else:
+                run_facets["parent"] = parent_run.ParentRunFacet(
+                    run=parent_run.Run(runId=self.openlineage_parent_run_id),
+                    job=parent_run.Job(namespace=parent_job_namespace, name=parent_job_name),
+                    root=root,
+                )
 
         # workaround for GE v2 and v3 API difference
         suite_meta = dict(
@@ -193,13 +204,7 @@ class OpenLineageValidationAction(ValidationAction):
             suite_meta["expectation_suite_meta"] = dict(
                 {key: self._ser(value) for key, value in copy.deepcopy(validation_result_suite.meta).items()}
             )
-        run_facets.update(
-            {
-                "great_expectations_meta": GreatExpectationsRunFacet(
-                    **suite_meta,
-                )
-            }
-        )  # type: ignore
+        run_facets["great_expectations_meta"] = GreatExpectationsRunFacet(**suite_meta)
         job_facets: dict[str, JobFacet] = {}
         if self.job_description:
             job_facets["documentation"] = documentation_job.DocumentationJobFacet(self.job_description)
@@ -209,18 +214,20 @@ class OpenLineageValidationAction(ValidationAction):
             )
 
         job_name = self.job_name
-        if self.job_name is None:
+        if job_name is None:
             job_name = (
                 validation_result_suite.meta["expectation_suite_name"]
                 + "."
                 + validation_result_suite_identifier.batch_identifier
             )
+        # the `set_namespace` validator always fills the namespace in
+        namespace = self.openlineage_namespace or os.getenv("OPENLINEAGE_NAMESPACE", "default")
         run_event = RunEvent(
             eventType=RunState.COMPLETE,
             eventTime=datetime.now(timezone.utc).isoformat(),
             run=Run(runId=str(self.openlineage_run_id), facets=run_facets),
-            job=Job(self.openlineage_namespace, job_name, facets=job_facets),  # type: ignore
-            inputs=datasets,  # type: ignore
+            job=Job(namespace, job_name, facets=job_facets),
+            inputs=[_as_input_dataset(dataset) for dataset in datasets],
             outputs=[],
             producer=PRODUCER,
         )
@@ -239,7 +246,7 @@ class OpenLineageValidationAction(ValidationAction):
         self,
         data_asset: Validator,  # Modern GE v3 Validator only
         validation_result_suite: ExpectationSuiteValidationResult,
-    ) -> list[OLDataset]:
+    ) -> list[OpenLineageDataset]:
         """
         Generate a list of OpenLineage Datasets from a Validator with PandasExecutionEngine
         :param data_asset: Validator with PandasExecutionEngine
@@ -247,16 +254,20 @@ class OpenLineageValidationAction(ValidationAction):
         :return: List of OpenLineage datasets
         """
         batch = data_asset.active_batch
-        batch_data = batch.data  # type: ignore
+        if batch is None:
+            log.warning("No active batch for Pandas dataset")
+            return []
+        batch_data = batch.data
 
-        # Get the actual DataFrame from batch_data
+        # Get the actual DataFrame from batch_data (GE stores it under different attributes)
         if hasattr(batch_data, "dataframe"):
-            df = batch_data.dataframe
+            raw_df = batch_data.dataframe
         elif hasattr(batch_data, "_dataframe"):
-            df = batch_data._dataframe
+            raw_df = batch_data._dataframe
         else:
             # Fallback: try to access the data directly
-            df = batch_data
+            raw_df = batch_data
+        df = cast("Any", raw_df)  # a pandas DataFrame, found through hasattr checks
 
         # Get path from batch request options
         path = None
@@ -266,9 +277,9 @@ class OpenLineageValidationAction(ValidationAction):
         columns = [
             Field(
                 name=col,
-                type=str(df[col].dtype) if df[col].dtype is not None else "UNKNOWN",  # type: ignore
+                type=str(df[col].dtype) if df[col].dtype is not None else "UNKNOWN",
             )
-            for col in df.columns  # type: ignore
+            for col in df.columns
         ]
 
         if path is None:
@@ -282,7 +293,7 @@ class OpenLineageValidationAction(ValidationAction):
                     fields=columns,
                     input_facets=self.results_facet(validation_result_suite),
                 ).to_openlineage_dataset()
-            ]  # type: ignore
+            ]
 
         if path.startswith("/"):
             path = f"file://{path}"
@@ -296,24 +307,31 @@ class OpenLineageValidationAction(ValidationAction):
                 fields=columns,
                 input_facets=self.results_facet(validation_result_suite),
             ).to_openlineage_dataset()
-        ]  # type: ignore
+        ]
 
     def _fetch_datasets_from_sql_source(
         self,
         data_asset: Validator,  # Modern GE v3 Validator only
         validation_result_suite: ExpectationSuiteValidationResult,
-    ) -> list[OLDataset]:
+    ) -> list[OpenLineageDataset]:
         """
         Generate a list of OpenLineage Datasets from a Validator with SqlAlchemyExecutionEngine.
         :param data_asset: Validator with SqlAlchemyExecutionEngine
         :param validation_result_suite: Validation results
         :return: List of OpenLineage datasets
         """
-        metadata = MetaData()  # type: ignore
+        execution_engine = data_asset.execution_engine
+        if not isinstance(execution_engine, SqlAlchemyExecutionEngine):
+            return []
+        metadata = MetaData()
         batch = data_asset.active_batch
-        batch_data = batch.data  # type: ignore
+        if batch is None:
+            log.warning("No active batch for SQL dataset")
+            return []
+        # batches of a SqlAlchemyExecutionEngine hold SqlAlchemyBatchData
+        batch_data = cast("SqlAlchemyBatchData", batch.data)
 
-        # Check for custom SQL query in various locations based on GE v3 API
+        # Check for custom SQL query in various locations based on GE v3 API (read through hasattr)
         custom_sql = None
 
         # For GE v3 query assets, the query is in the data asset directly
@@ -338,12 +356,18 @@ class OpenLineageValidationAction(ValidationAction):
 
         if custom_sql:
             # Parse custom SQL to extract table lineage
-            parsed_sql = parse(custom_sql, dialect=data_asset.execution_engine.dialect_name)  # type: ignore
+            parsed_sql = parse(cast("str | list[str]", custom_sql), dialect=execution_engine.dialect_name)
             if parsed_sql:
                 return [
-                    self._get_sql_table(batch_data, metadata, t.schema, t.name, validation_result_suite)  # type: ignore
+                    dataset
                     for t in parsed_sql.in_tables
-                ]  # type: ignore
+                    if (
+                        dataset := self._get_sql_table(
+                            batch_data, metadata, t.schema, t.name, validation_result_suite
+                        )
+                    )
+                    is not None
+                ]
             return []
 
         # Get table information from batch spec
@@ -361,7 +385,7 @@ class OpenLineageValidationAction(ValidationAction):
             return []
 
         dataset = self._get_sql_table(
-            batch_data,  # type: ignore
+            batch_data,
             metadata,
             schema_name,
             table_name,
@@ -372,11 +396,11 @@ class OpenLineageValidationAction(ValidationAction):
     def _get_sql_table(
         self,
         batch_data: SqlAlchemyBatchData,  # Modern GE v3 SqlAlchemyBatchData only
-        meta: MetaData,
+        meta: "MetaData",  # quoted: sqlalchemy is optional and only imported when installed
         schema: str | None,
         table_name: str,
         validation_result_suite: ExpectationSuiteValidationResult,
-    ) -> OLDataset | None:
+    ) -> OpenLineageDataset | None:
         """
         Construct a Dataset from the connection url and the columns returned from SqlAlchemyBatchData
         :param batch_data: SqlAlchemyBatchData from the active batch
@@ -387,7 +411,7 @@ class OpenLineageValidationAction(ValidationAction):
         :return: OpenLineage dataset
         """
         engine = batch_data._engine
-        if isinstance(engine, Connection):  # type: ignore
+        if isinstance(engine, Connection):
             engine = engine.engine
         datasource_url = engine.url
 
@@ -402,9 +426,9 @@ class OpenLineageValidationAction(ValidationAction):
         if table_name.endswith("`") or table_name.startswith("`"):
             table_name = table_name.replace("`", "")
         if engine.dialect.name.lower() == "bigquery":
-            schema = f"{datasource_url.host}.{datasource_url.database}"  # type: ignore
+            schema = f"{engine.url.host}.{engine.url.database}"
 
-        table = Table(table_name, meta, autoload_with=engine)  # type: ignore
+        table = Table(table_name, meta, autoload_with=engine)
 
         fields = [
             Field(
@@ -423,7 +447,7 @@ class OpenLineageValidationAction(ValidationAction):
             fields=fields,
             name=name,
             input_facets=results_facet,
-        ).to_openlineage_dataset()  # type: ignore
+        ).to_openlineage_dataset()
 
     def _source(self, url) -> Source:
         """
@@ -482,7 +506,8 @@ class OpenLineageValidationAction(ValidationAction):
         :param validation_result:
         :return:
         """
-        facet_data: dict[str, defaultdict] = {"columnMetrics": defaultdict(dict)}
+        # parsers produce values of different types, keyed by DataQualityMetricsInputDatasetFacet fields
+        facet_data: dict[str, Any] = {"columnMetrics": defaultdict(dict)}
 
         # try to get to actual expectations results
         try:
@@ -502,7 +527,7 @@ class OpenLineageValidationAction(ValidationAction):
                 facet_data["columnMetrics"][key] = data_quality_metrics_input_dataset.ColumnMetrics(
                     **facet_data["columnMetrics"][key]
                 )
-            return data_quality_metrics_input_dataset.DataQualityMetricsInputDatasetFacet(**facet_data)  # type: ignore
+            return data_quality_metrics_input_dataset.DataQualityMetricsInputDatasetFacet(**facet_data)
         except ValueError:
             log.exception("Great Expectations's CheckpointResult object does not have expected key")
         return None
@@ -526,3 +551,12 @@ class OpenLineageValidationAction(ValidationAction):
         except ValueError:
             log.exception("Great Expectations's CheckpointResult object does not have expected key")
         return None
+
+
+def _as_input_dataset(dataset: OpenLineageDataset) -> InputDataset:
+    """Use the dataset as a RunEvent input; inputFacets=None keeps the emitted JSON as before."""
+    if isinstance(dataset, InputDataset):
+        return dataset
+    return InputDataset(
+        namespace=dataset.namespace, name=dataset.name, facets=dataset.facets, inputFacets=None
+    )

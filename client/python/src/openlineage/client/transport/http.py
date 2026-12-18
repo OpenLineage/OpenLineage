@@ -624,7 +624,7 @@ class HttpTransport(Transport):
             self._session = None
         return True
 
-    def _auth_headers(self, token_provider: TokenProvider) -> dict:  # type: ignore
+    def _auth_headers(self, token_provider: TokenProvider) -> dict[str, str]:
         bearer = token_provider.get_bearer()
         if bearer:
             return {"Authorization": bearer}

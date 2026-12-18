@@ -277,7 +277,7 @@ class DbtArtifactProcessor:
         self.full_refresh: bool | None = None
         self.models = models or []
         self.selector = selector
-        self.manifest_version = None
+        self.manifest_version: int | None = None
         self.adapter_type: Adapter | None = None
         # Set for adapters that can provide a stable catalog identifier in addition to
         # the primary dataset namespace. For Athena, this is populated from the supported
@@ -344,9 +344,12 @@ class DbtArtifactProcessor:
         return events
 
     @classmethod
-    def get_schema_version(cls, metadata):
+    def get_schema_version(cls, metadata) -> int:
         str_schema_version = get_from_nullable_chain(metadata, ["metadata", "dbt_schema_version"])
-        return cls.get_version_number(str_schema_version)  # type: ignore
+        if not isinstance(str_schema_version, str):
+            msg = "dbt artifact metadata has no dbt_schema_version"
+            raise ValueError(msg)
+        return cls.get_version_number(str_schema_version)
 
     def get_query_id(self, run_result: dict[str, Any]) -> str | None:
         # Validate that there is an adapter_response in the run_result
@@ -447,7 +450,7 @@ class DbtArtifactProcessor:
                     self.removeprefix(run["unique_id"], "model."),
                 ) + (".build.run" if self.command == "build" else "")
 
-            if self.manifest_version >= 7:  # type: ignore
+            if self.manifest_version is not None and self.manifest_version >= 7:
                 sql = output_node.get("compiled_code", None)
             else:
                 sql = output_node["compiled_sql"]
@@ -490,7 +493,9 @@ class DbtArtifactProcessor:
                     output_dataset.namespace, sql, [input_node for _, input_node in inputs]
                 )
                 if column_lineage:
-                    output_dataset.facets["columnLineage"] = column_lineage  # type: ignore
+                    if output_dataset.facets is None:
+                        output_dataset.facets = {}
+                    output_dataset.facets["columnLineage"] = column_lineage
 
             # Attach exposures only for successful builds (FAIL emits no outputs, skipped
             # nodes are filtered above).
@@ -499,11 +504,15 @@ class DbtArtifactProcessor:
             for node_id, input_node in inputs:
                 input_dataset = self.node_to_dataset(input_node, has_facets=True)
                 if succeeded:
-                    input_dataset.facets.update(self._exposures_facets(node_id))  # type: ignore
+                    if input_dataset.facets is None:
+                        input_dataset.facets = {}
+                    input_dataset.facets.update(self._exposures_facets(node_id))
                 input_datasets.append(input_dataset)
 
             if succeeded:
-                output_dataset.facets.update(self._exposures_facets(run["unique_id"]))  # type: ignore
+                if output_dataset.facets is None:
+                    output_dataset.facets = {}
+                output_dataset.facets.update(self._exposures_facets(run["unique_id"]))
 
             events.add(
                 self.to_openlineage_events(
@@ -968,9 +977,10 @@ class DbtArtifactProcessor:
         self,
         node: ModelNode,
         has_facets: bool = False,
-    ) -> Dataset:
+    ) -> InputDataset:
         namespace, name, facets, _ = self.extract_dataset_data(node, None, has_facets)
-        return Dataset(name=name, namespace=namespace, facets=facets)
+        # inputFacets=None keeps the emitted JSON as before (no empty "inputFacets")
+        return InputDataset(name=name, namespace=namespace, facets=facets, inputFacets=None)
 
     def node_to_output_dataset(
         self,
