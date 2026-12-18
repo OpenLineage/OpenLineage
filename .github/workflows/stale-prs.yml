@@ -1,0 +1,52 @@
+# Copyright 2018-2026 contributors to the OpenLineage project
+# SPDX-License-Identifier: Apache-2.0
+
+name: "Mark stale pull requests"
+
+on:
+  schedule:
+    - cron: "30 1 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run in debug-only mode without modifying any PRs"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: stale-prs
+  cancel-in-progress: false
+
+jobs:
+  stale-prs:
+    name: Mark and close stale pull requests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mark stale pull requests
+        uses: actions/stale@v11
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          # Only process pull requests; leave issues untouched
+          days-before-issue-stale: -1
+          days-before-issue-close: -1
+          days-before-pr-stale: 30
+          days-before-pr-close: 15
+          stale-pr-label: "state:stale"
+          exempt-pr-labels: "kind:proposal,state:blocked,ol:2.0,spec:3.0"
+          exempt-draft-pr: false
+          remove-pr-stale-when-updated: true
+          operations-per-run: 100
+          debug-only: ${{ inputs.dry_run || false }}
+          stale-pr-message: >-
+            This pull request has been marked as stale because it has had no activity for over 30 days. It is marked for
+            automatic closure within 15 days if there is no further activity. Please comment or push an update to keep
+            it open (or add an exempt label such as `kind:proposal` or `state:blocked`).
+          close-pr-message: >-
+            This pull request has been closed due to 15 days of inactivity after being marked stale. Feel free to reopen
+            it (or open a new PR) anytime if you would like to continue working on it.
