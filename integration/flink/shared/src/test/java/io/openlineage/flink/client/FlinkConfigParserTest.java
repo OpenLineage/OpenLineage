@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.google.common.io.Resources;
 import io.openlineage.client.LineageCompatibility;
 import io.openlineage.client.transports.HttpConfig;
+import io.openlineage.client.transports.KafkaConfig;
 import io.openlineage.flink.config.FlinkConfigParser;
 import io.openlineage.flink.config.FlinkDatasetConfig;
 import io.openlineage.flink.config.FlinkDatasetKafkaConfig;
@@ -83,6 +84,53 @@ class FlinkConfigParserTest {
     assertThat(transportConfig.getAuth().getToken()).contains("some-api-key");
     assertEquals("some-header", transportConfig.getHeaders().get("testHeader"));
     assertEquals(HttpConfig.Compression.GZIP, transportConfig.getCompression());
+  }
+
+  @Test
+  void testKafkaTransportPreservesDottedPropertyKeys() {
+    configuration.set(transportTypeOption, "kafka");
+    configuration.setString("openlineage.transport.topicName", "lineage-events");
+    configuration.setString("openlineage.transport.properties.bootstrap.servers", "broker:9092");
+    configuration.setString("openlineage.transport.properties.security.protocol", "SASL_SSL");
+    String jaas =
+        "org.apache.kafka.common.security.scram.ScramLoginModule required "
+            + "username=\"lineage\" password=\"test-password\";";
+    configuration.setString("openlineage.transport.properties.sasl.jaas.config", jaas);
+    configuration.setString("openlineage.transport.properties.acks", "all");
+
+    KafkaConfig transportConfig =
+        (KafkaConfig) FlinkConfigParser.parse(configuration).getTransportConfig();
+
+    assertThat(transportConfig.getTopicName()).isEqualTo("lineage-events");
+    assertThat(transportConfig.getProperties())
+        .containsEntry("bootstrap.servers", "broker:9092")
+        .containsEntry("security.protocol", "SASL_SSL")
+        .containsEntry("sasl.jaas.config", jaas)
+        .containsEntry("acks", "all");
+  }
+
+  @Test
+  void testHttpTransportPreservesDottedHeaderKeys() {
+    configuration.set(transportTypeOption, "http");
+    configuration.set(urlOption, "http://some-url");
+    configuration.setString("openlineage.transport.headers.x.lineage.token", "header-value");
+
+    HttpConfig transportConfig =
+        (HttpConfig) FlinkConfigParser.parse(configuration).getTransportConfig();
+
+    assertThat(transportConfig.getHeaders()).containsEntry("x.lineage.token", "header-value");
+  }
+
+  @Test
+  void testHttpTransportPreservesDottedUrlParameterKeys() {
+    configuration.set(transportTypeOption, "http");
+    configuration.set(urlOption, "http://some-url");
+    configuration.setString("openlineage.transport.urlParams.lineage.source", "flink");
+
+    HttpConfig transportConfig =
+        (HttpConfig) FlinkConfigParser.parse(configuration).getTransportConfig();
+
+    assertThat(transportConfig.getUrlParams()).containsEntry("lineage.source", "flink");
   }
 
   @Test

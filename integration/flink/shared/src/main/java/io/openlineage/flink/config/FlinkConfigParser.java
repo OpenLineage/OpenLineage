@@ -122,17 +122,18 @@ public class FlinkConfigParser {
     if ("openlineage.flink.disableCheckpointTracking".equals(keyPath)) {
       return Arrays.asList("disableCheckpointTracking");
     }
+    String relativePath = keyPath.substring("openlineage.".length());
     Optional<String> propertyPath =
-        PROPERTIES_PREFIXES.stream().filter(keyPath::startsWith).findAny();
+        PROPERTIES_PREFIXES.stream().filter(relativePath::startsWith).findAny();
     List<String> pathKeys =
         propertyPath
             .map(
                 s -> {
                   List<String> path = new ArrayList<>(Arrays.asList(s.split("\\.")));
-                  path.add(keyPath.replaceFirst(s, ""));
+                  path.add(relativePath.substring(s.length()));
                   return path;
                 })
-            .orElseGet(() -> Arrays.asList(keyPath.replace("openlineage.", "").split("\\.")));
+            .orElseGet(() -> Arrays.asList(relativePath.split("\\.")));
     return pathKeys;
   }
 
