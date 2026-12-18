@@ -9,12 +9,13 @@ import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageVisito
 import io.openlineage.spark.agent.util.ReflectionUtils;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.api.OpenLineageContext;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.spark.sql.catalyst.expressions.Expression;
-import org.apache.spark.sql.catalyst.plans.logical.DeltaMergeIntoMatchedClause;
-import org.apache.spark.sql.catalyst.plans.logical.DeltaMergeIntoNotMatchedClause;
+import org.apache.spark.sql.catalyst.plans.logical.DeltaMergeIntoClause;
 import org.apache.spark.sql.delta.commands.MergeIntoCommand;
+import scala.collection.Seq;
 
 @Slf4j
 public class MergeIntoDelta24ColumnLineageVisitor
@@ -33,16 +34,15 @@ public class MergeIntoDelta24ColumnLineageVisitor
 
   @Override
   public Stream<Expression> getMergeActions(MergeIntoCommand mergeIntoCommand) {
-    return Stream.concat(
-        ScalaConversionUtils.<DeltaMergeIntoMatchedClause>fromSeq(mergeIntoCommand.matchedClauses())
-            .stream()
-            .flatMap(clause -> ScalaConversionUtils.<Expression>fromSeq(clause.actions()).stream()),
-        ScalaConversionUtils.<DeltaMergeIntoNotMatchedClause>fromSeq(
-                mergeIntoCommand
-                    .notMatchedClauses()) // DeltaMergeIntoNotMatchedClause class does not
-            // exist in earlier versions
-            .stream()
-            .flatMap(
-                clause -> ScalaConversionUtils.<Expression>fromSeq(clause.actions()).stream()));
+    return Stream.of(
+            actions(mergeIntoCommand.matchedClauses()),
+            actions(mergeIntoCommand.notMatchedClauses()),
+            actions(mergeIntoCommand.notMatchedBySourceClauses()))
+        .flatMap(Function.identity());
+  }
+
+  private static Stream<Expression> actions(Seq<? extends DeltaMergeIntoClause> clauses) {
+    return ScalaConversionUtils.fromSeq(clauses).stream()
+        .flatMap(clause -> ScalaConversionUtils.<Expression>fromSeq(clause.actions()).stream());
   }
 }

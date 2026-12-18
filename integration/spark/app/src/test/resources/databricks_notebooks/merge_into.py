@@ -22,24 +22,30 @@ spark.sql("DROP TABLE IF EXISTS test_db.events_{}".format(runtime_version))
 spark.sql("DROP TABLE IF EXISTS test_db.updates_{}".format(runtime_version))
 
 spark.sql(
-    "CREATE TABLE test_db.events_{} (event_id long, last_updated_at long) USING delta".format(runtime_version)
+    "CREATE TABLE test_db.events_{} (event_id long, last_updated_at long, label string) USING delta".format(
+        runtime_version
+    )
 )
 spark.sql(
-    "CREATE TABLE test_db.updates_{} (event_id long, updated_at long) USING delta".format(runtime_version)
+    "CREATE TABLE test_db.updates_{} (event_id long, updated_at long, name string) USING delta".format(
+        runtime_version
+    )
 )
 
-spark.sql("INSERT INTO test_db.events_{} VALUES (1, 1641290276);".format(runtime_version))
-spark.sql("INSERT INTO test_db.updates_{} VALUES (1, 1641290277);".format(runtime_version))
-spark.sql("INSERT INTO test_db.updates_{} VALUES (2, 1641290277);".format(runtime_version))
+spark.sql("INSERT INTO test_db.events_{} VALUES (1, 1641290276, 'a');".format(runtime_version))
+spark.sql("INSERT INTO test_db.updates_{} VALUES (1, 1641290277, 'b');".format(runtime_version))
+spark.sql("INSERT INTO test_db.updates_{} VALUES (2, 1641290277, 'c');".format(runtime_version))
 
 spark.sql(
     (
-        "MERGE INTO test_db.events_{} target USING test_db.updates_{} "
-        + " ON target.event_id = test_db.updates_{}.event_id"
-        + " WHEN MATCHED THEN UPDATE SET target.last_updated_at = test_db.updates_{}.updated_at"
-        + " WHEN NOT MATCHED THEN INSERT (event_id, last_updated_at) "
-        + "VALUES (event_id, updated_at)"
-    ).format(runtime_version, runtime_version, runtime_version, runtime_version)
+        "MERGE INTO test_db.events_{} target"
+        + " USING (SELECT event_id, updated_at, upper(name) AS name FROM test_db.updates_{}) source"
+        + " ON target.event_id = source.event_id"
+        + " WHEN MATCHED THEN UPDATE SET target.last_updated_at = source.updated_at,"
+        + " target.label = concat(source.name, '!')"
+        + " WHEN NOT MATCHED THEN INSERT (event_id, last_updated_at, label) "
+        + "VALUES (event_id, updated_at, name)"
+    ).format(runtime_version, runtime_version)
 )
 
 time.sleep(3)

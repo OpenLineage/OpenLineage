@@ -5,6 +5,7 @@
 
 package io.openlineage.spark34.agent.lifecycle.plan.column;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -15,13 +16,19 @@ import static org.mockito.Mockito.when;
 import io.openlineage.client.utils.TransformationInfo;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilder;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageContext;
+import io.openlineage.spark.agent.lifecycle.plan.column.Input;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark3.agent.lifecycle.plan.column.InputFieldsCollector;
-import io.openlineage.spark3.agent.lifecycle.plan.column.OutputFieldsCollector;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import org.apache.spark.sql.catalyst.expressions.Attribute;
 import org.apache.spark.sql.catalyst.expressions.AttributeReference;
+import org.apache.spark.sql.catalyst.expressions.Concat;
 import org.apache.spark.sql.catalyst.expressions.ExprId;
 import org.apache.spark.sql.catalyst.expressions.Expression;
 import org.apache.spark.sql.catalyst.plans.logical.DeltaMergeAction;
@@ -31,8 +38,11 @@ import org.apache.spark.sql.catalyst.plans.logical.DeltaMergeIntoNotMatchedClaus
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.delta.commands.MergeIntoCommand;
 import org.apache.spark.sql.delta.files.TahoeFileIndex;
+import org.apache.spark.sql.types.Metadata$;
+import org.apache.spark.sql.types.StringType$;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import scala.Option;
 
@@ -57,6 +67,7 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
   ExprId action2ExprId = mock(ExprId.class);
   final String DESCRIPTION_1 = "col_1";
   final String DESCRIPTION_2 = "col_2";
+  static final ExprId OUTPUT_EXPR_ID = ExprId.apply(100);
 
   @BeforeEach
   void setup() {
@@ -79,6 +90,7 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
     when(command.target()).thenReturn(target);
     when(command.matchedClauses()).thenReturn(ScalaConversionUtils.asScalaSeqEmpty());
     when(command.notMatchedClauses()).thenReturn(ScalaConversionUtils.asScalaSeqEmpty());
+    when(command.notMatchedBySourceClauses()).thenReturn(ScalaConversionUtils.asScalaSeqEmpty());
 
     try (MockedStatic mocked = mockStatic(InputFieldsCollector.class)) {
       visitor.collectInputs(clContext, command);
@@ -90,21 +102,19 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
   }
 
   @Test
-  @SuppressWarnings("PMD.JUnitTestsShouldIncludeAssert")
-  void testCollectOutputsIsCalled() {
-    LogicalPlan source = mock(LogicalPlan.class);
+  void testCollectOutputsGivesOutputColumnsExprIdsOfTheirOwn() {
+    AttributeReference column = attribute(DESCRIPTION_1, -1);
     LogicalPlan target = mock(LogicalPlan.class);
-
-    when(command.source()).thenReturn(source);
+    when(target.output())
+        .thenReturn(ScalaConversionUtils.<Attribute>fromList(Collections.singletonList(column)));
     when(command.target()).thenReturn(target);
 
-    try (MockedStatic mocked = mockStatic(OutputFieldsCollector.class)) {
-      visitor.collectOutputs(clContext, command);
-      mocked.verify(() -> OutputFieldsCollector.collect(clContext, source), times(0));
-      mocked.verify(() -> OutputFieldsCollector.collect(clContext, target), times(1));
-    }
-
+    visitor.collectOutputs(clContext, command);
     visitor.collectOutputs(clContext, mock(LogicalPlan.class));
+
+    ArgumentCaptor<ExprId> output = ArgumentCaptor.forClass(ExprId.class);
+    verify(builder, times(1)).addOutput(output.capture(), eq(DESCRIPTION_1));
+    assertThat(output.getValue()).isNotEqualTo(column.exprId());
   }
 
   @Test
@@ -157,5 +167,105 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
             eq(action2ExprId),
             eq(DESCRIPTION_2),
             eq(TransformationInfo.identity(DESCRIPTION_2)));
+  }
+
+  @Test
+  @SuppressWarnings("PMD.JUnitTestsShouldIncludeAssert")
+  void testCollectsDependenciesOfNonAttributeAssignments() {
+    AttributeReference target = attribute(DESCRIPTION_1, 1);
+    AttributeReference source = attribute(DESCRIPTION_1, 2);
+    MergeIntoCommand command = mergeUpdating(concat(target, source));
+
+    visitor.collectExpressionDependencies(clContext, command);
+
+    verify(builder, times(1))
+        .addDependency(
+            eq(OUTPUT_EXPR_ID),
+            eq(source.exprId()),
+            eq(DESCRIPTION_1),
+            eq(TransformationInfo.transformation("concat(col_1, col_1)")));
+    // the target column is read like the source column, although it is the one assigned
+    verify(builder, times(1))
+        .addDependency(
+            eq(OUTPUT_EXPR_ID),
+            eq(target.exprId()),
+            eq(DESCRIPTION_1),
+            eq(TransformationInfo.transformation("concat(col_1, col_1)")));
+  }
+
+  @Test
+  @SuppressWarnings("PMD.JUnitTestsShouldIncludeAssert")
+  void testCollectsDependenciesOfNotMatchedBySourceAssignments() {
+    AttributeReference target = attribute(DESCRIPTION_1, 1);
+    MergeIntoCommand command = mergeUpdating(concat(target));
+    DeltaMergeIntoNotMatchedBySourceClause clause =
+        mock(DeltaMergeIntoNotMatchedBySourceClause.class);
+    when(clause.actions())
+        .thenReturn(ScalaConversionUtils.<Expression>fromList(Collections.singletonList(action1)));
+    when(command.matchedClauses()).thenReturn(ScalaConversionUtils.asScalaSeqEmpty());
+    when(command.notMatchedBySourceClauses())
+        .thenReturn(
+            ScalaConversionUtils.<DeltaMergeIntoNotMatchedBySourceClause>fromList(
+                Collections.singletonList(clause)));
+
+    visitor.collectExpressionDependencies(clContext, command);
+
+    verify(builder, times(1))
+        .addDependency(
+            eq(OUTPUT_EXPR_ID),
+            eq(target.exprId()),
+            eq(DESCRIPTION_1),
+            eq(TransformationInfo.transformation("concat(col_1)")));
+  }
+
+  @Test
+  void testKeepsTargetInputsReadByNonAttributeAssignments() {
+    AttributeReference target = attribute(DESCRIPTION_1, 1);
+    AttributeReference source = attribute(DESCRIPTION_1, 2);
+    AttributeReference unused = attribute("unused", 3);
+    MergeIntoCommand command = mergeUpdating(concat(target, source));
+    Map<ExprId, Set<Input>> inputs = new HashMap<>();
+    inputs.put(target.exprId(), Collections.emptySet());
+    inputs.put(unused.exprId(), Collections.emptySet());
+    when(builder.getInputs()).thenReturn(inputs);
+
+    try (MockedStatic mocked = mockStatic(InputFieldsCollector.class)) {
+      visitor.collectInputs(clContext, command);
+    }
+
+    assertThat(inputs).containsOnlyKeys(target.exprId());
+  }
+
+  private MergeIntoCommand mergeUpdating(Expression value) {
+    when(action1.targetColNameParts())
+        .thenReturn(
+            ScalaConversionUtils.<String>fromList(Collections.singletonList(DESCRIPTION_1)));
+    when(action1.child()).thenReturn(value);
+    when(builder.getOutputExprIdByFieldName(DESCRIPTION_1)).thenReturn(Optional.of(OUTPUT_EXPR_ID));
+
+    LogicalPlan plan = mock(LogicalPlan.class);
+    when(command.source()).thenReturn(plan);
+    when(command.target()).thenReturn(plan);
+    when(command.matchedClauses())
+        .thenReturn(
+            ScalaConversionUtils.<DeltaMergeIntoMatchedClause>fromList(
+                Collections.singletonList(deltaMergeIntoMatchedClause)));
+    when(command.notMatchedClauses()).thenReturn(ScalaConversionUtils.asScalaSeqEmpty());
+    when(command.notMatchedBySourceClauses()).thenReturn(ScalaConversionUtils.asScalaSeqEmpty());
+    return command;
+  }
+
+  private static Expression concat(Expression... expressions) {
+    return new Concat(ScalaConversionUtils.fromList(Arrays.asList(expressions)));
+  }
+
+  private static AttributeReference attribute(String name, long exprId) {
+    return new AttributeReference(
+        name,
+        StringType$.MODULE$,
+        true,
+        Metadata$.MODULE$.empty(),
+        ExprId.apply(exprId),
+        ScalaConversionUtils.asScalaSeqEmpty());
   }
 }
