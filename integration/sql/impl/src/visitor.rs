@@ -38,7 +38,14 @@ impl Visit for With {
                 cte.alias.name.clone(),
             );
             context.push_frame();
-            cte.query.visit(context)?;
+            // A CTE defines its own output columns; it must not inherit an
+            // enclosing scalar-subquery alias as a column name, so suspend any
+            // inherited column context across its body.
+            let outer_column = context.column_context().clone();
+            context.set_column_context(None);
+            let visited = cte.query.visit(context);
+            context.set_column_context(outer_column);
+            visited?;
             if let Some(frame) = context.pop_frame() {
                 let table = context.table_meta(vec![cte.alias.name.clone()]);
                 context.collect_with_table(frame, table);
@@ -600,6 +607,13 @@ fn visit_from(from: &[TableWithJoins], context: &mut Context) -> Result<ContextF
         Ok(())
     }
 
+    // A table in FROM — including a derived table or nested join — defines its
+    // own columns and must not inherit an enclosing scalar-subquery alias as a
+    // column name. FROM is visited before this SELECT's projections set the
+    // column context, so suspend any inherited context across it.
+    let outer_column = context.column_context().clone();
+    context.set_column_context(None);
+
     context.push_frame();
     for table in from {
         visit_item(&table.relation, context)?;
@@ -610,6 +624,7 @@ fn visit_from(from: &[TableWithJoins], context: &mut Context) -> Result<ContextF
 
     let tables_frame = context.pop_frame().unwrap();
     context.collect_aliases(&tables_frame);
+    context.set_column_context(outer_column);
     Ok(tables_frame)
 }
 

@@ -129,3 +129,41 @@ fn test_scalar_subquery_keeps_alias() {
         ]
     );
 }
+
+#[test]
+fn test_scalar_subquery_with_derived_table_keeps_alias() {
+    // Regression for #5240: inheriting the scalar-subquery alias must not leak
+    // into a derived table nested inside that subquery's FROM clause. The
+    // derived table `sub` defines its own column `v`; only the scalar
+    // subquery's single output belongs to `max_v`, which traces back to b.v.
+    let output = test_sql(
+        "INSERT INTO t_out \
+         SELECT a.id, (SELECT max(sub.v) FROM (SELECT v FROM b) sub) AS max_v FROM a",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "id".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("a")),
+                    name: "id".to_string()
+                }]
+            },
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "max_v".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("b")),
+                    name: "v".to_string()
+                }]
+            },
+        ]
+    );
+}

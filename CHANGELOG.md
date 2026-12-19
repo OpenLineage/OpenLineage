@@ -4,7 +4,7 @@
 
 ### Fixed
 
-* **SQL: Keep a scalar subquery's alias in column lineage** [`#XXXX`](https://github.com/OpenLineage/OpenLineage/pull/XXXX) [@sshari94](https://github.com/sshari94)
+* **SQL: Keep a scalar subquery's alias in column lineage** [`#5282`](https://github.com/OpenLineage/OpenLineage/pull/5282) [@sshari94](https://github.com/sshari94)
   *A scalar subquery in the select list is now reported under its alias instead of a positional `_0` placeholder (#5240).*
 
 ## [1.56.0](https://github.com/OpenLineage/OpenLineage/compare/1.55.0...1.56.0)
@@ -143,11 +143,6 @@
   *Reports Kafka streaming inputs on Databricks, which uses the shaded `kafkashaded.org.apache.kafka.common.TopicPartition` class.*
 * **SQL: Keep CTE source tables as inputs when defaults are set** [`#5113`](https://github.com/OpenLineage/OpenLineage/pull/5113) [@mobuchowski](https://github.com/mobuchowski)
   *CTE source tables stay in the inputs when a default schema or database is set, or when a source table has the same name as a CTE.*
-
-### Fixed
-
-* **SQL: Keep a scalar subquery's alias in column lineage** [`#XXXX`](https://github.com/OpenLineage/OpenLineage/pull/XXXX) [@sshari94](https://github.com/sshari94)
-  *A scalar subquery in the select list is now reported under its alias instead of a positional `_0` placeholder (#5240).*
 
 ## [1.54.0](https://github.com/OpenLineage/OpenLineage/compare/1.53.0...1.54.0)
 
