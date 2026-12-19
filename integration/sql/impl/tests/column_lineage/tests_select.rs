@@ -92,3 +92,40 @@ fn test_parenthesized_union_arm_keeps_both_arms_column_lineage() {
     ancestors.sort();
     assert_eq!(ancestors, vec!["a@t1".to_string(), "a@t2".to_string()]);
 }
+
+#[test]
+fn test_scalar_subquery_keeps_alias() {
+    // Regression for #5240: a scalar subquery in the select list must report its
+    // single output column under the alias the statement gives it, not under a
+    // positional "_N" placeholder.
+    let output = test_sql(
+        "INSERT INTO t_out \
+         SELECT a.id, (SELECT max(b.v) FROM b WHERE b.id = a.id) AS max_v FROM a",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "id".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("a")),
+                    name: "id".to_string()
+                }]
+            },
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "max_v".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("b")),
+                    name: "v".to_string()
+                }]
+            },
+        ]
+    );
+}
