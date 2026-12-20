@@ -4,6 +4,59 @@
     "eventType": "START",
     "inputs": [],
     "job": {
+      "name": "default.jaffle_shop.raw_customers.build.seed",
+      "namespace": "job-namespace"
+    },
+    "outputs": [
+      {
+        "name": "default.raw_customers",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
+    "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt"
+  },
+  {
+    "eventTime": "{{ is_datetime(result) }}",
+    "eventType": "START",
+    "inputs": [],
+    "job": {
+      "name": "default.jaffle_shop.raw_orders.build.seed",
+      "namespace": "job-namespace"
+    },
+    "outputs": [
+      {
+        "name": "default.raw_orders",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
+    "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt"
+  },
+  {
+    "eventTime": "{{ is_datetime(result) }}",
+    "eventType": "START",
+    "inputs": [],
+    "job": {
+      "name": "default.jaffle_shop.raw_payments.build.seed",
+      "namespace": "job-namespace"
+    },
+    "outputs": [
+      {
+        "name": "default.raw_payments",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
+    "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt"
+  },
+  {
+    "eventTime": "{{ is_datetime(result) }}",
+    "eventType": "START",
+    "inputs": [
+      {
+        "name": "default.raw_customers",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
+    "job": {
       "facets": {
         "sql": {
           "query": "with source as (\n    select * from default.raw_customers\n\n),\n\nrenamed as (\n\n    select\n        id as customer_id,\n        first_name,\n        last_name\n\n    from source\n\n)\n\nselect * from renamed",
@@ -77,7 +130,12 @@
   {
     "eventTime": "{{ is_datetime(result) }}",
     "eventType": "START",
-    "inputs": [],
+    "inputs": [
+      {
+        "name": "default.raw_orders",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
     "job": {
       "facets": {
         "sql": {
@@ -156,7 +214,12 @@
   {
     "eventTime": "{{ is_datetime(result) }}",
     "eventType": "START",
-    "inputs": [],
+    "inputs": [
+      {
+        "name": "default.raw_payments",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
     "job": {
       "facets": {
         "sql": {
@@ -947,6 +1010,59 @@
     "eventType": "COMPLETE",
     "inputs": [],
     "job": {
+      "name": "default.jaffle_shop.raw_customers.build.seed",
+      "namespace": "job-namespace"
+    },
+    "outputs": [
+      {
+        "name": "default.raw_customers",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
+    "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt"
+  },
+  {
+    "eventTime": "{{ is_datetime(result) }}",
+    "eventType": "COMPLETE",
+    "inputs": [],
+    "job": {
+      "name": "default.jaffle_shop.raw_orders.build.seed",
+      "namespace": "job-namespace"
+    },
+    "outputs": [
+      {
+        "name": "default.raw_orders",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
+    "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt"
+  },
+  {
+    "eventTime": "{{ is_datetime(result) }}",
+    "eventType": "COMPLETE",
+    "inputs": [],
+    "job": {
+      "name": "default.jaffle_shop.raw_payments.build.seed",
+      "namespace": "job-namespace"
+    },
+    "outputs": [
+      {
+        "name": "default.raw_payments",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
+    "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt"
+  },
+  {
+    "eventTime": "{{ is_datetime(result) }}",
+    "eventType": "COMPLETE",
+    "inputs": [
+      {
+        "name": "default.raw_customers",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
+    "job": {
       "facets": {
         "sql": {
           "query": "with source as (\n    select * from default.raw_customers\n\n),\n\nrenamed as (\n\n    select\n        id as customer_id,\n        first_name,\n        last_name\n\n    from source\n\n)\n\nselect * from renamed",
@@ -1020,7 +1136,12 @@
   {
     "eventTime": "{{ is_datetime(result) }}",
     "eventType": "COMPLETE",
-    "inputs": [],
+    "inputs": [
+      {
+        "name": "default.raw_orders",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
     "job": {
       "facets": {
         "sql": {
@@ -1099,7 +1220,12 @@
   {
     "eventTime": "{{ is_datetime(result) }}",
     "eventType": "COMPLETE",
-    "inputs": [],
+    "inputs": [
+      {
+        "name": "default.raw_payments",
+        "namespace": "spark://localhost:10000"
+      }
+    ],
     "job": {
       "facets": {
         "sql": {
