@@ -148,8 +148,7 @@ class DatasetReducerTest {
     List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
 
     assertThat(reduceInputs).hasSize(2);
-    assertThat(reduceInputs)
-        .allSatisfy(d -> assertThat(d.getInputFacets().getSubset()).isNull());
+    assertThat(reduceInputs).allSatisfy(d -> assertThat(d.getInputFacets().getSubset()).isNull());
   }
 
   @Test
