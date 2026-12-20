@@ -21,7 +21,8 @@ public class FacetUtils {
         .dataQualityAssertions(facets.getDataQualityAssertions())
         .dataQualityMetrics(facets.getDataQualityMetrics())
         .inputStatistics(facets.getInputStatistics())
-        .icebergScanReport(facets.getIcebergScanReport());
+        .icebergScanReport(facets.getIcebergScanReport())
+        .subset(facets.getSubset());
 
     facets.getAdditionalProperties().forEach(builder::put);
 

@@ -90,6 +90,78 @@ class DatasetReducerTest {
   }
 
   @Test
+  void testExistingInputSubsetIsKeptWhenNothingMerges() {
+    inputs.clear();
+    inputs.add(
+        openLineage
+            .newInputDatasetBuilder()
+            .name("/data/table")
+            .namespace("namespace")
+            .facets(
+                openLineage
+                    .newDatasetFacetsBuilder()
+                    .schema(openLineage.newSchemaDatasetFacetBuilder().build())
+                    .build())
+            .inputFacets(
+                openLineage
+                    .newInputDatasetInputFacetsBuilder()
+                    .subset(
+                        openLineage
+                            .newInputSubsetInputDatasetFacetBuilder()
+                            .inputCondition(
+                                openLineage
+                                    .newLocationSubsetConditionBuilder()
+                                    .locations(List.of("/data/table/day=1"))
+                                    .build())
+                            .build())
+                    .build())
+            .build());
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(1);
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset()).isNotNull();
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset().getInputCondition().getLocations())
+        .containsExactly("/data/table/day=1");
+  }
+
+  @Test
+  void testExistingOutputSubsetIsKeptWhenNothingMerges() {
+    outputs.clear();
+    outputs.add(
+        openLineage
+            .newOutputDatasetBuilder()
+            .name("/data/table")
+            .namespace("namespace")
+            .facets(
+                openLineage
+                    .newDatasetFacetsBuilder()
+                    .schema(openLineage.newSchemaDatasetFacetBuilder().build())
+                    .build())
+            .outputFacets(
+                openLineage
+                    .newOutputDatasetOutputFacetsBuilder()
+                    .put(
+                        "subset",
+                        openLineage
+                            .newOutputSubsetOutputDatasetFacetBuilder()
+                            .outputCondition(
+                                openLineage
+                                    .newLocationSubsetConditionBuilder()
+                                    .locations(List.of("/data/table/day=1"))
+                                    .build())
+                            .build())
+                    .build())
+            .build());
+
+    List<OutputDataset> reduceOutputs = reducer.reduceOutputs(outputs);
+
+    assertThat(reduceOutputs).hasSize(1);
+    assertThat(reduceOutputs.get(0).getOutputFacets().getAdditionalProperties())
+        .containsKey("subset");
+  }
+
+  @Test
   void testWholeDatasetInOtherNamespaceDoesNotSuppressSubset() {
     inputs.clear();
     inputs.add(inputFactory("ns1", "/data/table/day=1"));
@@ -100,7 +172,7 @@ class DatasetReducerTest {
     assertThat(reduceInputs).hasSize(2);
     assertThat(
             reduceInputs.stream()
-                .filter(d -> d.getNamespace().equals("ns1"))
+                .filter(d -> "ns1".equals(d.getNamespace()))
                 .findFirst()
                 .get()
                 .getInputFacets()
@@ -108,7 +180,7 @@ class DatasetReducerTest {
         .isNotNull();
     assertThat(
             reduceInputs.stream()
-                .filter(d -> d.getNamespace().equals("ns2"))
+                .filter(d -> "ns2".equals(d.getNamespace()))
                 .findFirst()
                 .get()
                 .getInputFacets()
@@ -128,7 +200,7 @@ class DatasetReducerTest {
     assertThat(reduceInputs).hasSize(2);
     assertThat(
             reduceInputs.stream()
-                .filter(d -> d.getNamespace().equals("ns2"))
+                .filter(d -> "ns2".equals(d.getNamespace()))
                 .findFirst()
                 .get()
                 .getInputFacets()
