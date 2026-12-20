@@ -29,7 +29,8 @@ import lombok.Getter;
  * <p>A reduce operation returns a single dataset with a trimmed name of the reduced datasets and
  * all the facets of the reduced datasets. Additionally, a returned dataset is enriched with a
  * subset definition facet containing non-trimmed dataset names of all the datasets that were
- * reduced.
+ * reduced. If one of the reduced datasets already has the trimmed name, the whole dataset was
+ * accessed, so no subset facet is emitted.
  *
  * <p>Reduce on a single dataset, with dataset name that can't be trimmed, results in an unmodified
  * dataset. Reduce on a single dataset, with dataset name that can be trimmed, returns a dataset
@@ -40,6 +41,9 @@ class ReducedDataset {
 
   @Getter private final String trimmedDatasetName;
   @Getter private final List<String> nonTrimmedNames;
+  // True when a merged dataset already had the trimmed name, meaning the whole
+  // dataset was accessed and no subset facet should be emitted.
+  @Getter private boolean containsWholeDataset;
   @Getter private final Dataset dataset;
   private final Collection<DatasetNameTrimmer> trimmers;
 
@@ -57,6 +61,8 @@ class ReducedDataset {
     if (!Objects.equals(trimmedDatasetName, dataset.getName())) {
       // reduced names are different from trimmed name -> add it
       this.nonTrimmedNames.add(dataset.getName());
+    } else {
+      this.containsWholeDataset = true;
     }
     this.dataset = dataset;
   }
@@ -82,6 +88,7 @@ class ReducedDataset {
 
     // non-trimmed names
     nonTrimmedNames.addAll(other.nonTrimmedNames);
+    containsWholeDataset = containsWholeDataset || other.containsWholeDataset;
     return Optional.of(this);
   }
 

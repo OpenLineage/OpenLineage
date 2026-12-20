@@ -72,7 +72,7 @@ public class DatasetReducer {
               InputDataset source = (InputDataset) r.getDataset();
               InputDatasetInputFacetsBuilder facetsBuilder =
                   FacetUtils.toBuilder(openLineage, source.getInputFacets());
-              if (!r.getNonTrimmedNames().isEmpty()) {
+              if (!r.isContainsWholeDataset() && !r.getNonTrimmedNames().isEmpty()) {
                 facetsBuilder.subset(
                     openLineage
                         .newInputSubsetInputDatasetFacetBuilder()
@@ -119,7 +119,7 @@ public class DatasetReducer {
               OutputDataset source = (OutputDataset) r.getDataset();
               OutputDatasetOutputFacetsBuilder facetsBuilder =
                   FacetUtils.toBuilder(openLineage, source.getOutputFacets());
-              if (!r.getNonTrimmedNames().isEmpty()) {
+              if (!r.isContainsWholeDataset() && !r.getNonTrimmedNames().isEmpty()) {
                 facetsBuilder.put(
                     "subset",
                     openLineage

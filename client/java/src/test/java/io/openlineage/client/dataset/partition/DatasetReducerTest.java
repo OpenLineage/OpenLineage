@@ -63,6 +63,33 @@ class DatasetReducerTest {
   }
 
   @Test
+  void testWholeDatasetMergedWithPartitionHasNoSubset() {
+    inputs.clear();
+    inputs.add(inputFactory("/data/table"));
+    inputs.add(inputFactory("/data/table/day=1"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(1);
+    assertThat(reduceInputs.get(0).getName()).isEqualTo("/data/table");
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset()).isNull();
+  }
+
+  @Test
+  void testWholeOutputDatasetMergedWithPartitionHasNoSubset() {
+    outputs.clear();
+    outputs.add(outputFactory("/data/table/day=1"));
+    outputs.add(outputFactory("/data/table"));
+
+    List<OutputDataset> reduceOutputs = reducer.reduceOutputs(outputs);
+
+    assertThat(reduceOutputs).hasSize(1);
+    assertThat(reduceOutputs.get(0).getName()).isEqualTo("/data/table");
+    assertThat(reduceOutputs.get(0).getOutputFacets().getAdditionalProperties())
+        .doesNotContainKey("subset");
+  }
+
+  @Test
   void testTrimLooseDateDetected() {
     inputs.add(inputFactory("/tmp/some/tested-path/20250721/20250722T901Z/key=value"));
     inputs.add(inputFactory("/tmp/some/tested-path/20250720/20250721T901Z/key=value"));

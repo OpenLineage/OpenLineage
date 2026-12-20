@@ -103,6 +103,17 @@ class TestReduceInputs:
         assert result[0].name == "/data/table"
         self.assert_does_not_have_input_subset(result[0])
 
+    def test_whole_dataset_merged_with_partition_has_no_subset(self):
+        for datasets in (
+            ["/data/table", "/data/table/day=1"],
+            ["/data/table/day=1", "/data/table"],
+        ):
+            result = _reducer().reduce_inputs([InputDataset(namespace="ns", name=name) for name in datasets])
+
+            assert len(result) == 1
+            assert result[0].name == "/data/table"
+            self.assert_does_not_have_input_subset(result[0])
+
     def test_name_is_trimmed_even_when_not_reducing(self):
         result = _reducer().reduce_inputs([InputDataset(namespace="ns", name="/data/table/day=1")])
 
@@ -367,6 +378,18 @@ class TestReduceOutputs:
         result = _reducer().reduce_outputs(
             [
                 OutputDataset(namespace="ns", name="/data/table"),
+                OutputDataset(namespace="ns", name="/data/table"),
+            ]
+        )
+
+        assert len(result) == 1
+        assert result[0].name == "/data/table"
+        self.assert_does_not_have_output_subset(result[0])
+
+    def test_whole_dataset_merged_with_partition_has_no_subset(self):
+        result = _reducer().reduce_outputs(
+            [
+                OutputDataset(namespace="ns", name="/data/table/day=1"),
                 OutputDataset(namespace="ns", name="/data/table"),
             ]
         )

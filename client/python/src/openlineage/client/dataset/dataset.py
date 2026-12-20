@@ -88,9 +88,12 @@ class ReducedDataset:
     dataset: Dataset
     original_names: set[str]
     dataset_type: Literal["input", "output"]
+    # True when a merged dataset already had the trimmed name, meaning the
+    # whole dataset was accessed and no subset facet should be emitted.
+    contains_whole_dataset: bool = False
 
     def as_dataset(self) -> Dataset:
-        if not self.original_names:
+        if self.contains_whole_dataset or not self.original_names:
             return self.dataset
 
         dataset = copy.copy(self.dataset)
@@ -165,12 +168,15 @@ class DatasetReducer:
             if reduced:
                 if name_was_trimmed:
                     reduced.original_names.add(original_name)
+                else:
+                    reduced.contains_whole_dataset = True
             else:
                 reduced_datasets.append(
                     ReducedDataset(
                         dataset=ds,
                         original_names={original_name} if name_was_trimmed else set(),
                         dataset_type=dataset_type,
+                        contains_whole_dataset=not name_was_trimmed,
                     )
                 )
 
