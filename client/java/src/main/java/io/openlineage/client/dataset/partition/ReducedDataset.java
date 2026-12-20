@@ -30,7 +30,8 @@ import lombok.Getter;
  * all the facets of the reduced datasets. Additionally, a returned dataset is enriched with a
  * subset definition facet containing non-trimmed dataset names of all the datasets that were
  * reduced. If one of the reduced datasets already has the trimmed name, the whole dataset was
- * accessed, so no subset facet is emitted.
+ * accessed, so no generated subset facet is added; a subset facet already present on the reduced
+ * datasets, which must be identical for them to be reduced, is kept unchanged.
  *
  * <p>Reduce on a single dataset, with dataset name that can't be trimmed, results in an unmodified
  * dataset. Reduce on a single dataset, with dataset name that can be trimmed, returns a dataset
@@ -42,7 +43,7 @@ class ReducedDataset {
   @Getter private final String trimmedDatasetName;
   @Getter private final List<String> nonTrimmedNames;
   // True when a merged dataset already had the trimmed name, meaning the whole
-  // dataset was accessed and no subset facet should be emitted.
+  // dataset was accessed and no generated subset facet should be added.
   @Getter private boolean containsWholeDataset;
   @Getter private final Dataset dataset;
   private final Collection<DatasetNameTrimmer> trimmers;

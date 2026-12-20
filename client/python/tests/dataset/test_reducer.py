@@ -64,6 +64,24 @@ def _reducer(**kwargs) -> DatasetReducer:
     return DatasetReducer(DatasetConfig(**kwargs))
 
 
+def _input_with_producer_subset(name: str, locations: list[str] | None = None) -> InputDataset:
+    subset = base_subset_dataset.InputSubsetInputDatasetFacet(
+        inputCondition=base_subset_dataset.LocationSubsetCondition(
+            locations=locations or ["/data/table/day=1"]
+        )
+    )
+    return InputDataset(namespace="ns", name=name, inputFacets={"subset": subset})
+
+
+def _output_with_producer_subset(name: str, locations: list[str] | None = None) -> OutputDataset:
+    subset = base_subset_dataset.OutputSubsetOutputDatasetFacet(
+        outputCondition=base_subset_dataset.LocationSubsetCondition(
+            locations=locations or ["/data/table/day=1"]
+        )
+    )
+    return OutputDataset(namespace="ns", name=name, outputFacets={"subset": subset})
+
+
 class TestReduceInputs:
     def test_different_datasets_left_unchanged(self):
         result = _reducer().reduce_inputs(
@@ -138,6 +156,64 @@ class TestReduceInputs:
 
         assert len(result) == 1
         self.assert_has_input_subset_locations(result[0], ["/data/table/day=1"])
+
+    def test_identical_producer_subset_kept_when_whole_merged_with_partition(self):
+        # Merging requires equal facets, so both datasets carry the same producer
+        # subset; only the generated subset is suppressed for a whole dataset.
+        for datasets in (
+            ["/data/table", "/data/table/day=2"],
+            ["/data/table/day=2", "/data/table"],
+        ):
+            result = _reducer().reduce_inputs([_input_with_producer_subset(name) for name in datasets])
+
+            assert len(result) == 1
+            assert result[0].name == "/data/table"
+            self.assert_has_input_subset_locations(result[0], ["/data/table/day=1"])
+
+    def test_identical_producer_subset_kept_when_whole_datasets_merge(self):
+        result = _reducer().reduce_inputs(
+            [_input_with_producer_subset("/data/table"), _input_with_producer_subset("/data/table")]
+        )
+
+        assert len(result) == 1
+        self.assert_has_input_subset_locations(result[0], ["/data/table/day=1"])
+
+    def test_non_location_producer_subset_kept_when_whole_merged_with_partition(self):
+        condition = base_subset_dataset.PartitionSubsetCondition(
+            partitions=[base_subset_dataset.Partition(dimensions={"day": "1"})]
+        )
+        subset = base_subset_dataset.InputSubsetInputDatasetFacet(inputCondition=condition)
+
+        result = _reducer().reduce_inputs(
+            [
+                InputDataset(namespace="ns", name="/data/table", inputFacets={"subset": subset}),
+                InputDataset(namespace="ns", name="/data/table/day=2", inputFacets={"subset": subset}),
+            ]
+        )
+
+        assert len(result) == 1
+        assert result[0].inputFacets["subset"].inputCondition == condition
+
+    def test_different_producer_subsets_are_not_reduced(self):
+        result = _reducer().reduce_inputs(
+            [
+                _input_with_producer_subset("/data/table"),
+                _input_with_producer_subset("/data/table/day=2", ["/data/table/day=5"]),
+            ]
+        )
+
+        assert len(result) == 2
+
+    def test_generated_subset_replaces_producer_subset_when_only_partitions_merge(self):
+        result = _reducer().reduce_inputs(
+            [
+                _input_with_producer_subset("/data/table/day=2"),
+                _input_with_producer_subset("/data/table/day=3"),
+            ]
+        )
+
+        assert len(result) == 1
+        self.assert_has_input_subset_locations(result[0], ["/data/table/day=2", "/data/table/day=3"])
 
     def test_name_is_trimmed_even_when_not_reducing(self):
         result = _reducer().reduce_inputs([InputDataset(namespace="ns", name="/data/table/day=1")])
@@ -422,6 +498,41 @@ class TestReduceOutputs:
         assert len(result) == 1
         assert result[0].name == "/data/table"
         self.assert_does_not_have_output_subset(result[0])
+
+    def test_existing_output_subset_is_kept_when_nothing_merges(self):
+        result = _reducer().reduce_outputs([_output_with_producer_subset("/data/table")])
+
+        assert len(result) == 1
+        self.assert_has_output_subset_locations(result[0], ["/data/table/day=1"])
+
+    def test_identical_producer_subset_kept_when_whole_merged_with_partition(self):
+        for datasets in (
+            ["/data/table", "/data/table/day=2"],
+            ["/data/table/day=2", "/data/table"],
+        ):
+            result = _reducer().reduce_outputs([_output_with_producer_subset(name) for name in datasets])
+
+            assert len(result) == 1
+            assert result[0].name == "/data/table"
+            self.assert_has_output_subset_locations(result[0], ["/data/table/day=1"])
+
+    def test_identical_producer_subset_kept_when_whole_datasets_merge(self):
+        result = _reducer().reduce_outputs(
+            [_output_with_producer_subset("/data/table"), _output_with_producer_subset("/data/table")]
+        )
+
+        assert len(result) == 1
+        self.assert_has_output_subset_locations(result[0], ["/data/table/day=1"])
+
+    def test_different_producer_subsets_are_not_reduced(self):
+        result = _reducer().reduce_outputs(
+            [
+                _output_with_producer_subset("/data/table"),
+                _output_with_producer_subset("/data/table/day=2", ["/data/table/day=5"]),
+            ]
+        )
+
+        assert len(result) == 2
 
     def test_name_is_trimmed_even_when_not_reducing(self):
         result = _reducer().reduce_outputs(

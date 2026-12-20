@@ -89,7 +89,8 @@ class ReducedDataset:
     original_names: set[str]
     dataset_type: Literal["input", "output"]
     # True when a merged dataset already had the trimmed name, meaning the
-    # whole dataset was accessed and no subset facet should be emitted.
+    # whole dataset was accessed and no generated subset facet should be added.
+    # A producer subset facet, identical on all merged datasets, is kept.
     contains_whole_dataset: bool = False
 
     def as_dataset(self) -> Dataset:
