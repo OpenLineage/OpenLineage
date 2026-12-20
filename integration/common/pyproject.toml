@@ -62,7 +62,7 @@ dev = [
     "pandas",
     "jinja2",
     "python-dateutil",
-    "ty==1.0.0",
+    "ty==1.4.0",
     "types-python-dateutil",
     "types-PyYAML",
     "ruff"
@@ -83,7 +83,7 @@ dev_no_parser = [
     "pandas",
     "jinja2",
     "python-dateutil",
-    "ty==1.0.0",
+    "ty==1.4.0",
     "types-python-dateutil",
     "types-PyYAML",
 ]
