@@ -22,9 +22,9 @@ ext {
 }
 
 dependencies {
-    implementation('com.google.cloud:google-cloud-storage:2.80.0')
+    implementation('com.google.cloud:google-cloud-storage:2.81.0')
 
-    testImplementation('com.google.cloud:google-cloud-nio:0.144.0')
+    testImplementation('com.google.cloud:google-cloud-nio:0.145.0')
 }
 
 shadowJar {

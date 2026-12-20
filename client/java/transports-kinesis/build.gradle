@@ -22,9 +22,9 @@ ext {
 }
 
 dependencies {
-    implementation("software.amazon.kinesis:amazon-kinesis-producer:1.1.1")
-    implementation("software.amazon.awssdk:sts:2.60.0")
-    implementation("software.amazon.awssdk:auth:2.60.0")
+    implementation("software.amazon.kinesis:amazon-kinesis-producer:1.1.2")
+    implementation("software.amazon.awssdk:sts:2.60.4")
+    implementation("software.amazon.awssdk:auth:2.60.4")
 }
 
 apply from: '../transports.build.gradle'

@@ -54,7 +54,7 @@ repositories {
 
 ext {
     assertjVersion = '3.27.7'
-    jacksonVersion = "2.23.0"
+    jacksonVersion = "2.23.1"
     junit5Version = '5.13.4'
     lombokVersion = '1.18.48'
     mockitoVersion = '5.25.0'
@@ -77,7 +77,7 @@ dependencies {
     implementation "com.fasterxml.jackson.datatype:jackson-datatype-jsr310"
     implementation "com.fasterxml.jackson.module:jackson-module-blackbird"
     implementation 'org.apache.commons:commons-lang3:3.22.0'
-    implementation 'org.apache.httpcomponents.client5:httpclient5:5.6.5'
+    implementation 'org.apache.httpcomponents.client5:httpclient5:5.6.6'
     implementation 'commons-logging:commons-logging:1.4.0'
     implementation 'org.slf4j:slf4j-api:1.7.36'
     implementation "io.micrometer:micrometer-core:${micrometerVersion}"
