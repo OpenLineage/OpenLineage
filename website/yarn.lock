@@ -240,14 +240,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@argos-ci/api-client@npm:0.39.1":
-  version: 0.39.1
-  resolution: "@argos-ci/api-client@npm:0.39.1"
+"@argos-ci/api-client@npm:0.40.0":
+  version: 0.40.0
+  resolution: "@argos-ci/api-client@npm:0.40.0"
   dependencies:
     debug: "npm:^4.4.3"
     openapi-fetch: "npm:^0.17.0"
     p-retry: "npm:^9.0.0"
-  checksum: 10c0/88a9f65ca47c196bfd516e6460fb9bc86734980a070f94688bee243177d0a9f68c9620ccd05a7ab57ccae5ad3f46a6e1976c71dcbd9941ef528625467c1a95c8
+  checksum: 10c0/91c5f456fcac035d596ebf9aec0f8980009593de181da0f7c0e589305fb57e5eec9e16343620896f7da2c2a525e3936b47fa8e5965049723385d2c065beb841d
   languageName: node
   linkType: hard
 
@@ -258,27 +258,27 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@argos-ci/cli@npm:^7.1.0":
-  version: 7.1.0
-  resolution: "@argos-ci/cli@npm:7.1.0"
+"@argos-ci/cli@npm:^7.2.0":
+  version: 7.2.0
+  resolution: "@argos-ci/cli@npm:7.2.0"
   dependencies:
-    "@argos-ci/api-client": "npm:0.39.1"
-    "@argos-ci/core": "npm:7.1.0"
+    "@argos-ci/api-client": "npm:0.40.0"
+    "@argos-ci/core": "npm:7.1.1"
     "@vercel/detect-agent": "npm:^1.2.7"
     commander: "npm:^15.1.0"
     open: "npm:^11.0.4"
     ora: "npm:^10.0.0"
   bin:
     argos: bin/argos-cli.js
-  checksum: 10c0/bb797128588eb43594bd6a53a5f0edd74221a2c25b1c7f1efb0e87d43aa056611172c0d4ba2950e2cded31f311277eb7587ca10ca61bf527dab619bb590d9403
+  checksum: 10c0/45f1ad943f6c99febcefedc534c3d6447534e0555caffb3a1eb0fa6433882d1d1e94e1c3aef781f6e42c9c278c24886fcf1a40c3ac786b334117d485da212302
   languageName: node
   linkType: hard
 
-"@argos-ci/core@npm:7.1.0":
-  version: 7.1.0
-  resolution: "@argos-ci/core@npm:7.1.0"
+"@argos-ci/core@npm:7.1.1":
+  version: 7.1.1
+  resolution: "@argos-ci/core@npm:7.1.1"
   dependencies:
-    "@argos-ci/api-client": "npm:0.39.1"
+    "@argos-ci/api-client": "npm:0.40.0"
     "@argos-ci/util": "npm:5.0.0"
     convict: "npm:^6.2.5"
     debug: "npm:^4.4.3"
@@ -287,20 +287,20 @@ __metadata:
     p-retry: "npm:^9.0.0"
     sharp: "npm:^0.35.6"
     tmp: "npm:^0.2.7"
-  checksum: 10c0/f3351b921b7dceb99ca54c97bdbebd9e7ac63b9c28b25e69226dd26ec39bb5170227fe0f9a88f4dfa41ea29d4fec60d96c032814bf14cd99bae19aef7d878a5f
+  checksum: 10c0/d66c49fa20f9f3f05a8fcf3cf76168bdf82bf3bfa5dd9f7965d8f75a5db997492fec5430606d8d06ad091c24edd9992643454ffebde723d5ed2912b7a61ba089
   languageName: node
   linkType: hard
 
-"@argos-ci/playwright@npm:^8.0.2":
-  version: 8.0.2
-  resolution: "@argos-ci/playwright@npm:8.0.2"
+"@argos-ci/playwright@npm:^8.0.3":
+  version: 8.0.3
+  resolution: "@argos-ci/playwright@npm:8.0.3"
   dependencies:
     "@argos-ci/browser": "npm:6.6.1"
-    "@argos-ci/core": "npm:7.1.0"
+    "@argos-ci/core": "npm:7.1.1"
     "@argos-ci/util": "npm:5.0.0"
     chalk: "npm:^6.0.1"
     debug: "npm:^4.4.3"
-  checksum: 10c0/92b77955671120fea6e023b786764f48b6b599cee86ec96bcbafceda02021e2b1826d2afb3d74532a31c8895a0a7143ab7058ab05c6dc546101e6df24b10fb1f
+  checksum: 10c0/5a44b69fd71fd281a1bdc653b986fbdafb4262da086ccb6719860cbc1adc840b1337c13356d2edc73177b5a6fbcee7041589c059e7ce4a7162ddb987807fefbe
   languageName: node
   linkType: hard
 
@@ -1706,10 +1706,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@babel/runtime@npm:^8.1.5":
-  version: 8.1.5
-  resolution: "@babel/runtime@npm:8.1.5"
-  checksum: 10c0/103d54f09541293cf5ab83e430effd53bea6fcd50fe8272d4dc8e7face57c30a4f432cdb94e0068b2b8fc6332c0e80518e4f35fc8688b750356daaec038a64ab
+"@babel/runtime@npm:^8.1.7":
+  version: 8.1.7
+  resolution: "@babel/runtime@npm:8.1.7"
+  checksum: 10c0/d09b74578295484955c63dd9fd24bc856d297ed960069df009cbcf3158c4f7c56ff0b9d4bdfecb157f1a9cb988d12fc9f9fa973adf7e8111779b40437f0d89c7
   languageName: node
   linkType: hard
 
@@ -3242,10 +3242,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@fontsource/roboto@npm:^5.3.0":
-  version: 5.3.0
-  resolution: "@fontsource/roboto@npm:5.3.0"
-  checksum: 10c0/68420d2c669ba05f0ea466343151c6d2efff85b05cedbf0f990c58635d86035cae5e7c4904db9abc7b9fd21c5ad179788243ec9dff0c30dfab90679ae2d226f9
+"@fontsource/roboto@npm:^5.3.1":
+  version: 5.3.1
+  resolution: "@fontsource/roboto@npm:5.3.1"
+  checksum: 10c0/f16d810cf234b42fe5de8663bb81bb4629b7714d6dd9fdb6ce1e363645b2a419eb52ae3a18e526248f979845a11e306610dc575a0e4e04b8bc6eabac91954d46
   languageName: node
   linkType: hard
 
@@ -4080,14 +4080,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@playwright/test@npm:^1.65.2":
-  version: 1.65.2
-  resolution: "@playwright/test@npm:1.65.2"
+"@playwright/test@npm:^1.66.0":
+  version: 1.66.0
+  resolution: "@playwright/test@npm:1.66.0"
   dependencies:
-    playwright: "npm:1.65.2"
+    playwright: "npm:1.66.0"
   bin:
     playwright: cli.js
-  checksum: 10c0/2f81480327d251b20bc25c5cf2893cc7811f8247fbfde1c72ab5c4ae8ac18a206131c125563ca84dbd6eb363f11ea6cf0e199740d62b776ceee66f2c93c01676
+  checksum: 10c0/506a1a4d4edced164783399aa92238cd71bca78ad8d420f29c2cdb4708ca670709e87f3ba31902fb9fc018060170d3fb0afc3e809531295cbdb92812ad853433
   languageName: node
   linkType: hard
 
@@ -5308,9 +5308,9 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "argos@workspace:argos"
   dependencies:
-    "@argos-ci/cli": "npm:^7.1.0"
-    "@argos-ci/playwright": "npm:^8.0.2"
-    "@playwright/test": "npm:^1.65.2"
+    "@argos-ci/cli": "npm:^7.2.0"
+    "@argos-ci/playwright": "npm:^8.0.3"
+    "@playwright/test": "npm:^1.66.0"
     cheerio: "npm:^1.2.0"
   languageName: unknown
   linkType: soft
@@ -6961,7 +6961,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "docs@workspace:."
   dependencies:
-    "@babel/runtime": "npm:^8.1.5"
+    "@babel/runtime": "npm:^8.1.7"
     "@docusaurus/core": "npm:^3.10.2"
     "@docusaurus/module-type-aliases": "npm:^3.10.2"
     "@docusaurus/plugin-client-redirects": "npm:^3.10.2"
@@ -6971,7 +6971,7 @@ __metadata:
     "@docusaurus/theme-common": "npm:^3.10.2"
     "@emotion/react": "npm:^11.13.3"
     "@emotion/styled": "npm:^11.13.0"
-    "@fontsource/roboto": "npm:^5.3.0"
+    "@fontsource/roboto": "npm:^5.3.1"
     "@mdx-js/mdx": "npm:^3.1.0"
     "@mdx-js/react": "npm:^3.1.0"
     "@mui/icons-material": "npm:^5.14.19"
@@ -6983,8 +6983,8 @@ __metadata:
     docusaurus-lunr-search: "npm:^3.5.0"
     lodash: "npm:^4.18.1"
     lunr: "npm:^2.3.9"
-    motion: "npm:^15.0.1"
-    postcss: "npm:^8.5.33"
+    motion: "npm:^15.0.2"
+    postcss: "npm:^8.5.35"
     prism-react-renderer: "npm:^2.4.0"
     react: "npm:^18.3.1"
     react-dom: "npm:^18.3.1"
@@ -7806,11 +7806,11 @@ __metadata:
   languageName: node
   linkType: hard
 
-"framer-motion@npm:15.0.1":
-  version: 15.0.1
-  resolution: "framer-motion@npm:15.0.1"
+"framer-motion@npm:15.0.2":
+  version: 15.0.2
+  resolution: "framer-motion@npm:15.0.2"
   dependencies:
-    motion-dom: "npm:15.0.1"
+    motion-dom: "npm:15.0.2"
     motion-utils: "npm:15.0.0"
   peerDependencies:
     react: ^18.0.0 || ^19.0.0
@@ -7823,7 +7823,7 @@ __metadata:
       optional: true
     remix:
       optional: true
-  checksum: 10c0/57a743e9ff378d516f5f624c4c0a3766e75503991a65ebe50c94606a5909fa6293f30b0f2e78407cfc902ddaef1710df26d554ab4c9286b4c7526155a6733607
+  checksum: 10c0/49f42a6e2d4a21b295c1d9198732e44de78477cc9b3c8371ae247ff5dffe3ecbe9ae985c8730d30b4e04f23d2639761a1a4f888d5b25b5eae1c7fbb8fa87cb41
   languageName: node
   linkType: hard
 
@@ -10681,12 +10681,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"motion-dom@npm:15.0.1":
-  version: 15.0.1
-  resolution: "motion-dom@npm:15.0.1"
+"motion-dom@npm:15.0.2":
+  version: 15.0.2
+  resolution: "motion-dom@npm:15.0.2"
   dependencies:
     motion-utils: "npm:15.0.0"
-  checksum: 10c0/c1c0fbe53082a7132a5004d4726c231282dce83be34e168ddc1a03aaffc4974dac21ea452d0ba3e99c06a541e5458a39e45fe5e5ae2c3375bb4bc58755424151
+  checksum: 10c0/aed1e1e8056df355b02e11a50d2fb2319101eae518c3f85d3cc8fd7f511a6b235dea35ac1c5d6ec3189c6770ffb7a0691770d477874354e161e3e96f4ea111e5
   languageName: node
   linkType: hard
 
@@ -10697,11 +10697,11 @@ __metadata:
   languageName: node
   linkType: hard
 
-"motion@npm:^15.0.1":
-  version: 15.0.1
-  resolution: "motion@npm:15.0.1"
+"motion@npm:^15.0.2":
+  version: 15.0.2
+  resolution: "motion@npm:15.0.2"
   dependencies:
-    framer-motion: "npm:15.0.1"
+    framer-motion: "npm:15.0.2"
   peerDependencies:
     react: ^18.0.0 || ^19.0.0
     react-dom: ^18.0.0 || ^19.0.0
@@ -10713,7 +10713,7 @@ __metadata:
       optional: true
     remix:
       optional: true
-  checksum: 10c0/75ff3f3faa3942e80b0c899bc6d0213b84a9d9cbad36d16c3238ea4f3b03386918e5c3ea2c8505b1da0a1ef962013eeef7b93e693fb2a72bdac18ff92399c65a
+  checksum: 10c0/11fe290e2af7c51827faa93695d9375a48aa1bbe614e34251f3dbcead9cbcff464003f66372921c7fbcf9ba1b7c27f5b9cc821bbef44d4411169ca89920755d6
   languageName: node
   linkType: hard
 
@@ -11425,23 +11425,23 @@ __metadata:
   languageName: node
   linkType: hard
 
-"playwright-core@npm:1.65.2":
-  version: 1.65.2
-  resolution: "playwright-core@npm:1.65.2"
+"playwright-core@npm:1.66.0":
+  version: 1.66.0
+  resolution: "playwright-core@npm:1.66.0"
   bin:
     playwright-core: cli.js
-  checksum: 10c0/046623f10fcc617d85c363e0d5279bac2dba6929fe168c9ef468ca9a19acded9bb9dcb3281750820446ca2c247d89bcb224e2e6fc522187079d177e0ecf94fef
+  checksum: 10c0/10db7b6261ce140aed0be988c7d461e7c07b3d280f3a1c8b2c08c9fc8adb95ac3b4a211c6a43be1b84f2f373c9fff6a7d43c7df90dd08ae60dc2bdef99a1af5d
   languageName: node
   linkType: hard
 
-"playwright@npm:1.65.2":
-  version: 1.65.2
-  resolution: "playwright@npm:1.65.2"
+"playwright@npm:1.66.0":
+  version: 1.66.0
+  resolution: "playwright@npm:1.66.0"
   dependencies:
-    playwright-core: "npm:1.65.2"
+    playwright-core: "npm:1.66.0"
   bin:
     playwright: cli.js
-  checksum: 10c0/ba310775eafdc811a7c9c86c30eb058b3b062d6748618ebcef195d84ceb74dd7e4816f7162b7b61a06467d185f8d3ee144895fc9f28e30104c671d0b996954f4
+  checksum: 10c0/5d1747bb6f1a51cd0b684ee2f9cdd78c4146e166a9e2619066c66b14fbfc76d15faa4bd744c02ca16a3a9d4e4c39c1541e1d6cc84c37116dbaf25d6c68678932
   languageName: node
   linkType: hard
 
@@ -12303,7 +12303,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"postcss@npm:^8.1.6, postcss@npm:^8.3.5, postcss@npm:^8.4.21, postcss@npm:^8.4.24, postcss@npm:^8.4.33, postcss@npm:^8.5.33, postcss@npm:^8.5.4":
+"postcss@npm:^8.1.6, postcss@npm:^8.3.5, postcss@npm:^8.4.21, postcss@npm:^8.4.24, postcss@npm:^8.4.33, postcss@npm:^8.5.4":
   version: 8.5.34
   resolution: "postcss@npm:8.5.34"
   dependencies:
@@ -12311,6 +12311,17 @@ __metadata:
     picocolors: "npm:^1.1.1"
     source-map-js: "npm:^1.2.4"
   checksum: 10c0/8345019777ceeda8c4a9b8c3155840b591ebb63e1b659762f9ea88f897b3d29dd1d0915fca9359704a515b6d49c3a0761ec77a13d469090979c3b405699960d0
+  languageName: node
+  linkType: hard
+
+"postcss@npm:^8.5.35":
+  version: 8.5.35
+  resolution: "postcss@npm:8.5.35"
+  dependencies:
+    nanoid: "npm:^3.3.20"
+    picocolors: "npm:^1.1.1"
+    source-map-js: "npm:^1.3.0"
+  checksum: 10c0/18ccb23e09799740b784e8ed2d17c0a925f5f200b333da39527b6d97ffeac062eff782215c4421f38cfa7b9d1bc7fbe3e9a7a4f211429e62dd6b3b245d95f70a
   languageName: node
   linkType: hard
 
@@ -13765,7 +13776,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"source-map-js@npm:^1.2.4":
+"source-map-js@npm:^1.2.4, source-map-js@npm:^1.3.0":
   version: 1.3.0
   resolution: "source-map-js@npm:1.3.0"
   checksum: 10c0/c74634dba914a96d6da21a7adb0a9830f5c42d23e9f63ab7d07d13c1668ea152544ae5ea84de0b111e8c7f1830beb6293587c5649c7e896cb06743b23aba4545
