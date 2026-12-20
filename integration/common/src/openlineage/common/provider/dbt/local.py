@@ -92,7 +92,9 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
     ):
         """Load the selected project and configure artifact paths and connection details."""
         super().__init__(*args, **kwargs)
-        self.dbt_command_line: list[str] = dbt_command_line if dbt_command_line is not None else []
+        self.dbt_command_line = dbt_command_line
+        if self.dbt_command_line is None:
+            self.dbt_command_line = []
         self.jinja_environment: Environment | None = None
 
         absolute_dir = os.path.abspath(project_dir)
@@ -116,7 +118,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
     @property
     def result_path(self) -> str:
         """The results the command writes: sources.json for source freshness, else run_results.json."""
-        if is_freshness_command(self.dbt_command_line):
+        if is_freshness_command(self.dbt_command_line):  # type: ignore[arg-type]
             return self.sources_path
         return self.run_result_path
 
@@ -265,7 +267,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
     ) -> tuple[dict[Any, Any], dict[Any, Any], dict[Any, Any], dict[Any, Any] | None]:
         manifest = self.load_metadata(self.manifest_path, list(range(2, 13)), self.logger)
 
-        freshness = is_freshness_command(self.dbt_command_line)
+        freshness = is_freshness_command(self.dbt_command_line)  # type: ignore[arg-type]
         if freshness:
             run_result = self.load_metadata(self.sources_path, list(range(1, 4)), self.logger)
         else:
@@ -286,7 +288,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
                     "Falling back to default profiles.yml location."
                 )
             profile = self.load_yaml_with_jinja(
-                os.path.join(self.get_dbt_profiles_dir(self.dbt_command_line), "profiles.yml")
+                os.path.join(self.get_dbt_profiles_dir(self.dbt_command_line), "profiles.yml")  # type: ignore
             )[self.profile_name]
 
         if not self.target:

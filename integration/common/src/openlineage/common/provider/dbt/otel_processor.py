@@ -922,7 +922,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
         node.started = True
         inputs: list[InputDataset] = []
         if source_node := self._source_node(node):
-            inputs = [self.node_to_dataset(node=source_node, has_facets=True)]  # type: ignore
+            inputs = [self.node_to_dataset(node=source_node, has_facets=True)]  # type: ignore[list-item]
         return generate_run_event(
             event_type=event_type,
             event_time=record.event_time(),
