@@ -157,6 +157,16 @@ impl Visit for TableFactor {
 }
 
 /// Process expression in case where we want to extract lineage (for eg. in subqueries)
+/// Visits a subquery whose result is a boolean or membership test — `EXISTS
+/// (...)` or `x IN (SELECT ...)` — rather than a projected column. Its columns
+/// are tested, not returned, so the tables it reads are kept as inputs but its
+/// columns stay out of the enclosing output's column lineage (otherwise a
+/// subquery projected as `EXISTS(...) AS flag` would report the output column
+/// as descending from the subquery's inner column).
+fn visit_predicate_subquery(node: &impl Visit, context: &mut Context) -> Result<()> {
+    visit_isolated(context, |ctx| node.visit(ctx))
+}
+
 /// This means most enum types are untouched, where in other contexts they'd be processed.
 impl Visit for Expr {
     fn visit(&self, context: &mut Context) -> Result<()> {
@@ -166,7 +176,7 @@ impl Visit for Expr {
             }
             Expr::In { expr, target, .. } => match target {
                 InTarget::Subquery(subquery) => {
-                    subquery.visit(context)?;
+                    visit_predicate_subquery(subquery.as_ref(), context)?;
                 }
                 InTarget::List(list) => {
                     expr.visit(context)?;
@@ -381,7 +391,7 @@ impl Visit for Expr {
                 }
             }
             Expr::Exists { subquery, .. } => {
-                subquery.visit(context)?;
+                visit_predicate_subquery(subquery.as_ref(), context)?;
             }
             Expr::GroupingSets(list) | Expr::Cube(list) | Expr::Rollup(list) => {
                 for exprs in list {

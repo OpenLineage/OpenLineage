@@ -167,3 +167,36 @@ fn test_scalar_subquery_with_derived_table_keeps_alias() {
         ]
     );
 }
+
+#[test]
+fn test_exists_subquery_is_not_attributed_to_output_column() {
+    // Regression for #5240 review: EXISTS returns a boolean about row
+    // existence, so an aliased EXISTS projection must not report its output
+    // column as descending from the subquery's inner column. The subquery's
+    // table is still recorded as an input.
+    let output = test_sql(
+        "INSERT INTO t_out \
+         SELECT a.id, EXISTS(SELECT b.v FROM b WHERE b.id = a.id) AS has_b FROM a",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta {
+                origin: None,
+                name: "id".to_string()
+            },
+            lineage: vec![ColumnMeta {
+                origin: Some(table("a")),
+                name: "id".to_string()
+            }]
+        }]
+    );
+    let inputs: Vec<String> = output
+        .table_lineage
+        .in_tables
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    assert!(inputs.contains(&"a".to_string()) && inputs.contains(&"b".to_string()));
+}
