@@ -90,6 +90,69 @@ class DatasetReducerTest {
   }
 
   @Test
+  void testWholeDatasetInOtherNamespaceDoesNotSuppressSubset() {
+    inputs.clear();
+    inputs.add(inputFactory("ns1", "/data/table/day=1"));
+    inputs.add(inputFactory("ns2", "/data/table"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(2);
+    assertThat(
+            reduceInputs.stream()
+                .filter(d -> d.getNamespace().equals("ns1"))
+                .findFirst()
+                .get()
+                .getInputFacets()
+                .getSubset())
+        .isNotNull();
+    assertThat(
+            reduceInputs.stream()
+                .filter(d -> d.getNamespace().equals("ns2"))
+                .findFirst()
+                .get()
+                .getInputFacets()
+                .getSubset())
+        .isNull();
+  }
+
+  @Test
+  void testPartitionsInOtherNamespaceStillMergeWithEachOther() {
+    inputs.clear();
+    inputs.add(inputFactory("ns1", "/data/table"));
+    inputs.add(inputFactory("ns2", "/data/table/day=1"));
+    inputs.add(inputFactory("ns2", "/data/table/day=2"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(2);
+    assertThat(
+            reduceInputs.stream()
+                .filter(d -> d.getNamespace().equals("ns2"))
+                .findFirst()
+                .get()
+                .getInputFacets()
+                .getSubset()
+                .getInputCondition()
+                .getLocations())
+        .contains("/data/table/day=1", "/data/table/day=2");
+  }
+
+  @Test
+  void testWholeDatasetInOtherNamespaceDoesNotClaimSubset() {
+    inputs.clear();
+    inputs.add(inputFactory("ns1", "/data/table"));
+    inputs.add(inputFactory("ns2", "/data/table/day=1"));
+    inputs.add(inputFactory("ns2", "/data/table"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(2);
+    assertThat(reduceInputs)
+        .allSatisfy(d -> assertThat(d.getInputFacets().getSubset()).isNull());
+  }
+
+  @Test
   void testTrimLooseDateDetected() {
     inputs.add(inputFactory("/tmp/some/tested-path/20250721/20250722T901Z/key=value"));
     inputs.add(inputFactory("/tmp/some/tested-path/20250720/20250721T901Z/key=value"));
@@ -278,10 +341,14 @@ class DatasetReducerTest {
   }
 
   InputDataset inputFactory(String name) {
+    return inputFactory("namespace", name);
+  }
+
+  InputDataset inputFactory(String namespace, String name) {
     return openLineage
         .newInputDatasetBuilder()
         .name(name)
-        .namespace("namespace")
+        .namespace(namespace)
         .facets(
             openLineage
                 .newDatasetFacetsBuilder()

@@ -86,6 +86,12 @@ class ReducedDataset {
       return Optional.empty();
     }
 
+    // Datasets in different namespaces are different datasets, even when
+    // their trimmed names match.
+    if (!Objects.equals(dataset.getNamespace(), other.dataset.getNamespace())) {
+      return Optional.empty();
+    }
+
     // non-trimmed names
     nonTrimmedNames.addAll(other.nonTrimmedNames);
     containsWholeDataset = containsWholeDataset || other.containsWholeDataset;

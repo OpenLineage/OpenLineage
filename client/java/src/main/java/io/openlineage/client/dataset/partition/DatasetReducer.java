@@ -148,7 +148,7 @@ public class DatasetReducer {
             .map(d -> ReducedDataset.of(datasetConfig, d))
             .collect(
                 Collectors.toMap(
-                    ReducedDataset::getTrimmedDatasetName,
+                    r -> r.getDataset().getNamespace() + "\0" + r.getTrimmedDatasetName(),
                     d -> new ArrayList<>(Collections.singleton(d)),
                     (l1, l2) -> {
                       l1.addAll(l2);
