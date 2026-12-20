@@ -114,6 +114,31 @@ class TestReduceInputs:
             assert result[0].name == "/data/table"
             self.assert_does_not_have_input_subset(result[0])
 
+    def test_whole_dataset_in_other_namespace_does_not_suppress_subset(self):
+        result = _reducer().reduce_inputs(
+            [
+                InputDataset(namespace="ns1", name="/data/table/day=1"),
+                InputDataset(namespace="ns2", name="/data/table"),
+            ]
+        )
+
+        assert len(result) == 2
+        by_namespace = {dataset.namespace: dataset for dataset in result}
+        self.assert_has_input_subset_locations(by_namespace["ns1"], ["/data/table/day=1"])
+        self.assert_does_not_have_input_subset(by_namespace["ns2"])
+
+    def test_existing_input_subset_is_kept_when_nothing_merges(self):
+        subset = base_subset_dataset.InputSubsetInputDatasetFacet(
+            inputCondition=base_subset_dataset.LocationSubsetCondition(locations=["/data/table/day=1"])
+        )
+
+        result = _reducer().reduce_inputs(
+            [InputDataset(namespace="ns", name="/data/table", inputFacets={"subset": subset})]
+        )
+
+        assert len(result) == 1
+        self.assert_has_input_subset_locations(result[0], ["/data/table/day=1"])
+
     def test_name_is_trimmed_even_when_not_reducing(self):
         result = _reducer().reduce_inputs([InputDataset(namespace="ns", name="/data/table/day=1")])
 
