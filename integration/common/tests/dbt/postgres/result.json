@@ -64,7 +64,12 @@
       }
     },
     "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "postgres://POSTGRES_HOST:1234",
+        "name": "postgres.public.raw_customers"
+      }
+    ],
     "outputs": [
       {
         "namespace": "postgres://POSTGRES_HOST:1234",
@@ -139,7 +144,12 @@
       }
     },
     "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "postgres://POSTGRES_HOST:1234",
+        "name": "postgres.public.raw_orders"
+      }
+    ],
     "outputs": [
       {
         "namespace": "postgres://POSTGRES_HOST:1234",
@@ -217,7 +227,12 @@
       }
     },
     "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "postgres://POSTGRES_HOST:1234",
+        "name": "postgres.public.raw_payments"
+      }
+    ],
     "outputs": [
       {
         "namespace": "postgres://POSTGRES_HOST:1234",
@@ -653,7 +668,12 @@
       }
     },
     "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "postgres://POSTGRES_HOST:1234",
+        "name": "postgres.public.raw_customers"
+      }
+    ],
     "outputs": [
       {
         "namespace": "postgres://POSTGRES_HOST:1234",
@@ -728,7 +748,12 @@
       }
     },
     "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "postgres://POSTGRES_HOST:1234",
+        "name": "postgres.public.raw_orders"
+      }
+    ],
     "outputs": [
       {
         "namespace": "postgres://POSTGRES_HOST:1234",
@@ -806,7 +831,12 @@
       }
     },
     "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "postgres://POSTGRES_HOST:1234",
+        "name": "postgres.public.raw_payments"
+      }
+    ],
     "outputs": [
       {
         "namespace": "postgres://POSTGRES_HOST:1234",

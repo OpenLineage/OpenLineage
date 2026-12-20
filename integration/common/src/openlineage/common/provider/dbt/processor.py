@@ -321,7 +321,7 @@ class DbtArtifactProcessor:
         nodes = {}
         # Filter nodes
         for name, node in manifest["nodes"].items():
-            if any(name.startswith(prefix) for prefix in ("model.", "test.", "snapshot.")):
+            if any(name.startswith(prefix) for prefix in ("model.", "test.", "snapshot.", "seed.")):
                 nodes[name] = node
 
         context = DbtRunContext(manifest, run_result, catalog)
@@ -384,7 +384,7 @@ class DbtArtifactProcessor:
         return int(file.split(".")[0][1:])
 
     def parse_execution(self, context: DbtRunContext, nodes: dict) -> DbtEvents:
-        """Build START and COMPLETE/FAIL events for each model, source and snapshot run result."""
+        """Build START and COMPLETE/FAIL events for each model, seed, source and snapshot result."""
         events = DbtEvents()
         for run in context.run_results["results"]:
             name = run["unique_id"]
@@ -392,7 +392,7 @@ class DbtArtifactProcessor:
             # Pull the available query_id from the run_results
             query_id: str | None = self.get_query_id(run)
 
-            if not any(name.startswith(prefix) for prefix in ("model.", "source.", "snapshot.")):
+            if not any(name.startswith(prefix) for prefix in ("model.", "seed.", "source.", "snapshot.")):
                 continue
             if run["status"] == "skipped":
                 continue
@@ -408,12 +408,12 @@ class DbtArtifactProcessor:
             # (node_id, node) so exposures depending on an input can be looked up below.
             inputs: list[tuple[str, ModelNode]] = []
             for node in context.manifest["parent_map"][run["unique_id"]]:
-                if node.startswith("model."):
+                if node.startswith(("model.", "seed.", "snapshot.")) and node in nodes:
                     inputs.append(
                         (
                             node,
                             ModelNode(
-                                type="model",
+                                type=node.split(".", 1)[0],
                                 metadata_node=nodes[node],
                                 catalog_node=get_from_nullable_chain(context.catalog, ["nodes", node]),
                             ),
@@ -439,6 +439,13 @@ class DbtArtifactProcessor:
                     output_node["schema"],
                     self.removeprefix(run["unique_id"], "snapshot."),
                 ) + (".build.snapshot" if self.command == "build" else ".snapshot")
+            elif name.startswith("seed."):
+                jobType = "SEED"
+                job_name = self._format_dataset_name(
+                    output_node["database"],
+                    output_node["schema"],
+                    self.removeprefix(run["unique_id"], "seed."),
+                ) + (".build.seed" if self.command == "build" else ".seed")
             else:
                 jobType = "MODEL"
                 job_name = self._format_dataset_name(
@@ -450,7 +457,8 @@ class DbtArtifactProcessor:
             if self.manifest_version >= 7:  # type: ignore
                 sql = output_node.get("compiled_code", None)
             else:
-                sql = output_node["compiled_sql"]
+                # Seed nodes have no compiled SQL, and old manifests omit the key for them.
+                sql = output_node.get("compiled_sql")
 
             job_facets: dict[str, JobFacet] = {
                 "jobType": job_type_job.JobTypeJobFacet(

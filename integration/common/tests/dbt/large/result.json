@@ -35,7 +35,12 @@
       "name": "DEMO_DB.public.jaffle_shop.stg_orders"
     },
     "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "snowflake://ASDF1234.eu-central-1.aws",
+        "name": "DEMO_DB.public.raw_orders"
+      }
+    ],
     "outputs": [
       {
         "namespace": "snowflake://ASDF1234.eu-central-1.aws",
@@ -79,7 +84,12 @@
       "name": "DEMO_DB.public.jaffle_shop.stg_payments"
     },
     "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "snowflake://ASDF1234.eu-central-1.aws",
+        "name": "DEMO_DB.public.raw_payments"
+      }
+    ],
     "outputs": [
       {
         "namespace": "snowflake://ASDF1234.eu-central-1.aws",
@@ -123,7 +133,12 @@
       "name": "DEMO_DB.public.jaffle_shop.stg_customers"
     },
     "producer": "https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "snowflake://ASDF1234.eu-central-1.aws",
+        "name": "DEMO_DB.public.raw_customers"
+      }
+    ],
     "outputs": [
       {
         "namespace": "snowflake://ASDF1234.eu-central-1.aws",
@@ -284,7 +299,12 @@
         }
       }
     },
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "snowflake://ASDF1234.eu-central-1.aws",
+        "name": "DEMO_DB.public.raw_orders"
+      }
+    ],
     "outputs": [
       {
         "namespace": "snowflake://ASDF1234.eu-central-1.aws",
@@ -356,7 +376,12 @@
         }
       }
     },
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "snowflake://ASDF1234.eu-central-1.aws",
+        "name": "DEMO_DB.public.raw_payments"
+      }
+    ],
     "outputs": [
       {
         "namespace": "snowflake://ASDF1234.eu-central-1.aws",
@@ -427,7 +452,12 @@
         }
       }
     },
-    "inputs": [],
+    "inputs": [
+      {
+        "namespace": "snowflake://ASDF1234.eu-central-1.aws",
+        "name": "DEMO_DB.public.raw_customers"
+      }
+    ],
     "outputs": [
       {
         "namespace": "snowflake://ASDF1234.eu-central-1.aws",
