@@ -1,3 +1,4 @@
 **/.idea
 **/sql/target/debug
+**/sql/target/release
 **/.gradle/
