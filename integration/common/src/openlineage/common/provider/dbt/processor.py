@@ -1046,17 +1046,30 @@ class DbtArtifactProcessor:
     def _known_count(value: Any, zero_is_unknown: bool = False) -> int | None:
         """A statistics count as an int, or None when it is unknown.
 
-        Catalog values arrive as floats (``1.0``) and adapter responses as ints.
+        Catalog values arrive as floats (``1.0``) or strings, adapter responses as ints.
         Negative values are sentinels for unknown (e.g. ``rows_affected: -1``),
         and unparseable values are dropped rather than failing event processing.
         """
         if value is None or isinstance(value, bool):
             return None
         try:
-            count = int(float(value)) if isinstance(value, str) else int(value)
-        except (TypeError, ValueError, OverflowError):
+            if isinstance(value, str):
+                try:
+                    # Integer strings parse as int directly: routing them through
+                    # float loses precision above 2**53.
+                    numeric = int(value)
+                except ValueError:
+                    numeric = float(value)
+            else:
+                numeric = value
+            # Sign check before int() truncation, so -0.5 stays unknown
+            # instead of truncating to a known-empty 0.
+            if numeric < 0:
+                return None
+            count = int(numeric)
+        except (TypeError, ValueError, ArithmeticError):
             return None
-        if count < 0 or (zero_is_unknown and count == 0):
+        if zero_is_unknown and count == 0:
             return None
         return count
 

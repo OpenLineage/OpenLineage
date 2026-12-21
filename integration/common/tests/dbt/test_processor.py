@@ -2169,6 +2169,30 @@ class TestOutputStatistics:
                 (5, 16),
                 id="adapter-response-fills-null-catalog-value",
             ),
+            pytest.param(
+                {"num_rows": {"value": -0.5}, "num_bytes": {"value": 16.0}},
+                {"rows_affected": 5},
+                (5, 16),
+                id="negative-fraction-is-unknown-not-empty",
+            ),
+            pytest.param(
+                {"num_rows": {"value": "-0.5"}, "num_bytes": {"value": "16.0"}},
+                {"rows_affected": 5},
+                (5, 16),
+                id="negative-fraction-string-is-unknown-not-empty",
+            ),
+            pytest.param(
+                {"num_rows": {"value": "9007199254740993"}, "num_bytes": {"value": "16.0"}},
+                None,
+                (9007199254740993, 16),
+                id="integer-string-above-2-to-53-keeps-precision",
+            ),
+            pytest.param(
+                {"num_rows": {"value": "1e3"}, "num_bytes": {"value": "16.0"}},
+                None,
+                (1000, 16),
+                id="float-string-count-still-parses",
+            ),
         ],
     )
     def test_output_statistics(self, dbt_artifact_processor, stats, adapter_response, expected):
@@ -2190,6 +2214,16 @@ class TestOutputStatistics:
                 {"num_rows": {"value": None}, "num_bytes": {"value": None}},
                 None,
                 id="null-catalog-values-are-unknown",
+            ),
+            pytest.param(
+                {"num_rows": {"value": -0.5}, "num_bytes": {"value": "-0.5"}},
+                None,
+                id="negative-fractions-are-unknown",
+            ),
+            pytest.param(
+                {"num_rows": {"value": float("nan")}, "num_bytes": {"value": "inf"}},
+                None,
+                id="nan-and-inf-are-unknown",
             ),
         ],
     )
