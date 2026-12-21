@@ -12,18 +12,20 @@ import shutil
 import subprocess
 import sysconfig
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, RunEvent, RunState
+from openlineage.client.facet_v2 import test_run
 from openlineage.common.provider.dbt.facets import ParentRunMetadata
 from openlineage.common.utils import get_from_nullable_chain, parse_single_arg
 
-__version__ = "1.56.0"
+__version__ = "1.57.0"
 PRODUCER = f"https://github.com/OpenLineage/OpenLineage/tree/{__version__}/integration/dbt"
 
 # for which command structured logs consumption is implemented
-HANDLED_COMMANDS = ["run", "seed", "snapshot", "test", "build", "retry"]
+HANDLED_COMMANDS = ["run", "seed", "snapshot", "test", "build", "retry", "source freshness", "freshness"]
+FRESHNESS_COMMANDS = ("source freshness", "freshness")
 CONSUME_STRUCTURED_LOGS_COMMAND_OPTION = "--consume-structured-logs"
 OPENLINEAGE_DBT_JOB_NAME_OPTION = "--openlineage-dbt-job-name"
 DBT_LOG_FILE_MAX_BYTES = str(5 * 1024 * 1024 * 1024)
@@ -35,6 +37,8 @@ TEMP_DIR_ENV = "OPENLINEAGE_DBT_TEMP_DIR"
 # seconds the `dbt parse` before a dbt Core v2 run may take before it's stopped
 PARSE_TIMEOUT_ENV = "OPENLINEAGE_DBT_PARSE_TIMEOUT"
 
+EVENT_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+
 log = logging.getLogger(__name__)
 
 
@@ -44,11 +48,10 @@ def get_event_timestamp(timestamp: str):
     This converts a given timestamp string to %Y-%m-%dT%H:%M:%S.%fZ
     It returns the given timestamp if it couldn't do the conversion
     """
-    output_format = "%Y-%m-%dT%H:%M:%S.%fZ"
-    input_formats = ["%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%S.%f"]
+    input_formats = [EVENT_TIMESTAMP_FORMAT, "%Y-%m-%dT%H:%M:%S.%f"]
     for input_format in input_formats:
         try:
-            iso_timestamp = datetime.strptime(timestamp, input_format).strftime(output_format)
+            iso_timestamp = datetime.strptime(timestamp, input_format).strftime(EVENT_TIMESTAMP_FORMAT)
             return iso_timestamp
         except ValueError:
             pass  # ignore and pass to the other format
@@ -56,11 +59,28 @@ def get_event_timestamp(timestamp: str):
     return timestamp
 
 
+def get_current_event_timestamp() -> str:
+    """Returns the current UTC time in the format get_event_timestamp converts to."""
+    return datetime.now(timezone.utc).strftime(EVENT_TIMESTAMP_FORMAT)
+
+
 # dbt subcommands, to tell `dbt --debug run` (a flag, then the command) from `dbt --log-path logs run`.
 _DBT_COMMANDS = frozenset(
-    HANDLED_COMMANDS
+    [command for command in HANDLED_COMMANDS if " " not in command]
     + ["clean", "clone", "compile", "debug", "deps", "docs", "init", "list", "ls", "parse"]
     + ["run-operation", "show", "source"]
+)
+_DBT_VALUE_OPTIONS = frozenset(
+    [
+        "--log-path",
+        "--target-path",
+        "--profiles-dir",
+        "--project-dir",
+        "--profile",
+        "-t",
+        "--target",
+        "--vars",
+    ]
 )
 
 
@@ -69,20 +89,68 @@ def get_dbt_command(dbt_command_line: list[str]) -> str | None:
 
     The subcommand is the first word that isn't an option or an option's value, so `dbt debug --log-path run`
     is `debug`. A word after an option is taken as its value unless it's a dbt subcommand, because boolean
-    flags like `--debug` take no value.
+    flags like `--debug` take no value. A word after an option that takes a value is always its value, so
+    `dbt --target freshness run` is `run`. `dbt source freshness` is the command `source freshness`.
     """
     previous = None
-    for token in dbt_command_line[1:]:
+    for index, token in enumerate(dbt_command_line[1:], start=1):
         is_option_value = (
             previous is not None
             and previous.startswith("-")
             and "=" not in previous
-            and token not in _DBT_COMMANDS
+            and (previous in _DBT_VALUE_OPTIONS or token not in _DBT_COMMANDS)
         )
         if not token.startswith("-") and not is_option_value:
+            if token == "source":
+                token = " ".join(dbt_command_line[index : index + 2])
             return token if token in HANDLED_COMMANDS else None
         previous = token
     return None
+
+
+def is_freshness_command(dbt_command_line: list[str]) -> bool:
+    """Whether the command is `dbt source freshness` or dbt Core v2's `dbt freshness`."""
+    return get_dbt_command(dbt_command_line) in FRESHNESS_COMMANDS
+
+
+_FRESHNESS_TEST_STATUS = {"pass": "pass", "warn": "fail", "error": "fail"}
+_FRESHNESS_SEVERITY = {"warn": "warn", "error": "error"}
+_FRESHNESS_LOG_STATUS = {"pass": "PASS", "warn": "WARN", "error": "ERROR STALE"}
+
+
+def source_freshness_test(
+    unique_id: str, source: dict, status: str | None, age_seconds: str | float | None
+) -> test_run.TestExecution:
+    """A source's freshness check as a test; ``status`` is the result dbt Core v1 reports for it.
+
+    A warned or stale check fails with its threshold as severity, and a check that could not run errors.
+    ``source`` is the manifest entry.
+    """
+    test_execution = test_run.TestExecution(
+        name=unique_id,
+        status=_FRESHNESS_TEST_STATUS.get(status or "", "error"),
+        severity=_FRESHNESS_SEVERITY.get(status or ""),
+    )
+    test_execution.type = "freshness"
+    if age_seconds is not None:
+        test_execution.actual = str(int(float(age_seconds)))
+    config = source.get("config") or {}
+    criteria = source.get("freshness") or config.get("freshness") or {}
+    params = {key: criteria[key] for key in ("warn_after", "error_after", "filter") if criteria.get(key)}
+    if loaded_at_field := source.get("loaded_at_field") or config.get("loaded_at_field"):
+        params["loaded_at_field"] = loaded_at_field
+    if loaded_at_query := source.get("loaded_at_query") or config.get("loaded_at_query"):
+        params["loaded_at_query"] = loaded_at_query
+    test_execution.params = params
+    return test_execution
+
+
+def source_freshness_message(
+    unique_id: str, source_name: str | None, table_name: str | None, status: str | None
+) -> str:
+    """The line dbt Core v1 logs for a freshness result; any status but pass, warn or error is ``ERROR``."""
+    name = f"{source_name}.{table_name}" if source_name and table_name else unique_id
+    return f"{_FRESHNESS_LOG_STATUS.get(status or '', 'ERROR')} freshness of {name}"
 
 
 def generate_run_event(
@@ -296,6 +364,8 @@ def get_job_type(event) -> str | None:
         return "JOB"
     elif node_unique_id is None:
         return None
+    elif node_unique_id.startswith("source."):
+        return FRESHNESS_JOB_TYPE
     return job_type_for_unique_id(node_unique_id)
 
 
@@ -306,6 +376,9 @@ _JOB_TYPES_BY_UNIQUE_ID_PREFIX = (
     ("test.", "TEST"),
     ("unit_test.", "UNIT_TEST"),
 )
+
+
+FRESHNESS_JOB_TYPE = "FRESHNESS"
 
 
 def job_type_for_unique_id(unique_id: str) -> str | None:

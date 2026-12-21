@@ -26,6 +26,7 @@ from openlineage.client.facet_v2 import (
     external_query_run,
     job_type_job,
     sql_job,
+    test_run,
 )
 from openlineage.client.uuid import generate_new_uuid
 from openlineage.common.provider.dbt.facets import DbtNodeJobFacet, ParentRunMetadata
@@ -43,10 +44,14 @@ from openlineage.common.provider.dbt.otel_records import (
     NODE_OUTCOME_SUCCESS,
     NODE_PROCESSED,
     NODE_SKIP_REASON_NO_OP,
+    PHASE_FRESHNESS_ANALYSIS,
     PHASE_RUN,
     PROCESS,
     QUERY_EXECUTED,
     QUERY_OUTCOME_SUCCESS,
+    SOURCE_FRESHNESS_OUTCOME_FAILED,
+    SOURCE_FRESHNESS_OUTCOME_PASSED,
+    SOURCE_FRESHNESS_OUTCOME_WARNED,
     SPAN_END,
     SPAN_START,
     STATUS_CODE_ERROR,
@@ -56,17 +61,25 @@ from openlineage.common.provider.dbt.otel_records import (
     nanos_to_iso,
     parse_record,
 )
-from openlineage.common.provider.dbt.processor import ModelNode
+from openlineage.common.provider.dbt.processor import Adapter, ModelNode
 from openlineage.common.provider.dbt.utils import (
+    FRESHNESS_JOB_TYPE,
     PARSE_TIMEOUT_ENV,
     TEMP_DIR_ENV,
     generate_run_event,
     get_dbt_profiles_dir,
     job_type_for_unique_id,
+    source_freshness_message,
+    source_freshness_test,
 )
 from openlineage.common.utils import IncrementalFileReader, parse_single_arg
 
 OTEL_FILE_ENV = "DBT_OTEL_FILE_NAME"
+_FRESHNESS_STATUS = {
+    SOURCE_FRESHNESS_OUTCOME_PASSED: "pass",
+    SOURCE_FRESHNESS_OUTCOME_WARNED: "warn",
+    SOURCE_FRESHNESS_OUTCOME_FAILED: "error",
+}
 # dbt Core v2 reads each DBT_ENGINE_<X> environment variable as DBT_<X>, and prefers it when both are set.
 _OTEL_FILE_ENVS = ("DBT_ENGINE_OTEL_FILE_NAME", OTEL_FILE_ENV)
 _LOG_PATH_ENVS = ("DBT_ENGINE_LOG_PATH", "DBT_LOG_PATH")
@@ -151,7 +164,6 @@ class DbtOtelProcessor(DbtLiveProcessor):
         # False when the user chose the OTel file: it's read in place and never deleted. Only one dbt
         # invocation writes to it at a time.
         self.owns_otel_file = True
-        self._dbt_started_at: float | None = None
         # How the pre-parse went: succeeded, failed, timed_out or skipped.
         self._pre_parse: str | None = None
         # Whether dbt writes manifest.json at the end of the run, from its Invocation record.
@@ -168,7 +180,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
 
     # ---------------------------------------------------------------- run
 
-    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore[override]
+    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore
         """Run dbt and yield OpenLineage events while it runs.
 
         dbt always runs: when preparing fails, it runs untouched. Only a Ctrl-C or SIGTERM during the
@@ -369,7 +381,6 @@ class DbtOtelProcessor(DbtLiveProcessor):
         # dbt appends to the file; start reading where this run starts.
         start_offset = os.path.getsize(self.otel_file_path) if os.path.exists(self.otel_file_path) else 0
 
-        self._dbt_started_at = time.time()
         try:
             process = subprocess.Popen(self.dbt_command_line, env=env, stdout=sys.stdout, stderr=sys.stderr)
         except OSError as e:
@@ -421,7 +432,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
                 otel_file.close()
 
     @contextlib.contextmanager
-    def _stop_on_sigterm(self) -> Iterator[None]:
+    def _stop_on_sigterm(self) -> Generator[None, None, None]:
         """Until dbt starts, make SIGTERM unwind the preparation, so its cleanup runs."""
         if threading.current_thread() is not threading.main_thread():
             yield
@@ -437,7 +448,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
             signal.signal(signal.SIGTERM, previous)
 
     @contextlib.contextmanager
-    def _forward_signals(self, process: subprocess.Popen) -> Iterator[None]:
+    def _forward_signals(self, process: subprocess.Popen) -> Generator[None, None, None]:
         """Keep reading until dbt exits after SIGINT or SIGTERM, so the runs still open can be closed.
 
         SIGTERM is passed on to dbt. SIGINT is not: a Ctrl-C in a terminal reaches dbt through the shared
@@ -495,7 +506,13 @@ class DbtOtelProcessor(DbtLiveProcessor):
         if record.trace_id != self._trace_id:
             return
 
-        if record.name == NODE_PROCESSED and record.record_type == SPAN_START:
+        if record.name == NODE_PROCESSED and self._is_source_freshness_check(record):
+            if record.record_type == SPAN_START:
+                self._remember_node_identity(record)
+                yield self._source_freshness_event(record, RunState.START)
+            elif record.record_type == SPAN_END:
+                yield from self._on_node_end(record)
+        elif record.name == NODE_PROCESSED and record.record_type == SPAN_START:
             self._remember_node_identity(record)
         elif record.name == COMPILED_CODE and record.unique_id:
             self._node(record.unique_id).compiled_sql = record.attributes.get("sql")
@@ -504,7 +521,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
                 yield self._node_start_event(record)
             elif record.record_type == SPAN_END:
                 yield from self._on_node_end(record)
-        elif record.name == QUERY_EXECUTED and record.unique_id and job_type_for_unique_id(record.unique_id):
+        elif record.name == QUERY_EXECUTED and self._emits_query_events(record):
             if record.record_type == SPAN_START:
                 yield self._query_start_event(record)
             elif record.record_type == SPAN_END and record.span_id in self._queries:
@@ -522,6 +539,12 @@ class DbtOtelProcessor(DbtLiveProcessor):
 
     def _emits_events(self, record: OtelRecord) -> bool:
         return bool(record.unique_id and job_type_for_unique_id(record.unique_id))
+
+    def _emits_query_events(self, record: OtelRecord) -> bool:
+        if self._emits_events(record):
+            return True
+        node = self._nodes.get(record.unique_id or "")
+        return bool(node and node.started)
 
     def _node(self, unique_id: str) -> _NodeState:
         if unique_id not in self._nodes:
@@ -630,9 +653,14 @@ class DbtOtelProcessor(DbtLiveProcessor):
         test_type = None
         if node.unique_id.startswith("test."):
             test_type = "generic" if metadata.get("test_metadata") else "singular"
+        job_type = (
+            FRESHNESS_JOB_TYPE
+            if node.unique_id.startswith("source.")
+            else job_type_for_unique_id(node.unique_id)
+        )
         job_facets: dict = {
             "jobType": job_type_job.JobTypeJobFacet(
-                jobType=job_type_for_unique_id(node.unique_id),
+                jobType=job_type,
                 integration="DBT",
                 processingType="BATCH",
                 producer=self.producer,
@@ -669,8 +697,9 @@ class DbtOtelProcessor(DbtLiveProcessor):
         if self._is_ephemeral(node):
             return None
         if self._has_manifest_entry(node.unique_id):
-            return self._get_model_node(node.unique_id)
-        if not node.identifier:
+            return self._get_output_node(node.unique_id)
+        if not node.identifier or self.adapter_type == Adapter.POLARS:
+            # Telemetry has no config: a dbt-polars node's catalog (config.catalog) is unknown.
             return None
         return ModelNode(
             type="model",
@@ -684,7 +713,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
             },
         )
 
-    def _node_inputs(self, unique_id: str) -> list[ModelNode]:
+    def _node_inputs(self, unique_id: str) -> list[ModelNode]:  # type: ignore
         if not self._has_manifest_entry(unique_id):
             return []
         return self._get_model_inputs(unique_id)
@@ -698,7 +727,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
         outputs: list[OutputDataset] = []
         # A unit test runs against mocked rows in a temporary relation: it reads and writes no dataset.
         if not unique_id.startswith("unit_test."):
-            inputs = [self.node_to_dataset(node=n, has_facets=True) for n in self._node_inputs(unique_id)]  # type: ignore[misc]
+            inputs = [self.node_to_dataset(node=n, has_facets=True) for n in self._node_inputs(unique_id)]  # type: ignore
             if output_node := self._output_node(node):
                 outputs = [self.node_to_output_dataset(node=output_node, has_facets=True)]
         run_facets = self._node_run_facets(unique_id)
@@ -724,7 +753,7 @@ class DbtOtelProcessor(DbtLiveProcessor):
             # after the RUN phase.
             self._held_node_ends.append(record)
             return
-        yield self._node_end_event(record)
+        yield self._final_node_event(record)
 
     def _on_end_of_run_manifest(self, record: OtelRecord) -> Iterator[RunEvent]:
         if not self._held_node_ends:
@@ -737,28 +766,44 @@ class DbtOtelProcessor(DbtLiveProcessor):
         candidates = [self.manifest_path]
         if relative_path:
             candidates += [os.path.join(self.project_dir, relative_path), os.path.abspath(relative_path)]
-        for path in candidates:
+        # The candidates often name the same file; read and warn about each file once.
+        for path in dict.fromkeys(os.path.abspath(candidate) for candidate in candidates):
             if not os.path.isfile(path):
                 continue
-            if self._dbt_started_at is not None and os.path.getmtime(path) < self._dbt_started_at - 2.0:
-                continue
             try:
-                self._compiled_manifest = self.load_metadata(path, list(range(2, 13)), self.logger)
-                self.node_id_to_inputs.clear()
-                return
+                manifest = self.load_metadata(path, list(range(2, 13)), self.logger)
             except (OSError, ValueError):
                 self.logger.warning("Could not load the end-of-run manifest %s", path, exc_info=True)
+                continue
+            if not self._written_by_this_invocation(manifest):
+                self.logger.warning(
+                    "End-of-run manifest %s was written by another dbt invocation (%s, this one is %s); "
+                    "skipping it to avoid stale dataset identities",
+                    path,
+                    (manifest.get("metadata") or {}).get("invocation_id"),
+                    self.invocation_id,
+                )
+                continue
+            self._compiled_manifest = manifest
+            self.node_id_to_inputs.clear()
+            return
 
     def _release_held_node_ends(self) -> Iterator[RunEvent]:
         held, self._held_node_ends = self._held_node_ends, []
         for node_end in held:
             # Each held end is a record of its own: one that fails mustn't drop the ones after it.
             try:
-                event = self._node_end_event(node_end)
+                event = self._final_node_event(node_end)
             except Exception:
                 self._skip_failed_record(node_end)
                 continue
             yield event
+
+    def _final_node_event(self, record: OtelRecord) -> RunEvent:
+        """The event that closes a node's run, built from its end record."""
+        if self._is_source_freshness_check(record):
+            return self._source_freshness_end_event(record)
+        return self._node_end_event(record)
 
     def _node_end_event(self, record: OtelRecord) -> RunEvent:
         unique_id = record.unique_id
@@ -812,8 +857,16 @@ class DbtOtelProcessor(DbtLiveProcessor):
                 TEST_OUTCOME_WARNED,
             )
             if self._has_manifest_entry(unique_id):
-                inputs = self._test_datasets_with_assertion(unique_id, success, failing_rows) or inputs
-                if test_facet := self._singular_test_facet(unique_id, success, failing_rows):
+                # The manifest comes from `dbt parse`, so its test nodes hold Jinja, not the SQL that ran.
+                compiled_sql = self._compiled_sql(node)
+                # A test that checks no dataset gets no inputs, as in structured-logs mode.
+                if (
+                    test_inputs := self._test_datasets_with_assertion(
+                        unique_id, success, failing_rows, compiled_sql
+                    )
+                ) is not None:
+                    inputs = test_inputs
+                if test_facet := self._singular_test_facet(unique_id, success, failing_rows, compiled_sql):
                     run_facets["test"] = test_facet
 
         if extraction_error := self._get_extraction_error_facet(unique_id):
@@ -830,6 +883,112 @@ class DbtOtelProcessor(DbtLiveProcessor):
             inputs=inputs,
             outputs=outputs,
         )
+
+    # ---------------------------------------------------------------- source freshness
+
+    @staticmethod
+    def _is_source_freshness_check(record: OtelRecord) -> bool:
+        """A source's span in `dbt source freshness` or `dbt freshness`; a build has no such span."""
+        return bool(
+            record.unique_id
+            and record.unique_id.startswith("source.")
+            and record.attributes.get("last_phase") == PHASE_FRESHNESS_ANALYSIS
+        )
+
+    def _source_node(self, node: _NodeState) -> ModelNode | None:
+        """The source relation: from the manifest when it has the source, else from telemetry."""
+        if self._has_manifest_entry(node.unique_id):
+            return self._get_model_node(node.unique_id)
+        if not node.identifier or self.adapter_type == Adapter.POLARS:
+            return None
+        return ModelNode(
+            type="source",
+            metadata_node={
+                "database": node.database,
+                "schema": node.schema,
+                "identifier": node.identifier,
+                "name": node.identifier,
+                "unique_id": node.unique_id,
+                "columns": {},
+            },
+        )
+
+    def _source_freshness_event(
+        self, record: OtelRecord, event_type: RunState, run_facets: dict | None = None
+    ) -> RunEvent:
+        unique_id = record.unique_id
+        assert unique_id is not None
+        node = self._node(unique_id)
+        node.started = True
+        inputs: list[InputDataset] = []
+        if source_node := self._source_node(node):
+            inputs = [self.node_to_dataset(node=source_node, has_facets=True)]  # type: ignore[list-item]
+        return generate_run_event(
+            event_type=event_type,
+            event_time=record.event_time(),
+            run_id=self.node_id_to_ol_run_id[unique_id],
+            job_name=unique_id,
+            job_namespace=self.job_namespace,
+            job_facets=self._node_job_facets(node),
+            run_facets={**self._node_run_facets(unique_id), **(run_facets or {})},
+            inputs=inputs,
+        )
+
+    def _source_freshness_end_event(self, record: OtelRecord) -> RunEvent:
+        unique_id = record.unique_id
+        assert unique_id is not None
+        node = self._node(unique_id)
+        attributes = record.attributes
+        outcome = attributes.get("node_outcome")
+        detail = attributes.get("node_freshness_outcome")
+        run_facets: dict = {}
+        message: str | None = None
+        if outcome == NODE_OUTCOME_SUCCESS and isinstance(detail, dict):
+            freshness_outcome = detail.get("node_freshness_outcome", SOURCE_FRESHNESS_OUTCOME_PASSED)
+            event_type = (
+                RunState.FAIL if freshness_outcome == SOURCE_FRESHNESS_OUTCOME_FAILED else RunState.COMPLETE
+            )
+            status = _FRESHNESS_STATUS.get(freshness_outcome)
+            run_facets["test"] = test_run.TestRunFacet(
+                tests=[
+                    source_freshness_test(
+                        unique_id, self._node_metadata(unique_id), status, detail.get("age_seconds")
+                    )
+                ]
+            )
+            message = self._freshness_result_message(record, status)
+        elif outcome == NODE_OUTCOME_SUCCESS or outcome == NODE_OUTCOME_ERROR:
+            event_type = RunState.FAIL
+            run_facets["test"] = test_run.TestRunFacet(
+                tests=[source_freshness_test(unique_id, self._node_metadata(unique_id), None, None)]
+            )
+            message = (
+                node.error_message
+                or node.failed_query_message
+                or self._freshness_result_message(record, None)
+            )
+        elif outcome in (NODE_OUTCOME_SKIPPED, NODE_OUTCOME_CANCELED):
+            event_type = RunState.ABORT
+        else:
+            self.logger.info("Source %s has an unknown outcome %s", unique_id, outcome)
+            event_type = RunState.OTHER
+        if event_type == RunState.FAIL and message:
+            run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
+                message=message, programmingLanguage="sql"
+            )
+        event = self._source_freshness_event(record, event_type, run_facets)
+        self._nodes.pop(unique_id, None)
+        return event
+
+    def _freshness_result_message(self, record: OtelRecord, status: str | None) -> str:
+        """The line dbt Core v1 logs for a freshness result, which dbt Core v2 telemetry doesn't carry.
+
+        A ``status`` of None is a check that couldn't run, which dbt Core v1 logs as ``ERROR``.
+        """
+        metadata = self._node_metadata(record.unique_id or "")
+        source_name = metadata.get("source_name") or record.attributes.get("source_name")
+        table_name = metadata.get("name") or record.attributes.get("name")
+        return source_freshness_message(record.unique_id or "", source_name, table_name, status)
 
     def _test_failure_message(self, unique_id: str, failing_rows: int | None, test_detail: dict) -> str:
         """The message dbt Core v1 gives a failed test, which dbt Core v2 telemetry doesn't carry."""

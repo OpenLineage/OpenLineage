@@ -21,18 +21,18 @@ from openlineage.client.transport.transform.transform import (
 from openlineage.client.transport.transport import Config, Transport, TransportFactory
 
 _factory = DefaultTransportFactory()
-_factory.register_transport(CompositeTransport.kind, CompositeTransport)
-_factory.register_transport(HttpTransport.kind, HttpTransport)
-_factory.register_transport(AsyncHttpTransport.kind, AsyncHttpTransport)
-_factory.register_transport(KafkaTransport.kind, KafkaTransport)
-_factory.register_transport(MSKIAMTransport.kind, MSKIAMTransport)
-_factory.register_transport(ConsoleTransport.kind, ConsoleTransport)
-_factory.register_transport(NoopTransport.kind, NoopTransport)
-_factory.register_transport(FileTransport.kind, FileTransport)
-_factory.register_transport(TransformTransport.kind, TransformTransport)
-_factory.register_transport(AmazonDataZoneTransport.kind, AmazonDataZoneTransport)
-_factory.register_transport(DatadogTransport.kind, DatadogTransport)
-_factory.register_transport(GCPLineageTransport.kind, GCPLineageTransport)
+_factory.register_transport(CompositeTransport.kind, CompositeTransport)  # type: ignore
+_factory.register_transport(HttpTransport.kind, HttpTransport)  # type: ignore
+_factory.register_transport(AsyncHttpTransport.kind, AsyncHttpTransport)  # type: ignore
+_factory.register_transport(KafkaTransport.kind, KafkaTransport)  # type: ignore
+_factory.register_transport(MSKIAMTransport.kind, MSKIAMTransport)  # type: ignore
+_factory.register_transport(ConsoleTransport.kind, ConsoleTransport)  # type: ignore
+_factory.register_transport(NoopTransport.kind, NoopTransport)  # type: ignore
+_factory.register_transport(FileTransport.kind, FileTransport)  # type: ignore
+_factory.register_transport(TransformTransport.kind, TransformTransport)  # type: ignore
+_factory.register_transport(AmazonDataZoneTransport.kind, AmazonDataZoneTransport)  # type: ignore
+_factory.register_transport(DatadogTransport.kind, DatadogTransport)  # type: ignore
+_factory.register_transport(GCPLineageTransport.kind, GCPLineageTransport)  # type: ignore
 
 
 def get_default_factory() -> DefaultTransportFactory:

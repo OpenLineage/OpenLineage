@@ -7,6 +7,7 @@ package io.openlineage.spark3.agent.utils;
 
 import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.UnsupportedCatalogException;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.api.OpenLineageContext;
@@ -42,25 +43,36 @@ public class PlanUtils3 {
       TableCatalog catalog,
       Identifier identifier,
       Map<String, String> properties) {
+    return getDatasetIdentifier(
+        DatasetIdentifierContext.builder()
+            .context(context)
+            .catalog(catalog)
+            .identifier(identifier)
+            .properties(properties)
+            .build());
+  }
 
-    if (!context.getSparkSession().isPresent()) {
+  // Ensure that resources like this SparkSession object are closed after use -> we
+  // don't want to close SparkSession
+  @SuppressWarnings("PMD")
+  public static Optional<DatasetIdentifier> getDatasetIdentifier(DatasetIdentifierContext ctx) {
+    if (ctx.resolveSparkSession() == null) {
       throw new IllegalArgumentException("SparkSession cannot be empty");
     }
 
     try {
-      return (Optional.of(
-          CatalogUtils.getDatasetIdentifier(context, catalog, identifier, properties)));
+      return Optional.of(CatalogUtils.getDatasetIdentifier(ctx));
     } catch (UnsupportedCatalogException ex) {
       log.warn(
           String.format(
               "Catalog %s is unsupported: %s",
-              catalog.getClass().getCanonicalName(), ex.getMessage()));
+              ctx.getCatalog().getClass().getCanonicalName(), ex.getMessage()));
       return Optional.empty();
     } catch (MissingDatasetIdentifierCatalogException ex) {
       log.debug(
           String.format(
               "Catalog %s is missing dataset identifier: %s",
-              catalog.getClass().getCanonicalName(), ex.getMessage()));
+              ctx.getCatalog().getClass().getCanonicalName(), ex.getMessage()));
       return Optional.empty();
     } catch (Exception e) {
       if (e instanceof NoSuchTableException) {

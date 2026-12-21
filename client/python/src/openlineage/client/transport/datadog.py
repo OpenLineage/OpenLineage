@@ -80,7 +80,7 @@ class DatadogConfig(Config):
 
         site = params.get("site") or os.getenv("DD_SITE", "datadoghq.com")
 
-        if site not in SITE_MAPPING and not _is_valid_url(site):  # type: ignore
+        if site not in SITE_MAPPING and not _is_valid_url(site):
             msg = f"Invalid site '{site}'. Must be one of: {list(SITE_MAPPING.keys())} or a valid URL"
             raise ValueError(msg)
 
@@ -167,7 +167,7 @@ class DatadogTransport(Transport):
         if not job_facets:
             return False
 
-        job_type_facet = job_facets.get("jobType")
+        job_type_facet = job_facets.get("jobType")  # type: ignore
         if not job_type_facet:
             return False
 

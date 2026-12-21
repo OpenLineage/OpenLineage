@@ -54,7 +54,7 @@ class {{ class_name }}:
     pass
 {%- endif %}
 {#- schemaURL & producer are special cases for fields -#}
-{%- for field in fields if field.name not in [private_prefix+'schemaURL', private_prefix+'producer'] -%}
+{%- for field in fields | sort(attribute="required", reverse=True) if field.name not in [private_prefix+'schemaURL', private_prefix+'producer'] -%}
     {#-
         in main generation script we don't translate these types into string
         so we can use original types for generating validators
@@ -94,7 +94,7 @@ class {{ class_name }}:
         {#- if other classes inherit from this class make field kw_only -#}
         {%- if field.parent.reference.children | map(attribute='name') | join -%}, kw_only=True{%- endif -%}
         )
-        {#- mypy complains when field is optional and may be dict or list -#}
+        {#- type checkers complain when field is optional and may be dict or list -#}
         {%- if 'factory' in default_value and "None" in type_hint %} {%- endif -%}
     {%- endif -%}
     {%- endif %}

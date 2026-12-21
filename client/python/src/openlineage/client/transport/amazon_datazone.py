@@ -56,7 +56,7 @@ class AmazonDataZoneTransport(Transport):
             log.warning("DataZone only supports RunEvent")
             return
         try:
-            response = self.datazone.post_lineage_event(  # type: ignore[attr-defined]
+            response = self.datazone.post_lineage_event(  # type: ignore
                 domainIdentifier=self.config.domain_id, event=Serde.to_json(event).encode("utf-8")
             )
             log.info(
@@ -69,12 +69,12 @@ class AmazonDataZoneTransport(Transport):
     def close(self, timeout: float = -1) -> bool:
         if timeout >= 0:
             log.warning("AmazonDataZoneTransport does not support timeout")
-        self.datazone.close()  # type: ignore[attr-defined]
+        self.datazone.close()  # type: ignore
         return True
 
     def _setup_datazone(self, region: str | None = None, endpoint_url: str | None = None) -> None:
         try:
-            import boto3  # type: ignore[import-not-found]
+            import boto3
 
             # Build client parameters
             client_kwargs = {}

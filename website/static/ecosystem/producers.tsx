@@ -35,6 +35,16 @@ export const Producers: Array<Partner> = [
     org_url: "https://www.getdbt.com",
   },
   {
+    image: "docling_horizontal_logo.png",
+    org: "Docling pipelines",
+    full_name: "Docling pipelines",
+    description:
+      "Docling pipelines is an enterprise-grade document curation pipeline for Retrieval Augmented Generation (RAG) applications. Docling-pipelines can be configured to emit OpenLineage run events at two levels of detail: a single flow-level event sequence that summarises the entire pipeline run, and per-operator events that capture the input and output of each individual DAG node.",
+    docs_url:
+      "https://github.com/docling-project/docling-pipelines/blob/main/docs/integrations/openlineage/OPENLINEAGE_GUIDE.md",
+    org_url: "https://github.com/docling-project/docling-pipelines",
+  },
+  {
     image: "egeria_logo_new.svg",
     org: "Egeria",
     full_name: "Egeria",
@@ -106,6 +116,16 @@ export const Producers: Array<Partner> = [
     org_url:
       "https://docs.google.com/presentation/d/e/2PACX-1vTCfQcWUM_9e-lNlBqtaWLPjQ7ihvwHPjq0sJ47eJjjc0zNoLXlWOdcznE90t6IVNGBWFwGZBoU-d-o/pub?start=true&loop=true&delayms=3000&slide=id.g136261d2e68_0_1",
   },
+  {
+    image: "prefect_logo.png",
+    org: "Prefect",
+    full_name: "Prefect",
+    description:
+      "OpenLineage-Prefect leverages the OpenLineage Python Client to collect, adapt and emit standard run-level information plus deployment, version, parent-run, and dataset information. Note: experimental and in active development.",
+    docs_url: "https://openlineage.io/docs/integrations/prefect/",
+    org_url: "https://github.com/PrefectHQ/prefect",
+  },
+
   {
     image: "snowflake_logo.svg",
     org: "Snowflake",

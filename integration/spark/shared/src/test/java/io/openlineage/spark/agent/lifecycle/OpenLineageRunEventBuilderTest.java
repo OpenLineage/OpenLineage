@@ -11,8 +11,13 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import io.micrometer.core.instrument.MockClock;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.simple.SimpleConfig;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineage.InputDataset;
@@ -24,6 +29,7 @@ import io.openlineage.client.OpenLineage.RunFacetsBuilder;
 import io.openlineage.client.circuitBreaker.TimeoutCircuitBreakerConfig;
 import io.openlineage.spark.agent.Versions;
 import io.openlineage.spark.agent.facets.DebugRunFacet;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
 import io.openlineage.spark.api.CustomFacetBuilder;
 import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark.api.OpenLineageEventHandlerFactory;
@@ -35,6 +41,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import lombok.SneakyThrows;
@@ -42,6 +49,9 @@ import org.apache.spark.SparkContext;
 import org.apache.spark.scheduler.ActiveJob;
 import org.apache.spark.scheduler.Stage;
 import org.apache.spark.sql.SparkSession;
+import org.apache.spark.sql.connector.catalog.Identifier;
+import org.apache.spark.sql.connector.catalog.Table;
+import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.execution.ui.SparkListenerSQLExecutionEnd;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -317,6 +327,112 @@ class OpenLineageRunEventBuilderTest {
 
     assertThatThrownBy(() -> builder.buildRun(runEventContext))
         .isInstanceOf(StackOverflowError.class);
+  }
+
+  @Test
+  void testBuildRunRecordsInputAndOutputDatasetExecutionTime() {
+    when(circuitBreakerConfig.getTimeout()).thenReturn(Optional.empty());
+    MockClock clock = new MockClock();
+    SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry(SimpleConfig.DEFAULT, clock);
+    OpenLineageContext timedContext =
+        OpenLineageContext.builder()
+            .sparkSession(session)
+            .sparkContext(session.sparkContext())
+            .openLineage(openLineage)
+            .meterRegistry(meterRegistry)
+            .openLineageConfig(config)
+            .build();
+    PartialFunction<Object, List<InputDataset>> timedInputBuilder =
+        new PartialFunction<Object, List<InputDataset>>() {
+          @Override
+          public List<InputDataset> apply(Object v1) {
+            clock.add(Duration.ofMillis(50));
+            return Collections.emptyList();
+          }
+
+          @Override
+          public boolean isDefinedAt(Object x) {
+            return true;
+          }
+        };
+    PartialFunction<Object, List<OutputDataset>> timedOutputBuilder =
+        new PartialFunction<Object, List<OutputDataset>>() {
+          @Override
+          public List<OutputDataset> apply(Object v1) {
+            clock.add(Duration.ofMillis(30));
+            return Collections.emptyList();
+          }
+
+          @Override
+          public boolean isDefinedAt(Object x) {
+            return true;
+          }
+        };
+    when(openLineageEventHandlerFactory.createInputDatasetBuilder(timedContext))
+        .thenReturn(Collections.singletonList(timedInputBuilder));
+    when(openLineageEventHandlerFactory.createOutputDatasetBuilder(timedContext))
+        .thenReturn(Collections.singletonList(timedOutputBuilder));
+
+    new OpenLineageRunEventBuilder(timedContext, openLineageEventHandlerFactory)
+        .buildRun(runEventContext);
+
+    Timer inputTimer = meterRegistry.find("openlineage.spark.dataset.input.execution.time").timer();
+    Timer outputTimer =
+        meterRegistry.find("openlineage.spark.dataset.output.execution.time").timer();
+    assertThat(inputTimer).isNotNull();
+    assertThat(inputTimer.count()).isEqualTo(1L);
+    assertThat(inputTimer.totalTime(TimeUnit.MILLISECONDS)).isEqualTo(50.0);
+    assertThat(outputTimer).isNotNull();
+    assertThat(outputTimer.count()).isEqualTo(1L);
+    assertThat(outputTimer.totalTime(TimeUnit.MILLISECONDS)).isEqualTo(30.0);
+  }
+
+  @Test
+  void testCatalogLoadsAreSharedWithinEachEventAndRefreshedBetweenEvents() throws Exception {
+    TableCatalog catalog = mock(TableCatalog.class);
+    Identifier identifier = Identifier.of(new String[] {"namespace"}, "table");
+    Table table = mock(Table.class);
+    when(catalog.loadTable(identifier)).thenReturn(table);
+
+    PartialFunction<Object, List<InputDataset>> inputBuilder =
+        new PartialFunction<Object, List<InputDataset>>() {
+          @Override
+          @SneakyThrows
+          public List<InputDataset> apply(Object ignored) {
+            CatalogUtils.loadTable(openLineageContext, catalog, identifier);
+            return Collections.emptyList();
+          }
+
+          @Override
+          public boolean isDefinedAt(Object ignored) {
+            return true;
+          }
+        };
+    PartialFunction<Object, List<OutputDataset>> outputBuilder =
+        new PartialFunction<Object, List<OutputDataset>>() {
+          @Override
+          @SneakyThrows
+          public List<OutputDataset> apply(Object ignored) {
+            CatalogUtils.loadTable(openLineageContext, catalog, identifier);
+            return Collections.emptyList();
+          }
+
+          @Override
+          public boolean isDefinedAt(Object ignored) {
+            return true;
+          }
+        };
+    when(openLineageEventHandlerFactory.createInputDatasetBuilder(openLineageContext))
+        .thenReturn(Collections.singletonList(inputBuilder));
+    when(openLineageEventHandlerFactory.createOutputDatasetBuilder(openLineageContext))
+        .thenReturn(Collections.singletonList(outputBuilder));
+
+    OpenLineageRunEventBuilder builder =
+        new OpenLineageRunEventBuilder(openLineageContext, openLineageEventHandlerFactory);
+    builder.buildRun(runEventContext);
+    builder.buildRun(runEventContext);
+
+    verify(catalog, times(2)).loadTable(identifier);
   }
 
   @SneakyThrows

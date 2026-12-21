@@ -37,6 +37,8 @@ but is already awaiting the resources.
 
 ![image](./run-life-cycle.svg)
 
+All events describing a single run **must** carry the same `runId`, and that `runId` **must not** be used for any other run within the same namespace. Consumers rely on this to correlate events into a single run, so a retry or restart of a job is a new run and requires a new `runId`. See [Run ID uniqueness](object-model.md#run-id-uniqueness) for details.
+
 ## Processing Types and Job Lifecycles
 
 Jobs can have different processing types that define their lifecycle characteristics. The [JobTypeJobFacet](facets/job-facets/job-type.md) `processingType` field indicates the nature of the job:
