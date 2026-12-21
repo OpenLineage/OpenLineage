@@ -2108,3 +2108,125 @@ def test_dbt_test_content_is_none_when_empty():
 )
 def test_dbt_test_severity(test_node, expected):
     assert dbt_test_severity(test_node) == expected
+
+
+class TestOutputStatistics:
+    """Zero is a known count (an empty output), not an unknown one."""
+
+    @staticmethod
+    def _output(processor, stats, adapter_response=None, adapter_type=Adapter.BIGQUERY):
+        processor.adapter_type = adapter_type
+        processor.dataset_namespace = "bigquery"
+        node = ModelNode(
+            type="model",
+            metadata_node={
+                "database": "DB",
+                "schema": "SCH",
+                "alias": "my_model",
+                "unique_id": "model.project.my_model",
+                "columns": {},
+            },
+            catalog_node={"columns": {}, "stats": stats},
+        )
+        return processor.node_to_output_dataset(node, has_facets=True, adapter_response=adapter_response)
+
+    @pytest.mark.parametrize(
+        "stats, adapter_response, expected",
+        [
+            pytest.param(
+                {"num_rows": {"value": 0.0}, "num_bytes": {"value": 0.0}},
+                None,
+                (0, 0),
+                id="empty-output-reports-zero",
+            ),
+            pytest.param(
+                {"num_rows": {"value": 0.0}, "num_bytes": {"value": 16.0}},
+                None,
+                (0, 16),
+                id="zero-rows-kept-next-to-known-size",
+            ),
+            pytest.param(
+                {"num_rows": {"value": 0.0}, "num_bytes": {"value": 16.0}},
+                {"rows_affected": 5},
+                (0, 16),
+                id="catalog-zero-not-overridden-by-adapter-response",
+            ),
+            pytest.param(
+                {"num_rows": {"value": 3.0}, "num_bytes": {"value": 16.0}},
+                {"rows_affected": 5, "bytes_processed": 99},
+                (3, 16),
+                id="catalog-wins-over-adapter-response",
+            ),
+            pytest.param(
+                {},
+                {"rows_affected": 5},
+                (5, None),
+                id="adapter-response-fills-unknown",
+            ),
+            pytest.param(
+                {"num_rows": {"value": None}, "num_bytes": {"value": "16.0"}},
+                {"rows_affected": 5},
+                (5, 16),
+                id="adapter-response-fills-null-catalog-value",
+            ),
+        ],
+    )
+    def test_output_statistics(self, dbt_artifact_processor, stats, adapter_response, expected):
+        output = self._output(dbt_artifact_processor, stats, adapter_response)
+        facet = output.outputFacets["outputStatistics"]
+        assert (facet.rowCount, facet.size) == expected
+
+    @pytest.mark.parametrize(
+        "stats, adapter_response",
+        [
+            pytest.param({}, None, id="no-statistics-anywhere"),
+            pytest.param({}, {"rows_affected": -1}, id="negative-rows-affected-is-unknown"),
+            pytest.param(
+                {},
+                {"rows_affected": 0, "bytes_processed": 0},
+                id="adapter-response-zero-is-unknown",
+            ),
+            pytest.param(
+                {"num_rows": {"value": None}, "num_bytes": {"value": None}},
+                None,
+                id="null-catalog-values-are-unknown",
+            ),
+        ],
+    )
+    def test_no_output_statistics_facet_when_unknown(self, dbt_artifact_processor, stats, adapter_response):
+        output = self._output(dbt_artifact_processor, stats, adapter_response)
+        assert not output.outputFacets
+
+    @pytest.mark.parametrize(
+        "adapter_type, stats, expected",
+        [
+            pytest.param(
+                Adapter.SNOWFLAKE,
+                {"row_count": {"value": 0}, "bytes": {"value": 0}},
+                (0, 0),
+                id="snowflake-zero",
+            ),
+            pytest.param(
+                Adapter.REDSHIFT,
+                {"rows": {"value": 0}, "size": {"value": 0}},
+                (0, 0),
+                id="redshift-zero-blocks",
+            ),
+            pytest.param(
+                Adapter.REDSHIFT,
+                {"rows": {"value": 7}, "size": {"value": 3}},
+                (7, 3 * 2**20),
+                id="redshift-blocks-to-bytes",
+            ),
+            pytest.param(
+                Adapter.REDSHIFT,
+                {"rows": {"value": 7}},
+                (7, None),
+                id="redshift-no-size",
+            ),
+        ],
+    )
+    def test_output_statistics_per_adapter(self, dbt_artifact_processor, adapter_type, stats, expected):
+        output = self._output(dbt_artifact_processor, stats, adapter_type=adapter_type)
+        facet = output.outputFacets["outputStatistics"]
+        assert (facet.rowCount, facet.size) == expected

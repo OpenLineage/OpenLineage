@@ -6,6 +6,7 @@ from openlineage.common.utils import (
     IncrementalFileReader,
     add_command_line_arg,
     add_or_replace_command_line_option,
+    get_from_multiple_chains,
     get_from_nullable_chain,
     has_command_line_option,
     parse_multiple_args,
@@ -33,6 +34,13 @@ def test_nullable_chain_does_not_mutate_chain():
 
     assert get_from_nullable_chain(x, chain) == 42
     assert chain == ["first", "second", "third"]
+
+
+def test_multiple_chains_keeps_falsy_present_value():
+    x = {"stats": {"num_rows": {"value": 0}, "row_count": {"value": 5}}}
+    chains = [["stats", "num_rows", "value"], ["stats", "row_count", "value"]]
+    assert get_from_multiple_chains(x, chains) == 0
+    assert get_from_multiple_chains({"stats": {}}, chains) is None
 
 
 def test_parse_single_arg_does_not_exist():

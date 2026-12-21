@@ -40,7 +40,8 @@ def get_from_nullable_chain(source: Any, chain: list[str]) -> Any | None:
 def get_from_multiple_chains(source: dict[str, Any], chains: list[list[str]]) -> Any | None:
     for chain in chains:
         result = get_from_nullable_chain(source, chain)
-        if result:
+        # A present value can be falsy (0 rows, 0 bytes); only None means the chain is absent.
+        if result is not None:
             return result
     return None
 
