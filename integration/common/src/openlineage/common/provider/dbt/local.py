@@ -116,7 +116,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
     @property
     def result_path(self) -> str:
         """The results the command writes: sources.json for source freshness, else run_results.json."""
-        if is_freshness_command(self.dbt_command_line):  # type: ignore[arg-type]
+        if is_freshness_command(self.dbt_command_line):
             return self.sources_path
         return self.run_result_path
 
@@ -266,7 +266,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
     ) -> tuple[dict[Any, Any], dict[Any, Any], dict[Any, Any], dict[Any, Any] | None]:
         manifest = self.load_metadata(self.manifest_path, list(range(2, 13)), self.logger)
 
-        freshness = is_freshness_command(self.dbt_command_line)  # type: ignore[arg-type]
+        freshness = is_freshness_command(self.dbt_command_line)
         if freshness:
             run_result = self.load_metadata(self.sources_path, list(range(1, 4)), self.logger)
         else:
