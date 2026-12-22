@@ -72,7 +72,7 @@ optional-dependencies.generator = [
   "datamodel-code-generator[http]==0.110.0",
 ]
 optional-dependencies.dev = [
-  "ty==1.0.0",
+  "ty==1.4.0",
   "types-PyYAML",
   "types-python-dateutil",
   "types-requests"
