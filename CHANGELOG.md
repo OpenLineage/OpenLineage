@@ -4,7 +4,7 @@
 
 ### Fixed
 
-* **SQL: Key `INSERT ... SELECT` column lineage by the target column list** [`#XXXX`](https://github.com/OpenLineage/OpenLineage/pull/XXXX) [@sshari94](https://github.com/sshari94)
+* **SQL: Key `INSERT ... SELECT` column lineage by the target column list** [`#5305`](https://github.com/OpenLineage/OpenLineage/pull/5305) [@sshari94](https://github.com/sshari94)
   *Names the output columns of `INSERT INTO t (a, b) SELECT ...` from the target column list positionally, instead of from the source expression names, so a reordered list is mapped correctly.*
 
 ## [1.54.0](https://github.com/OpenLineage/OpenLineage/compare/1.53.0...1.54.0)
