@@ -624,3 +624,31 @@ def test_kafka_transport_parent_run_facet_takes_precedence_over_parent_job_facet
         value=Serde.to_json(run_event_with_parent_v2).encode("utf-8"),
         on_delivery=ANY,
     )
+
+
+def test_kafka_transport_uses_producer_set_by_subclass_setup(
+    run_event: RunEvent, mocker: MockerFixture
+) -> None:
+    # subclasses override _setup_producer and only assign self.producer
+    producer = mocker.MagicMock()
+
+    class CustomKafkaTransport(KafkaTransport):
+        def _setup_producer(self, config: dict) -> None:
+            self.producer = producer
+
+    transport = CustomKafkaTransport(KafkaConfig(config={"bootstrap.servers": "localhost:9092"}, topic="t"))
+    transport.close()
+    transport.emit(run_event)
+
+    producer.produce.assert_called_once()
+
+
+def test_kafka_transport_raises_when_setup_does_not_set_producer(run_event: RunEvent) -> None:
+    class BrokenKafkaTransport(KafkaTransport):
+        def _setup_producer(self, config: dict) -> None:
+            pass
+
+    transport = BrokenKafkaTransport(KafkaConfig(config={"bootstrap.servers": "localhost:9092"}, topic="t"))
+
+    with pytest.raises(RuntimeError, match="did not set up a Kafka producer"):
+        transport.emit(run_event)

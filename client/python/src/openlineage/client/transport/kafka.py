@@ -143,8 +143,8 @@ class KafkaTransport(Transport):
         self,
         parent_run_facet: ParentRunFacet,
     ) -> tuple[str | None, str | None]:
-        parent_job_namespace = parent_run_facet.job.get("namespace")
-        parent_job_name = parent_run_facet.job.get("name")
+        parent_job_namespace: str | None = parent_run_facet.job.get("namespace")
+        parent_job_name: str | None = parent_run_facet.job.get("name")
         return parent_job_namespace, parent_job_name
 
     def _get_run_message_key_args_from_parent_run_facet_v2(
@@ -162,11 +162,16 @@ class KafkaTransport(Transport):
 
     def emit(self, event: Event) -> None:
         if self.producer is None:
+            # subclasses override _setup_producer and set self.producer
             self._setup_producer(self.kafka_config.config)
+        producer = self.producer
+        if producer is None:
+            msg = f"{self.__class__.__name__}._setup_producer did not set up a Kafka producer"
+            raise RuntimeError(msg)
 
         key = self.message_key or self._get_message_key(event)
 
-        self.producer.produce(  # type: ignore
+        producer.produce(
             topic=self.topic,
             key=key,
             value=Serde.to_json(event).encode("utf-8"),
@@ -198,7 +203,7 @@ class KafkaTransport(Transport):
         self.producer = None
         return all_processed
 
-    def _setup_producer(self, config: dict) -> None:  # type: ignore
+    def _setup_producer(self, config: dict[str, Any]) -> None:
         try:
             import confluent_kafka as kafka
 
