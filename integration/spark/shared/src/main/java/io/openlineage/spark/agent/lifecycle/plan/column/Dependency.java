@@ -112,7 +112,7 @@ class Dependency {
     }
     String quoted = Pattern.quote("`" + column.replace("`", "``") + "`");
     boolean canBeUnquoted =
-        column.matches(NAME + "(?:\\." + NAME + ")*") && !column.matches("\\d+");
+        column.matches(NAME + "(?:\\." + NAME + ")*+") && !column.matches("\\d+");
     return canBeUnquoted ? "(?:" + Pattern.quote(column) + "|" + quoted + ")" : quoted;
   }
 }
