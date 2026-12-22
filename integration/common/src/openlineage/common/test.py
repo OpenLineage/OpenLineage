@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import uuid
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
 from dateutil.parser import parse
@@ -67,11 +67,13 @@ def url_path(url) -> str:
 
 def setup_jinja() -> Environment:
     env = Environment()
-    env.globals["any"] = any  # type: ignore
-    env.globals["is_datetime"] = is_datetime  # type: ignore
-    env.globals["is_uuid"] = is_uuid  # type: ignore
-    env.globals["env_var"] = env_var  # type: ignore
-    env.globals["not_match"] = not_match  # type: ignore
+    # jinja2 leaves Environment.globals unannotated, so type checkers infer it from the default namespace
+    jinja_globals = cast("dict[str, Any]", env.globals)
+    jinja_globals["any"] = any
+    jinja_globals["is_datetime"] = is_datetime
+    jinja_globals["is_uuid"] = is_uuid
+    jinja_globals["env_var"] = env_var
+    jinja_globals["not_match"] = not_match
     env.filters["url_scheme_authority"] = url_scheme_authority
     env.filters["url_path"] = url_path
     return env
