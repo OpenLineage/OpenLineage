@@ -433,3 +433,54 @@ fn test_cte_column_lineage_rename_with_folded_reference() {
         }]
     );
 }
+
+#[test]
+fn join_keeps_known_outputs_of_partial_and_union_projections() {
+    for (body, name, mut expected) in [
+        (
+            "SELECT id, count(*) FROM a GROUP BY id",
+            "id",
+            vec!["id <- a.id"],
+        ),
+        ("SELECT *, upper(x) AS y FROM a", "y", vec!["y <- a.x"]),
+        (
+            "SELECT x AS id FROM a UNION ALL SELECT y AS id FROM c",
+            "id",
+            vec!["id <- a.x", "id <- c.y"],
+        ),
+    ] {
+        expected.push("v <- b.z");
+        expected.sort();
+        for sql in [
+            format!("WITH p AS ({body}), q AS (SELECT z AS v FROM b) INSERT INTO o SELECT {name}, v FROM p JOIN q ON p.{name}=q.v"),
+            format!("INSERT INTO o SELECT {name}, v FROM ({body}) p JOIN (SELECT z AS v FROM b) q ON p.{name}=q.v"),
+        ] {
+            let mut actual = edges(&sql, "postgres");
+            actual.sort();
+            assert_eq!(actual, expected, "{sql}");
+        }
+    }
+    assert!(edges(
+        "SELECT missing FROM (SELECT id, count(*) FROM a GROUP BY id) p JOIN b ON p.id=b.id",
+        "postgres"
+    )
+    .is_empty());
+}
+
+#[test]
+fn parenthesized_joins_preserve_visibility_and_key_ambiguity() {
+    for sql in [
+        "INSERT INTO o SELECT id FROM ((SELECT x AS id FROM a) d JOIN (SELECT y AS v FROM b) e ON d.id=e.v)",
+        "SELECT id FROM (((SELECT x AS id FROM a) d JOIN (SELECT y AS v FROM b) e ON d.id=e.v) CROSS JOIN (SELECT z FROM c) f)",
+    ] {
+        assert_eq!(edges(sql, "postgres"), vec!["id <- a.x"], "{sql}");
+    }
+    for sql in [
+        "SELECT id FROM ((SELECT x AS id FROM a) d JOIN (SELECT y AS id FROM b) e ON d.id=e.id)",
+        "SELECT id FROM ((SELECT x AS id FROM a) d JOIN b USING (id))",
+        "SELECT id FROM ((SELECT x AS id FROM a) d NATURAL JOIN b)",
+        "SELECT id FROM ((SELECT x AS id FROM a) d JOIN (SELECT y AS v FROM b) e ON d.id=e.v) g CROSS JOIN (SELECT z FROM c) f",
+    ] {
+        assert!(edges(sql, "postgres").is_empty(), "{sql}");
+    }
+}

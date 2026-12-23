@@ -88,9 +88,15 @@ pub struct UnqualifiedColumns {
     pub fallback: Option<DbTableMeta>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ProjectionNames {
+    pub names: Vec<Ident>,
+    pub complete: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct CteDependency {
-    pub columns: Option<Vec<Ident>>,
+    pub columns: ProjectionNames,
     // The CTE's name as written in its WITH clause, quote style included,
     // which decides how references to it fold.
     pub name: Ident,
@@ -390,14 +396,14 @@ impl<'a> Context<'a> {
         self.cte_by_key(&key).cloned()
     }
 
-    pub fn cte_columns(&self, name: &Ident) -> Option<(&[Ident], &ContextFrame)> {
+    pub fn cte_columns(&self, name: &Ident) -> Option<(&ProjectionNames, &ContextFrame)> {
         let key = ident_key(name, self.dialect.as_base());
         for frame in self.frames.iter().rev() {
             if frame.recursive_cte.as_ref().is_some_and(|(k, _)| k == &key) {
                 return None;
             }
             if let Some(cte) = frame.cte_dependencies.get(&key) {
-                return Some((cte.columns.as_deref()?, frame));
+                return Some((&cte.columns, frame));
             }
         }
         None
@@ -806,7 +812,7 @@ impl<'a> Context<'a> {
         cte_name: Ident,
         recursive: bool,
         always_used: bool,
-        columns: Option<Vec<Ident>>,
+        columns: ProjectionNames,
     ) {
         let dialect = self.dialect.as_base();
         let cte_key = ident_key(&cte_name, dialect);

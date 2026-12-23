@@ -1,7 +1,7 @@
 // Copyright 2018-2026 contributors to the OpenLineage project
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::context::{Context, ContextFrame, UnqualifiedColumns};
+use crate::context::{Context, ContextFrame, ProjectionNames, UnqualifiedColumns};
 use crate::dialect::allows_implicit_recursive_cte;
 use crate::dialect::ident_key;
 use crate::lineage::*;
@@ -12,9 +12,9 @@ use sqlparser::ast::{
     Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident,
     InTarget, Join, JoinConstraint, JoinOperator, MergeAction, MergeInsertKind, MergeUpdateKind,
     MultiTableInsertIntoClause, ObjectName, ObjectNamePart, Query, RenameTableNameKind, Select,
-    SelectItem, SetExpr, Statement, Subscript, Table, TableAlias, TableFactor, TableFunctionArgs,
-    TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan, WindowSpec,
-    WindowType, With,
+    SelectItem, SetExpr, SetQuantifier, Statement, Subscript, Table, TableAlias, TableFactor,
+    TableFunctionArgs, TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan,
+    WindowSpec, WindowType, With,
 };
 use sqlparser::dialect::{
     DatabricksDialect, Dialect, MsSqlDialect, MySqlDialect, SnowflakeDialect,
@@ -600,35 +600,48 @@ impl Visit for Select {
     }
 }
 
-// A wildcard or an alias column list can change the visible names. Only
-// use a complete projection when ruling out a relation as a possible source.
-fn projection_names(query: &Query, alias: &TableAlias) -> Option<Vec<Ident>> {
+// Known names can bind even in a partial projection. Only complete lists
+// can rule out a relation when choosing a fallback for other names.
+fn projection_names(query: &Query, alias: &TableAlias) -> ProjectionNames {
     if !alias.columns.is_empty() {
-        return None;
+        return ProjectionNames::default();
     }
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        return None;
+    let mut body = query.body.as_ref();
+    let select = loop {
+        match body {
+            SetExpr::Select(select) => break select,
+            SetExpr::Query(query) => body = &query.body,
+            SetExpr::SetOperation {
+                left,
+                set_quantifier: SetQuantifier::All | SetQuantifier::Distinct | SetQuantifier::None,
+                ..
+            } => body = left,
+            _ => return ProjectionNames::default(),
+        }
     };
-    select
-        .projection
-        .iter()
-        // An unnamed numeric literal cannot provide a named input column.
-        .filter(|item| {
-            !matches!(
-                item,
-                SelectItem::UnnamedExpr(Expr::Value(ValueWithSpan {
-                    value: Value::Number(..),
-                    ..
-                }))
-            )
-        })
-        .map(|item| match item {
+    let mut columns = ProjectionNames {
+        names: Vec::new(),
+        complete: true,
+    };
+    for item in &select.projection {
+        match item {
             SelectItem::ExprWithAlias { alias, .. }
-            | SelectItem::UnnamedExpr(Expr::Identifier(alias)) => Some(alias.clone()),
-            SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => parts.last().cloned(),
-            _ => None,
-        })
-        .collect()
+            | SelectItem::UnnamedExpr(Expr::Identifier(alias)) => columns.names.push(alias.clone()),
+            SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => {
+                if let Some(name) = parts.last() {
+                    columns.names.push(name.clone());
+                } else {
+                    columns.complete = false;
+                }
+            }
+            SelectItem::UnnamedExpr(Expr::Value(ValueWithSpan {
+                value: Value::Number(..),
+                ..
+            })) => {}
+            _ => columns.complete = false,
+        }
+    }
+    columns
 }
 
 // Some dialects parse UNNEST as a table function. In either representation
@@ -659,6 +672,28 @@ fn unnest_alias(relation: &TableFactor) -> Option<&TableAlias> {
     }
 }
 
+// Parentheses group joins without hiding their members. A group alias
+// introduces a separate namespace, so do not descend through it.
+fn visible_join_inputs<'a>(
+    table: &'a TableWithJoins,
+    relations: &mut Vec<&'a TableFactor>,
+    joins: &mut Vec<&'a Join>,
+) {
+    joins.extend(&table.joins);
+    for relation in table_with_joins_relations(table) {
+        if let TableFactor::NestedJoin {
+            table_with_joins,
+            alias: None,
+            ..
+        } = relation
+        {
+            visible_join_inputs(table_with_joins, relations, joins);
+        } else {
+            relations.push(relation);
+        }
+    }
+}
+
 fn unqualified_columns(
     select: &Select,
     context: &Context,
@@ -673,18 +708,29 @@ fn unqualified_columns(
             .and_modify(|existing| *existing = None)
             .or_insert(source);
     };
-    let single = matches!(select.from.as_slice(), [item] if item.joins.is_empty());
+    if let [table] = select.from.as_slice() {
+        if table.joins.is_empty()
+            && !matches!(
+                table.relation,
+                TableFactor::NestedJoin { alias: None, .. }
+                    | TableFactor::Pivot { .. }
+                    | TableFactor::Unpivot { .. }
+            )
+        {
+            return columns;
+        }
+    }
+    let mut relations = Vec::new();
+    let mut joins = Vec::new();
+    for table in &select.from {
+        visible_join_inputs(table, &mut relations, &mut joins);
+    }
+    let single = relations.len() == 1;
     // A unique visible projection wins. Only one remaining physical table
     // can supply names absent from every complete projection.
     let mut unknown = 0;
-    for mut relation in select.from.iter().flat_map(table_with_joins_relations) {
+    for mut relation in relations {
         if single {
-            if !matches!(
-                relation,
-                TableFactor::Pivot { .. } | TableFactor::Unpivot { .. }
-            ) {
-                break;
-            }
             while let TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } =
                 relation
             {
@@ -703,10 +749,7 @@ fn unqualified_columns(
                 alias: Some(alias),
                 ..
             } => {
-                let Some(names) = projection_names(subquery, alias) else {
-                    unknown += 1;
-                    continue;
-                };
+                let names = projection_names(subquery, alias);
                 (context.table_meta(vec![alias.name.clone()]), names, from)
             }
             TableFactor::Table {
@@ -727,14 +770,17 @@ fn unqualified_columns(
                     unknown += 1;
                     continue;
                 };
-                (context.table_meta(vec![cte]), names.to_vec(), frame)
+                (context.table_meta(vec![cte]), names.clone(), frame)
             }
             _ => {
                 unknown += 1;
                 continue;
             }
         };
-        for name in names {
+        if !names.complete {
+            unknown += 1;
+        }
+        for name in names.names {
             let column = ColumnMeta::new(name.value.clone(), Some(table.clone()));
             add(
                 &name,
@@ -747,7 +793,7 @@ fn unqualified_columns(
     }
     // USING and NATURAL can expose a single key shared by both inputs.
     // A unique visible label alone does not prove the source of that key.
-    for join in select.from.iter().flat_map(|item| &item.joins) {
+    for join in joins {
         match join_constraint(&join.join_operator) {
             Some(JoinConstraint::Using(keys)) => {
                 for key in keys {
