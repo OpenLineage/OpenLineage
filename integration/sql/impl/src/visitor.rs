@@ -679,8 +679,29 @@ fn visible_join_inputs<'a>(
     relations: &mut Vec<&'a TableFactor>,
     joins: &mut Vec<&'a Join>,
 ) {
-    joins.extend(&table.joins);
-    for relation in table_with_joins_relations(table) {
+    // SEMI and ANTI visit both inputs for dependencies and ON predicates,
+    // but only the preserved side contributes to SELECT. A right variant
+    // hides the preceding join chain within this FROM item.
+    let (first, rest) = match table.joins.iter().rposition(|join| {
+        matches!(
+            join.join_operator,
+            JoinOperator::RightSemi(_) | JoinOperator::RightAnti(_)
+        )
+    }) {
+        Some(i) => (&table.joins[i].relation, &table.joins[i + 1..]),
+        None => (&table.relation, table.joins.as_slice()),
+    };
+    let visible = rest.iter().filter(|join| {
+        !matches!(
+            join.join_operator,
+            JoinOperator::Semi(_)
+                | JoinOperator::LeftSemi(_)
+                | JoinOperator::Anti(_)
+                | JoinOperator::LeftAnti(_)
+        )
+    });
+    joins.extend(visible.clone());
+    for relation in std::iter::once(first).chain(visible.map(|join| &join.relation)) {
         if let TableFactor::NestedJoin {
             table_with_joins,
             alias: None,
@@ -730,7 +751,12 @@ fn unqualified_columns(
     // can supply names absent from every complete projection.
     let mut unknown = 0;
     for mut relation in relations {
-        if single {
+        let wrapped = single
+            && matches!(
+                relation,
+                TableFactor::Pivot { .. } | TableFactor::Unpivot { .. }
+            );
+        if wrapped {
             while let TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } =
                 relation
             {
@@ -761,7 +787,7 @@ fn unqualified_columns(
                 };
                 let Some(cte) = context.cte_named_by(&id) else {
                     unknown += 1;
-                    if !single {
+                    if !wrapped {
                         columns.fallback = Some(context.table_meta(id));
                     }
                     continue;

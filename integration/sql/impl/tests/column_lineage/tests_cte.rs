@@ -484,3 +484,55 @@ fn parenthesized_joins_preserve_visibility_and_key_ambiguity() {
         assert!(edges(sql, "postgres").is_empty(), "{sql}");
     }
 }
+
+#[test]
+fn semi_and_anti_joins_only_project_the_preserved_side() {
+    for (dialect, sql, expected) in [
+        (
+            "hive",
+            "SELECT id FROM a LEFT SEMI JOIN (SELECT x AS id FROM b) d ON a.id = d.id",
+            vec!["id <- a.id"],
+        ),
+        (
+            "databricks",
+            "WITH d AS (SELECT x AS id FROM b) SELECT id, name FROM a LEFT ANTI JOIN d ON a.id = d.id",
+            vec!["id <- a.id", "name <- a.name"],
+        ),
+        (
+            "generic",
+            "SELECT id FROM (SELECT x AS id FROM a) d RIGHT SEMI JOIN b ON d.id = b.id",
+            vec!["id <- b.id"],
+        ),
+        (
+            "generic",
+            "SELECT id FROM (SELECT x AS id FROM a) d RIGHT ANTI JOIN b ON d.id = b.id",
+            vec!["id <- b.id"],
+        ),
+        (
+            "generic",
+            "SELECT id FROM (SELECT x AS id FROM a) d SEMI JOIN b USING (id)",
+            vec!["id <- a.x"],
+        ),
+        (
+            "generic",
+            "SELECT id FROM a ANTI JOIN (SELECT x AS id FROM b) d ON a.id = d.id",
+            vec!["id <- a.id"],
+        ),
+    ] {
+        assert_eq!(edges(sql, dialect), expected, "{sql}");
+        let inputs = test_sql_dialect(sql, dialect).unwrap().table_lineage.in_tables;
+        assert_eq!(inputs, vec![table("a"), table("b")], "{sql}");
+    }
+}
+
+#[test]
+fn right_anti_hides_only_its_left_chain() {
+    let sql = "SELECT id, label FROM (SELECT z AS label FROM labels) l,
+               (SELECT x AS id FROM a) d JOIN b USING (id)
+               RIGHT ANTI JOIN c ON b.id = c.id
+               LEFT SEMI JOIN (SELECT y AS id FROM e) f ON c.id = f.id";
+    assert_eq!(
+        edges(sql, "generic"),
+        vec!["id <- c.id", "label <- labels.z"]
+    );
+}
