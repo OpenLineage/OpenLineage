@@ -306,16 +306,24 @@ fn qualifier_in_a_nested_query_does_not_bind_to_an_enclosing_from_item() {
 
 #[test]
 fn cte_does_not_capture_a_qualifier_an_enclosing_from_item_introduces() {
-    // `orders` may name `raw.orders` in both, so CTE `Orders` must not take
-    // it; the qualifier stays as written, as on `main`.
-    for sql in [
-        "WITH Orders AS (SELECT id FROM wrong_src) \
-         SELECT id FROM (SELECT 1) t JOIN raw.orders ON 1 = (SELECT orders.id FROM helper)",
-        "WITH Orders AS (SELECT id FROM wrong_src) \
-         SELECT (SELECT orders.id FROM helper) AS id FROM raw.orders",
-    ] {
-        assert_eq!(edges(sql, "snowflake"), vec!["id <- orders.id"], "{sql}");
-    }
+    // The JOIN predicate cannot supply the projected id. Only raw.orders
+    // can supply it, and the unrelated CTE must not capture the reference.
+    assert_eq!(
+        edges(
+            "WITH Orders AS (SELECT id FROM wrong_src)
+               SELECT id FROM (SELECT 1) t JOIN raw.orders ON 1 = (SELECT orders.id FROM helper)",
+            "snowflake"
+        ),
+        vec!["id <- raw.orders.id"]
+    );
+    assert_eq!(
+        edges(
+            "WITH Orders AS (SELECT id FROM wrong_src)
+               SELECT (SELECT orders.id FROM helper) AS id FROM raw.orders",
+            "snowflake"
+        ),
+        vec!["id <- orders.id"]
+    );
 }
 
 #[test]

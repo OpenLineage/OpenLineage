@@ -1,8 +1,9 @@
 // Copyright 2018-2026 contributors to the OpenLineage project
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::context::{Context, ContextFrame};
+use crate::context::{Context, ContextFrame, UnqualifiedColumns};
 use crate::dialect::allows_implicit_recursive_cte;
+use crate::dialect::ident_key;
 use crate::lineage::*;
 
 use anyhow::{anyhow, Result};
@@ -47,7 +48,8 @@ impl Visit for With {
                 *cte.query.body,
                 SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_)
             );
-            context.adjust_cte_dependencies(cte.alias.name.clone(), recursive, is_dml);
+            let columns = projection_names(&cte.query, &cte.alias);
+            context.adjust_cte_dependencies(cte.alias.name.clone(), recursive, is_dml, columns);
         }
         Ok(())
     }
@@ -205,10 +207,7 @@ impl Visit for Expr {
                     let descendant = column_ctx.name.clone();
                     context.add_column_ancestors(
                         ColumnMeta::new(descendant, None),
-                        vec![ColumnMeta::new(
-                            id.value.clone(),
-                            context.table_context().clone(),
-                        )],
+                        vec![context.unqualified_column(id)],
                     );
                 }
             }
@@ -482,44 +481,44 @@ impl Visit for WindowSpec {
     }
 }
 
+fn join_constraint(operator: &JoinOperator) -> Option<&JoinConstraint> {
+    match operator {
+        JoinOperator::Join(constraint)
+        | JoinOperator::Inner(constraint)
+        | JoinOperator::Left(constraint)
+        | JoinOperator::LeftOuter(constraint)
+        | JoinOperator::Right(constraint)
+        | JoinOperator::RightOuter(constraint)
+        | JoinOperator::FullOuter(constraint)
+        | JoinOperator::CrossJoin(constraint)
+        | JoinOperator::Semi(constraint)
+        | JoinOperator::LeftSemi(constraint)
+        | JoinOperator::RightSemi(constraint)
+        | JoinOperator::Anti(constraint)
+        | JoinOperator::LeftAnti(constraint)
+        | JoinOperator::RightAnti(constraint)
+        | JoinOperator::StraightJoin(constraint)
+        | JoinOperator::AsOf { constraint, .. } => Some(constraint),
+        JoinOperator::CrossApply
+        | JoinOperator::OuterApply
+        | JoinOperator::ArrayJoin
+        | JoinOperator::LeftArrayJoin
+        | JoinOperator::InnerArrayJoin => None,
+    }
+}
+
 impl Visit for Join {
     fn visit(&self, context: &mut Context) -> Result<()> {
         self.relation.visit(context)?;
-
-        let constraint = match &self.join_operator {
-            JoinOperator::Join(constraint)
-            | JoinOperator::Inner(constraint)
-            | JoinOperator::Left(constraint)
-            | JoinOperator::LeftOuter(constraint)
-            | JoinOperator::Right(constraint)
-            | JoinOperator::RightOuter(constraint)
-            | JoinOperator::FullOuter(constraint)
-            | JoinOperator::CrossJoin(constraint)
-            | JoinOperator::Semi(constraint)
-            | JoinOperator::LeftSemi(constraint)
-            | JoinOperator::RightSemi(constraint)
-            | JoinOperator::Anti(constraint)
-            | JoinOperator::LeftAnti(constraint)
-            | JoinOperator::RightAnti(constraint)
-            | JoinOperator::StraightJoin(constraint) => constraint,
-            JoinOperator::AsOf {
-                match_condition,
-                constraint,
-            } => {
-                match_condition.visit(context)?;
-                constraint
-            }
-            JoinOperator::CrossApply
-            | JoinOperator::OuterApply
-            | JoinOperator::ArrayJoin
-            | JoinOperator::LeftArrayJoin
-            | JoinOperator::InnerArrayJoin => return Ok(()),
-        };
-
-        if let JoinConstraint::On(expr) = constraint {
-            expr.visit(context)?;
+        if let JoinOperator::AsOf {
+            match_condition, ..
+        } = &self.join_operator
+        {
+            visit_isolated(context, |ctx| match_condition.visit(ctx))?;
         }
-
+        if let Some(JoinConstraint::On(expr)) = join_constraint(&self.join_operator) {
+            visit_isolated(context, |ctx| expr.visit(ctx))?;
+        }
         Ok(())
     }
 }
@@ -564,6 +563,8 @@ impl Visit for Select {
         }
         let tables_frame = context.with_correlation_names(names, |context| {
             let tables_frame = visit_from(&self.from, context)?;
+            let bindings = unqualified_columns(self, context, &tables_frame);
+            context.set_unqualified_columns(bindings);
             visit_select_clauses(self, context)?;
             Ok(tables_frame)
         })?;
@@ -597,6 +598,172 @@ impl Visit for Select {
 
         Ok(())
     }
+}
+
+// A wildcard or an alias column list can change the visible names. Only
+// use a complete projection when ruling out a relation as a possible source.
+fn projection_names(query: &Query, alias: &TableAlias) -> Option<Vec<Ident>> {
+    if !alias.columns.is_empty() {
+        return None;
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    select
+        .projection
+        .iter()
+        // An unnamed numeric literal cannot provide a named input column.
+        .filter(|item| {
+            !matches!(
+                item,
+                SelectItem::UnnamedExpr(Expr::Value(ValueWithSpan {
+                    value: Value::Number(..),
+                    ..
+                }))
+            )
+        })
+        .map(|item| match item {
+            SelectItem::ExprWithAlias { alias, .. }
+            | SelectItem::UnnamedExpr(Expr::Identifier(alias)) => Some(alias.clone()),
+            SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => parts.last().cloned(),
+            _ => None,
+        })
+        .collect()
+}
+
+// Some dialects parse UNNEST as a table function. In either representation
+// its declared output names must not be attributed to the other join input.
+fn unnest_alias(relation: &TableFactor) -> Option<&TableAlias> {
+    match relation {
+        TableFactor::UNNEST {
+            alias,
+            with_offset: false,
+            with_ordinality: false,
+            ..
+        } => alias.as_ref(),
+        TableFactor::Table {
+            name,
+            alias,
+            args: Some(_),
+            with_ordinality: false,
+            ..
+        } => {
+            let [ObjectNamePart::Identifier(id)] = name.0.as_slice() else {
+                return None;
+            };
+            alias
+                .as_ref()
+                .filter(|_| id.quote_style.is_none() && id.value.eq_ignore_ascii_case("unnest"))
+        }
+        _ => None,
+    }
+}
+
+fn unqualified_columns(
+    select: &Select,
+    context: &Context,
+    from: &ContextFrame,
+) -> UnqualifiedColumns {
+    let mut columns = UnqualifiedColumns::default();
+    let dialect = context.dialect().as_base();
+    let mut add = |name: &Ident, source: Option<ColumnMeta>| {
+        columns
+            .names
+            .entry(ident_key(name, dialect))
+            .and_modify(|existing| *existing = None)
+            .or_insert(source);
+    };
+    let single = matches!(select.from.as_slice(), [item] if item.joins.is_empty());
+    // A unique visible projection wins. Only one remaining physical table
+    // can supply names absent from every complete projection.
+    let mut unknown = 0;
+    for mut relation in select.from.iter().flat_map(table_with_joins_relations) {
+        if single {
+            if !matches!(
+                relation,
+                TableFactor::Pivot { .. } | TableFactor::Unpivot { .. }
+            ) {
+                break;
+            }
+            while let TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } =
+                relation
+            {
+                relation = table;
+            }
+        }
+        if let Some(alias) = unnest_alias(relation).filter(|a| !a.columns.is_empty()) {
+            for column in &alias.columns {
+                add(&column.name, None);
+            }
+            continue;
+        }
+        let (table, names, frame) = match relation {
+            TableFactor::Derived {
+                subquery,
+                alias: Some(alias),
+                ..
+            } => {
+                let Some(names) = projection_names(subquery, alias) else {
+                    unknown += 1;
+                    continue;
+                };
+                (context.table_meta(vec![alias.name.clone()]), names, from)
+            }
+            TableFactor::Table {
+                alias, args: None, ..
+            } if alias.as_ref().is_none_or(|a| a.columns.is_empty()) => {
+                let Some(id) = get_table_name_from_table_factor(relation, context) else {
+                    unknown += 1;
+                    continue;
+                };
+                let Some(cte) = context.cte_named_by(&id) else {
+                    unknown += 1;
+                    if !single {
+                        columns.fallback = Some(context.table_meta(id));
+                    }
+                    continue;
+                };
+                let Some((names, frame)) = context.cte_columns(&cte) else {
+                    unknown += 1;
+                    continue;
+                };
+                (context.table_meta(vec![cte]), names.to_vec(), frame)
+            }
+            _ => {
+                unknown += 1;
+                continue;
+            }
+        };
+        for name in names {
+            let column = ColumnMeta::new(name.value.clone(), Some(table.clone()));
+            add(
+                &name,
+                frame
+                    .column_ancestry
+                    .contains_key(&column)
+                    .then_some(column),
+            );
+        }
+    }
+    // USING and NATURAL can expose a single key shared by both inputs.
+    // A unique visible label alone does not prove the source of that key.
+    for join in select.from.iter().flat_map(|item| &item.joins) {
+        match join_constraint(&join.join_operator) {
+            Some(JoinConstraint::Using(keys)) => {
+                for key in keys {
+                    if let [ObjectNamePart::Identifier(name)] = key.0.as_slice() {
+                        columns.names.insert(ident_key(name, dialect), None);
+                    }
+                }
+            }
+            Some(JoinConstraint::Natural) if unknown > 0 => return UnqualifiedColumns::default(),
+            _ => {}
+        }
+    }
+    if unknown != 1 {
+        columns.fallback = None;
+    }
+    columns
 }
 
 fn derived_table_alias(relation: &TableFactor) -> Option<&TableAlias> {
