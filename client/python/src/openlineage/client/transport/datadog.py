@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import attr
+from openlineage.client import event_v2
+from openlineage.client.run import JobEvent, RunEvent
 from openlineage.client.transport.async_http import AsyncHttpConfig, AsyncHttpTransport
 from openlineage.client.transport.http import HttpConfig, HttpTransport
 from openlineage.client.transport.transport import Config, Transport
@@ -160,14 +162,14 @@ class DatadogTransport(Transport):
         if wildcard_rules.get("*"):
             return True
 
-        if not hasattr(event, "job") or not hasattr(event.job, "facets"):
+        if not isinstance(event, (RunEvent, JobEvent, event_v2.RunEvent, event_v2.JobEvent)):
             return False
 
         job_facets = event.job.facets
         if not job_facets:
             return False
 
-        job_type_facet = job_facets.get("jobType")  # type: ignore
+        job_type_facet = job_facets.get("jobType")
         if not job_type_facet:
             return False
 

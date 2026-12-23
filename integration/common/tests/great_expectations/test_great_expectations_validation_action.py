@@ -4,6 +4,8 @@
 import datetime
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 from urllib.parse import urlparse
 
@@ -460,3 +462,74 @@ def test_emitted_event_producer_and_event_time(tmpdir):
         f"https://github.com/OpenLineage/OpenLineage/tree/{__version__}"
         "/integration/common/src/openlineage/common/provider/great_expectations"
     )
+
+
+@pytest.mark.parametrize(
+    "parent_kwargs, expected_parent",
+    [
+        (
+            {
+                "openlineage_parent_run_id": "3bb703d1-09c1-4a42-8da5-35a0b3216072",
+                "openlineage_parent_job_namespace": "parent_ns",
+                "openlineage_parent_job_name": "parent_job",
+            },
+            {"namespace": "parent_ns", "name": "parent_job"},
+        ),
+        # the spec requires the parent job's namespace and name, so the facet is skipped without them
+        ({"openlineage_parent_run_id": "3bb703d1-09c1-4a42-8da5-35a0b3216072"}, None),
+    ],
+)
+def test_parent_run_facet_requires_parent_job(tmpdir, parent_kwargs, expected_parent):
+    df = pandas.DataFrame({"name": ["Alice", "Bob"]})
+
+    ctx = get_context(context_root_dir=str(tmpdir / "gx"), mode="ephemeral")
+    ctx.suites.add(ExpectationSuite("test_suite"))
+
+    from great_expectations.datasource.fluent import PandasDatasource
+
+    datasource = PandasDatasource(name="pandas_datasource")
+    ctx.add_datasource(datasource=datasource)
+    asset = datasource.add_dataframe_asset(name="test_dataframe")
+    validator = ctx.get_validator(
+        batch_request=asset.build_batch_request(options={"dataframe": df}),
+        expectation_suite_name="test_suite",
+    )
+
+    action = OpenLineageValidationAction(
+        name="openlineage_test_action",
+        openlineage_host="http://localhost:5000",
+        openlineage_namespace="test_ns",
+        do_publish=False,
+        job_name="test_expectations_job",
+        **parent_kwargs,
+    )
+    ol_result = action._run(
+        validation_result_suite=validator.validate(),
+        validation_result_suite_identifier=ValidationResultIdentifier(
+            ExpectationSuiteIdentifier("test_suite"), RunIdentifier(run_name="test_run"), "batch_id"
+        ),
+        data_asset=validator,
+    )
+
+    parent = ol_result["run"]["facets"].get("parent")
+    if expected_parent is None:
+        assert parent is None
+    else:
+        assert {key: parent["job"][key] for key in ("namespace", "name")} == expected_parent
+        assert parent["run"]["runId"] == parent_kwargs["openlineage_parent_run_id"]
+
+
+def test_action_imports_without_sqlalchemy():
+    # Pandas-only Great Expectations setups do not install SQLAlchemy.
+    code = """
+import builtins, sys
+real_import = builtins.__import__
+def blocked(name, *args, **kwargs):
+    if name == "sqlalchemy" or name.startswith("sqlalchemy."):
+        raise ImportError("sqlalchemy is not installed")
+    return real_import(name, *args, **kwargs)
+builtins.__import__ = blocked
+import openlineage.common.provider.great_expectations.action
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
