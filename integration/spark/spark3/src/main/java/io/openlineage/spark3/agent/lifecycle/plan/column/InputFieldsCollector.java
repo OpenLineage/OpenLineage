@@ -7,6 +7,7 @@ package io.openlineage.spark3.agent.lifecycle.plan.column;
 
 import com.google.cloud.spark.bigquery.BigQueryRelation;
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.lifecycle.plan.KafkaMicroBatchStreamStrategy;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilder;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageContext;
 import io.openlineage.spark.agent.util.BigQueryUtils;
@@ -36,6 +37,8 @@ import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.catalyst.plans.logical.OneRowRelation;
 import org.apache.spark.sql.catalyst.plans.logical.ReplaceTableAsSelect;
 import org.apache.spark.sql.catalyst.plans.logical.UnaryNode;
+import org.apache.spark.sql.connector.read.streaming.Offset;
+import org.apache.spark.sql.connector.read.streaming.SparkDataStream;
 import org.apache.spark.sql.execution.ExternalRDD;
 import org.apache.spark.sql.execution.LogicalRDD;
 import org.apache.spark.sql.execution.columnar.InMemoryRelation;
@@ -44,10 +47,19 @@ import org.apache.spark.sql.execution.datasources.LogicalRelation;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCRelation;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2ScanRelation;
+import org.apache.spark.sql.execution.datasources.v2.StreamingDataSourceV2Relation;
+import org.apache.spark.sql.types.StructType;
 
 /** Traverses LogicalPlan and collect input fields with the corresponding ExprId. */
 @Slf4j
 public class InputFieldsCollector {
+
+  private static final String KAFKA_MICRO_BATCH_STREAM_CLASS_NAME =
+      "org.apache.spark.sql.kafka010.KafkaMicroBatchStream";
+  // Absent from Spark 3.2, which this module compiles against, so it is
+  // detected by name and read reflectively instead of referenced directly.
+  private static final String STREAMING_DATA_SOURCE_V2_SCAN_RELATION_CLASS_NAME =
+      "org.apache.spark.sql.execution.datasources.v2.StreamingDataSourceV2ScanRelation";
 
   public static void collect(ColumnLevelLineageContext context, LogicalPlan plan) {
     discoverInputsFromNode(context, plan);
@@ -126,7 +138,16 @@ public class InputFieldsCollector {
 
   private static List<DatasetIdentifier> extractDatasetIdentifier(
       ColumnLevelLineageContext context, LogicalPlan node) {
-    if (node instanceof DataSourceV2Relation) {
+    if (node instanceof StreamingDataSourceV2Relation) {
+      StreamingDataSourceV2Relation relation = (StreamingDataSourceV2Relation) node;
+      return extractKafkaDatasetIdentifiers(
+          relation.stream(),
+          relation.schema(),
+          ScalaConversionUtils.asJavaOptional(relation.startOffset()));
+    } else if (STREAMING_DATA_SOURCE_V2_SCAN_RELATION_CLASS_NAME.equals(
+        node.getClass().getCanonicalName())) {
+      return extractKafkaDatasetIdentifiers(node);
+    } else if (node instanceof DataSourceV2Relation) {
       return extractDatasetIdentifier(context, (DataSourceV2Relation) node);
     } else if (node instanceof DataSourceV2ScanRelation) {
       return extractDatasetIdentifier(context, ((DataSourceV2ScanRelation) node).relation());
@@ -168,6 +189,40 @@ public class InputFieldsCollector {
     }
 
     return Collections.emptyList();
+  }
+
+  /**
+   * Streaming Kafka leaves are not DataSourceV2Relations, so without this the Kafka value ExprId
+   * never binds to a dataset and column lineage is omitted. Identifiers come from the same strategy
+   * that builds the dataset-level inputs, so names match.
+   */
+  private static List<DatasetIdentifier> extractKafkaDatasetIdentifiers(
+      SparkDataStream stream, StructType schema, Optional<Offset> startOffset) {
+    if (!KAFKA_MICRO_BATCH_STREAM_CLASS_NAME.equals(stream.getClass().getCanonicalName())) {
+      log.debug(
+          "Could not extract dataset identifier from streaming relation with stream {}",
+          stream.getClass().getCanonicalName());
+      return Collections.emptyList();
+    }
+    return new KafkaMicroBatchStreamStrategy(schema, stream, startOffset).getDatasetIdentifiers();
+  }
+
+  @SuppressWarnings({"PMD.AvoidCatchingGenericException", "unchecked"})
+  private static List<DatasetIdentifier> extractKafkaDatasetIdentifiers(LogicalPlan scanRelation) {
+    try {
+      SparkDataStream stream =
+          (SparkDataStream) scanRelation.getClass().getMethod("stream").invoke(scanRelation);
+      Object relation = scanRelation.getClass().getMethod("relation").invoke(scanRelation);
+      StructType schema = (StructType) relation.getClass().getMethod("schema").invoke(relation);
+      scala.Option<Offset> startOffset =
+          (scala.Option<Offset>)
+              scanRelation.getClass().getMethod("startOffset").invoke(scanRelation);
+      return extractKafkaDatasetIdentifiers(
+          stream, schema, ScalaConversionUtils.asJavaOptional(startOffset));
+    } catch (Exception e) {
+      log.warn("Could not extract dataset identifier from {}", scanRelation, e);
+      return Collections.emptyList();
+    }
   }
 
   static List<DatasetIdentifier> extractDatasetIdentifier(
