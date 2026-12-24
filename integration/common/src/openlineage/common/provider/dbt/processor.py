@@ -995,10 +995,11 @@ class DbtArtifactProcessor:
         if not has_facets:
             return OutputDataset(name=name, namespace=namespace, facets=facets)
 
-        row_count = 0
-        byte_count = 0
+        # None means unknown; 0 is a known value (an empty output) and is reported as 0.
+        row_count: int | None = None
+        byte_count: int | None = None
         if node.catalog_node:
-            row_count = (
+            row_count = self._known_count(
                 get_from_multiple_chains(
                     node.catalog_node,
                     [
@@ -1007,10 +1008,9 @@ class DbtArtifactProcessor:
                         ["stats", "rows", "value"],  # redshift
                     ],
                 )
-                or 0
             )
 
-            byte_count = (
+            byte_count = self._known_count(
                 get_from_multiple_chains(
                     node.catalog_node,
                     [
@@ -1018,39 +1018,73 @@ class DbtArtifactProcessor:
                         ["stats", "bytes", "value"],  # snowflake
                     ],
                 )
-                or 0
             )
 
-            if self.adapter_type == Adapter.REDSHIFT:
+            if self.adapter_type == Adapter.REDSHIFT and byte_count is None:
                 # size is the number of 1MB blocks
-                blocks_count = (
+                blocks_count = self._known_count(
                     get_from_multiple_chains(
                         node.catalog_node,
                         [
                             ["stats", "size", "value"],
                         ],
                     )
-                    or 0
                 )
-                byte_count = byte_count or blocks_count * (2**20)
+                if blocks_count is not None:
+                    byte_count = blocks_count * (2**20)
 
         if adapter_response:
-            row_count = row_count or adapter_response.get("rows_affected", 0)
-            byte_count = byte_count or adapter_response.get("bytes_processed", 0)
+            # The adapter response only fills in values the catalog does not know.
+            # Its zeros stay unknown: rows_affected is 0 for materializations that
+            # report no DML count, and bytes_processed is bytes scanned, not written,
+            # so neither proves the output is empty the way a catalog 0 does.
+            if row_count is None:
+                row_count = self._known_count(adapter_response.get("rows_affected"), zero_is_unknown=True)
+            if byte_count is None:
+                byte_count = self._known_count(adapter_response.get("bytes_processed"), zero_is_unknown=True)
 
-        row_count = int(row_count)
-        byte_count = int(byte_count)
-        if not row_count and not byte_count:
+        if row_count is None and byte_count is None:
             return OutputDataset(name=name, namespace=namespace, facets=facets)
 
         output_facets: dict[str, OutputDatasetFacet] = {}
         output_facets["outputStatistics"] = (
             output_statistics_output_dataset.OutputStatisticsOutputDatasetFacet(
-                rowCount=row_count if row_count > 0 else None,
-                size=byte_count if byte_count > 0 else None,
+                rowCount=row_count,
+                size=byte_count,
             )
         )
         return OutputDataset(name=name, namespace=namespace, facets=facets, outputFacets=output_facets)
+
+    @staticmethod
+    def _known_count(value: Any, zero_is_unknown: bool = False) -> int | None:
+        """A statistics count as an int, or None when it is unknown.
+
+        Catalog values arrive as floats (``1.0``) or strings, adapter responses as ints.
+        Negative values are sentinels for unknown (e.g. ``rows_affected: -1``),
+        and unparseable values are dropped rather than failing event processing.
+        """
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            if isinstance(value, str):
+                try:
+                    # Integer strings parse as int directly: routing them through
+                    # float loses precision above 2**53.
+                    numeric = int(value)
+                except ValueError:
+                    numeric = float(value)
+            else:
+                numeric = value
+            # Sign check before int() truncation, so -0.5 stays unknown
+            # instead of truncating to a known-empty 0.
+            if numeric < 0:
+                return None
+            count = int(numeric)
+        except (TypeError, ValueError, ArithmeticError):
+            return None
+        if zero_is_unknown and count == 0:
+            return None
+        return count
 
     def _format_dataset_name(self, database: str | None, schema: str | None, table: str) -> str:
         return ".".join(list(filter(None, [database, schema, table])))
