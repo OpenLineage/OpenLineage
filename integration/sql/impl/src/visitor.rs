@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::context::{Context, ContextFrame};
-use crate::dialect::allows_implicit_recursive_cte;
+use crate::dialect::{allows_forward_cte_reference, allows_implicit_recursive_cte};
 use crate::lineage::*;
 
 use anyhow::{anyhow, Result};
@@ -12,8 +12,8 @@ use sqlparser::ast::{
     InTarget, Join, JoinConstraint, JoinOperator, MergeAction, MergeInsertKind, MergeUpdateKind,
     MultiTableInsertIntoClause, ObjectName, ObjectNamePart, Query, RenameTableNameKind, Select,
     SelectItem, SetExpr, Statement, Subscript, Table, TableAlias, TableFactor, TableFunctionArgs,
-    TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan, WindowSpec,
-    WindowType, With,
+    TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan,
+    WildcardAdditionalOptions, WindowSpec, WindowType, With,
 };
 use sqlparser::dialect::{
     DatabricksDialect, Dialect, MsSqlDialect, MySqlDialect, SnowflakeDialect,
@@ -41,7 +41,10 @@ impl Visit for With {
             cte.query.visit(context)?;
             if let Some(frame) = context.pop_frame() {
                 let table = context.table_meta(vec![cte.alias.name.clone()]);
-                context.collect_with_table(frame, table);
+                context.collect_cte(frame, table.clone(), recursive);
+                if let Some(source) = pass_through_source(&cte.query, &cte.alias, context) {
+                    context.add_cte_pass_through(table, source);
+                }
             }
             let is_dml = matches!(
                 *cte.query.body,
@@ -115,7 +118,10 @@ impl Visit for TableFactor {
 
                 if let Some(alias) = alias {
                     let table = context.table_meta(vec![alias.name.clone()]);
-                    context.collect_with_table(frame, table);
+                    context.collect_with_table(frame, table.clone());
+                    if let Some(source) = pass_through_source(subquery, alias, context) {
+                        context.add_pass_through(table, source);
+                    }
                 } else {
                     context.collect(frame);
                 }
@@ -558,6 +564,23 @@ impl Visit for Select {
         }
         let tables_frame = context.with_correlation_names(names, |context| {
             let tables_frame = visit_from(&self.from, context)?;
+
+            // An unqualified column of a lone pass-through derived table can only
+            // be found through the alias.
+            if let [TableWithJoins {
+                relation:
+                    TableFactor::Derived {
+                        alias: Some(alias), ..
+                    },
+                joins,
+            }] = self.from.as_slice()
+            {
+                let table = context.table_meta(vec![alias.name.clone()]);
+                if joins.is_empty() && tables_frame.is_pass_through(&table) {
+                    context.set_table_context(Some(table));
+                }
+            }
+
             visit_select_clauses(self, context)?;
             Ok(tables_frame)
         })?;
@@ -791,7 +814,9 @@ impl Visit for Query {
 
         // Resolve column lineage and CTE inputs/dependencies within this
         // query's scope before merging `body_frame` into the enclosing frame.
-        body_frame.coalesce(&with_frame);
+        let allow_forward =
+            allows_forward_cte_reference(context.dialect().as_base(), with.recursive);
+        body_frame.coalesce_ctes(&with_frame, allow_forward);
         context.resolve_cte_scope(with_frame, &mut body_frame, with.recursive);
         context.collect(body_frame);
 
@@ -1084,10 +1109,12 @@ impl Visit for Statement {
             _ => {}
         }
 
-        let frame = context.pop_frame().unwrap();
+        let mut frame = context.pop_frame().unwrap();
         if context.is_main() {
             context.collect_inputs(&frame);
         }
+        // Nothing reads a pass-through once its statement is over.
+        frame.clear_pass_through();
         context.collect(frame);
 
         Ok(())
@@ -1200,11 +1227,7 @@ fn resolve_effective_table_name(
 ) -> Option<Vec<Ident>> {
     let dialect = context.dialect().as_base();
     let idents = if dialect.is::<DatabricksDialect>() || dialect.is::<MsSqlDialect>() {
-        let is_identifier_function = matches!(
-            name.0.as_slice(),
-            [ObjectNamePart::Identifier(ident)] if ident.value.eq_ignore_ascii_case("identifier")
-        );
-        if is_identifier_function {
+        if is_identifier_function(name, dialect) {
             if let Some(args) = args {
                 if args.args.len() != 1 {
                     return None;
@@ -1290,6 +1313,78 @@ fn convert_copy_location_to_idents(object_name: &ObjectName) -> Vec<Ident> {
     } else {
         convert_to_idents(object_name)
     }
+}
+
+/// The table a query takes all of its columns from unchanged: `SELECT * FROM table`,
+/// with nothing that adds, removes or renames a column. Any other query gives
+/// `None`, and so does a column list on `alias`, the query's own alias.
+fn pass_through_source(
+    query: &Query,
+    alias: &TableAlias,
+    context: &Context,
+) -> Option<DbTableMeta> {
+    if query.with.is_some() || !alias.columns.is_empty() {
+        return None;
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    let [SelectItem::Wildcard(WildcardAdditionalOptions {
+        wildcard_token: _,
+        opt_ilike: None,
+        opt_exclude: None,
+        opt_except: None,
+        opt_replace: None,
+        opt_rename: None,
+        opt_alias: None,
+    })] = select.projection.as_slice()
+    else {
+        return None;
+    };
+    if !select.lateral_views.is_empty()
+        || select.value_table_mode.is_some()
+        || select.exclude.is_some()
+    {
+        return None;
+    }
+    let [from] = select.from.as_slice() else {
+        return None;
+    };
+    if !from.joins.is_empty() {
+        return None;
+    }
+    let TableFactor::Table {
+        name,
+        alias: table_alias,
+        args,
+        with_ordinality: false,
+        json_path: None,
+        ..
+    } = &from.relation
+    else {
+        return None;
+    };
+    if table_alias
+        .as_ref()
+        .is_some_and(|alias| !alias.columns.is_empty())
+    {
+        return None;
+    }
+    if args.is_some() && !is_identifier_function(name, context.dialect().as_base()) {
+        return None;
+    }
+    let name = resolve_effective_table_name(name, args, context)?;
+    Some(context.table_meta(context.resolve_cte_reference(name)))
+}
+
+/// Whether `name` in `FROM` is the `IDENTIFIER(...)` function of a dialect that
+/// parses it as a table name with arguments.
+fn is_identifier_function(name: &ObjectName, dialect: &dyn Dialect) -> bool {
+    (dialect.is::<DatabricksDialect>() || dialect.is::<MsSqlDialect>())
+        && matches!(
+            name.0.as_slice(),
+            [ObjectNamePart::Identifier(ident)] if ident.value.eq_ignore_ascii_case("identifier")
+        )
 }
 
 fn convert_to_idents(object_name: &ObjectName) -> Vec<Ident> {
