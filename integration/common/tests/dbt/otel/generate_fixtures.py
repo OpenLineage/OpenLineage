@@ -6,9 +6,11 @@ Needs dbt Core v2 on PATH (`pip install dbt`); runs on DuckDB, no warehouse need
 
     python generate_fixtures.py
 
-Writes fixtures/parse_manifest.json (`dbt parse`), fixtures/build.jsonl (the OTel file of `dbt build`) and
-fixtures/end_of_run_manifest.json (the manifest the build writes). Manifests keep only the sections the
-processor reads; the telemetry drops repetitive DEBUG records; local paths become placeholders.
+Writes fixtures/parse_manifest.json (`dbt parse`), fixtures/build.jsonl (the OTel file of `dbt build`),
+fixtures/end_of_run_manifest.json (the manifest the build writes), fixtures/source_freshness.jsonl (the OTel
+file of `dbt source freshness` after the build) and fixtures/source_freshness_manifest.json (the manifest that
+command writes). Manifests keep only the sections the processor reads; the telemetry drops repetitive DEBUG
+records; local paths become placeholders.
 """
 
 import json
@@ -62,7 +64,9 @@ def write_telemetry(source: Path, destination: Path, tmp: str) -> None:
                 continue
         if name == "Invocation" and "raw_command" in attributes:
             # "<venv>/bin/python <venv>/bin/dbt build ..." -> "dbt build ..."
-            attributes["raw_command"] = re.sub(r"^.*?\bdbt (?=build\b)", "dbt ", attributes["raw_command"])
+            attributes["raw_command"] = re.sub(
+                r"^.*?\bdbt (?=build\b|source\b)", "dbt ", attributes["raw_command"]
+            )
         kept.append(scrub(json.dumps(record, sort_keys=True), tmp))
     destination.write_text("\n".join(kept) + "\n")
 
@@ -81,11 +85,19 @@ def main() -> None:
         run_dbt(["parse", *common, "--target-path", os.path.join(tmp, "parse")], env)
         build_env = {**env, "DBT_OTEL_FILE_NAME": os.path.join(tmp, "build.jsonl")}
         run_dbt(["build", *common, "--target-path", os.path.join(tmp, "build")], build_env)
+        freshness_env = {**env, "DBT_OTEL_FILE_NAME": os.path.join(tmp, "source_freshness.jsonl")}
+        run_dbt(
+            ["source", "freshness", *common, "--target-path", os.path.join(tmp, "freshness")], freshness_env
+        )
 
         FIXTURES.mkdir(exist_ok=True)
         write_manifest(Path(tmp, "parse", "manifest.json"), FIXTURES / "parse_manifest.json", tmp)
         write_manifest(Path(tmp, "build", "manifest.json"), FIXTURES / "end_of_run_manifest.json", tmp)
         write_telemetry(Path(tmp, "build.jsonl"), FIXTURES / "build.jsonl", tmp)
+        write_telemetry(Path(tmp, "source_freshness.jsonl"), FIXTURES / "source_freshness.jsonl", tmp)
+        write_manifest(
+            Path(tmp, "freshness", "manifest.json"), FIXTURES / "source_freshness_manifest.json", tmp
+        )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

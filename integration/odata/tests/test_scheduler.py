@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -16,9 +16,9 @@ def test_invalid_cron_raises():
 
 def test_next_run_is_in_future():
     sched = CronScheduler("*/5 * * * *", "UTC")
-    base = datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc)
+    base = datetime(2026, 1, 1, 0, 1, tzinfo=UTC)
     nxt = sched.next_run(base)
-    assert nxt == datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)
+    assert nxt == datetime(2026, 1, 1, 0, 5, tzinfo=UTC)
 
 
 def test_run_exits_promptly_when_stopped_before_first_tick():

@@ -25,6 +25,7 @@ from openlineage.client.facet_v2 import (
     data_quality_assertions_dataset,
     datasource_dataset,
     documentation_dataset,
+    error_message_run,
     external_query_run,
     job_type_job,
     output_statistics_output_dataset,
@@ -50,6 +51,11 @@ from openlineage.common.provider.dbt.facets import (
     ParentRunMetadata,
 )
 from openlineage.common.provider.dbt.polars import PolarsCatalogs, parse_polars_profile
+from openlineage.common.provider.dbt.utils import (
+    FRESHNESS_JOB_TYPE,
+    source_freshness_message,
+    source_freshness_test,
+)
 from openlineage.common.provider.dbt.utils import __version__ as openlineage_version
 from openlineage.common.provider.fabric import canonical_fabric_endpoint
 from openlineage.common.provider.snowflake import fix_account_name
@@ -186,7 +192,7 @@ def dbt_test_severity(test_node: dict) -> str:
 @attr.define
 class ModelNode:
     # in reality Literal["model", "test", "snapshot", "source", "seed"]
-    # but way too much work to convince mypy that it's true
+    # but way too much work to convince the type checker that it's true
     type: str
     metadata_node: dict
     catalog_node: dict | None = None
@@ -271,7 +277,7 @@ class DbtArtifactProcessor:
         self.full_refresh: bool | None = None
         self.models = models or []
         self.selector = selector
-        self.manifest_version = None
+        self.manifest_version: int | None = None
         self.adapter_type: Adapter | None = None
         # Set for adapters that can provide a stable catalog identifier in addition to
         # the primary dataset namespace. For Athena, this is populated from the supported
@@ -304,11 +310,13 @@ class DbtArtifactProcessor:
         self.manifest_version = self.get_schema_version(manifest)
 
         self.run_metadata = run_result["metadata"]
-        self.command = run_result["args"]["which"]
-        self.full_refresh = self._full_refresh_from_args(run_result["args"])
-
         self.extract_adapter_type(profile)
         self.extract_dataset_namespace(profile)
+        if "/dbt/sources/" in (self.run_metadata.get("dbt_schema_version") or ""):
+            return self.parse_source_freshness(DbtRunContext(manifest, run_result, catalog))
+
+        self.command = run_result["args"]["which"]
+        self.full_refresh = self._full_refresh_from_args(run_result["args"])
 
         nodes = {}
         # Filter nodes
@@ -336,8 +344,11 @@ class DbtArtifactProcessor:
         return events
 
     @classmethod
-    def get_schema_version(cls, metadata):
+    def get_schema_version(cls, metadata) -> int:
         str_schema_version = get_from_nullable_chain(metadata, ["metadata", "dbt_schema_version"])
+        if not isinstance(str_schema_version, str):
+            msg = "dbt artifact metadata has no dbt_schema_version"
+            raise ValueError(msg)
         return cls.get_version_number(str_schema_version)
 
     def get_query_id(self, run_result: dict[str, Any]) -> str | None:
@@ -439,7 +450,10 @@ class DbtArtifactProcessor:
                     self.removeprefix(run["unique_id"], "model."),
                 ) + (".build.run" if self.command == "build" else "")
 
-            if self.manifest_version >= 7:  # type: ignore
+            if self.manifest_version is None:
+                msg = "dbt manifest version is unknown: parse() reads it before processing run results"
+                raise RuntimeError(msg)
+            if self.manifest_version >= 7:
                 sql = output_node.get("compiled_code", None)
             else:
                 sql = output_node["compiled_sql"]
@@ -482,7 +496,9 @@ class DbtArtifactProcessor:
                     output_dataset.namespace, sql, [input_node for _, input_node in inputs]
                 )
                 if column_lineage:
-                    output_dataset.facets["columnLineage"] = column_lineage  # type: ignore
+                    if output_dataset.facets is None:
+                        output_dataset.facets = {}
+                    output_dataset.facets["columnLineage"] = column_lineage
 
             # Attach exposures only for successful builds (FAIL emits no outputs, skipped
             # nodes are filtered above).
@@ -491,11 +507,15 @@ class DbtArtifactProcessor:
             for node_id, input_node in inputs:
                 input_dataset = self.node_to_dataset(input_node, has_facets=True)
                 if succeeded:
-                    input_dataset.facets.update(self._exposures_facets(node_id))  # type: ignore
+                    if input_dataset.facets is None:
+                        input_dataset.facets = {}
+                    input_dataset.facets.update(self._exposures_facets(node_id))
                 input_datasets.append(input_dataset)
 
             if succeeded:
-                output_dataset.facets.update(self._exposures_facets(run["unique_id"]))  # type: ignore
+                if output_dataset.facets is None:
+                    output_dataset.facets = {}
+                output_dataset.facets.update(self._exposures_facets(run["unique_id"]))
 
             events.add(
                 self.to_openlineage_events(
@@ -508,6 +528,89 @@ class DbtArtifactProcessor:
                     output_dataset,
                 )
             )
+        return events
+
+    def parse_source_freshness(self, context: DbtRunContext) -> DbtEvents:
+        """Build START and COMPLETE/FAIL events for each source in sources.json.
+
+        dbt Core 1.7 writes a source whose freshness query failed with the query's error, and its run
+        fails with that error. dbt Core 1.8 and later leave such a source out, so it gets no events.
+        """
+        events = DbtEvents()
+        for result in context.run_results["results"]:
+            unique_id = result["unique_id"]
+            source = context.manifest["sources"].get(unique_id)
+            if source is None:
+                continue
+            started_at, completed_at = self.get_timings(result.get("timing") or [])
+            status = result.get("status")
+            source_dataset = self.node_to_dataset(
+                ModelNode(
+                    type="source",
+                    metadata_node=source,
+                    catalog_node=get_from_nullable_chain(context.catalog, ["sources", unique_id]),
+                ),
+                has_facets=True,
+            )
+            job = Job(
+                namespace=self.job_namespace,
+                name=unique_id,
+                facets={
+                    "jobType": job_type_job.JobTypeJobFacet(
+                        jobType=FRESHNESS_JOB_TYPE,
+                        integration="DBT",
+                        processingType="BATCH",
+                        producer=self.producer,
+                    ),
+                    "dbt_node": DbtNodeJobFacet(
+                        original_file_path=source.get("original_file_path"),
+                        database=source.get("database"),
+                        schema=source.get("schema"),
+                        alias=source.get("alias") or source.get("identifier"),
+                        unique_id=unique_id,
+                    ),
+                },
+            )
+            run_id = str(generate_new_uuid())
+            start_facets: dict[str, RunFacet] = {}
+            if tags_facet := self._build_tags_run_facet(source.get("tags"), source.get("meta")):
+                start_facets["tags"] = tags_facet
+            end_facets: dict[str, RunFacet] = {
+                **start_facets,
+                "test": test_run.TestRunFacet(
+                    tests=[
+                        source_freshness_test(
+                            unique_id, source, status, result.get("max_loaded_at_time_ago_in_s")
+                        )
+                    ]
+                ),
+            }
+            succeeded = status in ("pass", "warn")
+            if not succeeded:
+                end_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
+                    message=result.get("error")
+                    or source_freshness_message(
+                        unique_id, source.get("source_name"), source.get("name"), status
+                    ),
+                    programmingLanguage="sql",
+                )
+            start = RunEvent(
+                eventType=RunState.START,
+                eventTime=started_at,
+                run=self.get_run(run_id=run_id, run_facets=start_facets),
+                job=job,
+                producer=self.producer,
+                inputs=[source_dataset],
+            )
+            end = RunEvent(
+                eventType=RunState.COMPLETE if succeeded else RunState.FAIL,
+                eventTime=completed_at,
+                run=self.get_run(run_id=run_id, query_id=self.get_query_id(result), run_facets=end_facets),
+                job=job,
+                producer=self.producer,
+                inputs=[source_dataset],
+            )
+            events.add(DbtRunResult(start, complete=end) if succeeded else DbtRunResult(start, fail=end))
         return events
 
     def parse_test(self, context: DbtRunContext, nodes: dict) -> DbtEvents:
@@ -551,7 +654,7 @@ class DbtArtifactProcessor:
                 ModelNode(type=node_type, metadata_node=node), assertion_facet, has_facets=False
             )
             # Retains dataset facets such as the Athena Glue symlink.
-            dataset_facets["dataQualityAssertions"] = assertion_facet  # type: ignore[assignment]
+            dataset_facets["dataQualityAssertions"] = assertion_facet
 
             # Sources keep their "source." prefix in the job name, as they always have. Only the node's own
             # prefix is removed: a project can be named "seed" or "snapshot".
@@ -604,7 +707,7 @@ class DbtArtifactProcessor:
                             name=name,
                             # TODO: drop inputFacets, keep the assertions in facets only (#4845)
                             inputFacets={"dataQualityAssertions": input_assertion_facet},
-                            facets=dataset_facets,  # type: ignore
+                            facets=dataset_facets,
                         )
                     ],
                     None,
@@ -814,7 +917,7 @@ class DbtArtifactProcessor:
                 assertion.params = params
             for tested_node_id in tested_node_ids:
                 assertions[tested_node_id].append(assertion)
-        return assertions  # type: ignore
+        return assertions
 
     def to_openlineage_events(self, *args, **kwargs) -> DbtRunResult | None:
         try:
@@ -877,9 +980,10 @@ class DbtArtifactProcessor:
         self,
         node: ModelNode,
         has_facets: bool = False,
-    ) -> Dataset:
+    ) -> InputDataset:
         namespace, name, facets, _ = self.extract_dataset_data(node, None, has_facets)
-        return Dataset(name=name, namespace=namespace, facets=facets)
+        # inputFacets=None keeps the emitted JSON as before (no empty "inputFacets")
+        return InputDataset(name=name, namespace=namespace, facets=facets, inputFacets=None)
 
     def node_to_output_dataset(
         self,
@@ -1276,7 +1380,7 @@ class DbtArtifactProcessor:
         processing.
         """
         try:
-            import boto3  # type: ignore[import-not-found]
+            import boto3
         except Exception as error:
             self.logger.debug(
                 "Skipping Athena Glue account lookup; boto3 is unavailable (%s).",

@@ -1081,3 +1081,135 @@ def test_engine_probe_without_core_metadata(capsys):
     ):
         exec(_ENGINE_PROBE)
     assert capsys.readouterr().out == "1\n"
+
+
+FRESHNESS_COMMAND = ["dbt", "source", "freshness", "--profiles-dir", PROJECT_DIR]
+
+
+def replay_source_freshness() -> dict[str, list[dict]]:
+    processor = make_processor(command=FRESHNESS_COMMAND)
+    events = replay(
+        processor, fixture_lines("source_freshness.jsonl"), manifest="source_freshness_manifest.json"
+    )
+    return by_job(events)
+
+
+@pytest.mark.parametrize(
+    "source, event_type, status, severity, age_seconds, loaded_at_field",
+    [
+        ("orders_fresh", "COMPLETE", "pass", None, "0", "current_timestamp"),
+        ("orders_warn", "COMPLETE", "fail", "warn", "7200", "current_timestamp - interval 2 hour"),
+        ("orders_error", "FAIL", "fail", "error", "172800", "current_timestamp - interval 2 day"),
+    ],
+)
+def test_source_freshness_reports_each_check_as_a_test(
+    source, event_type, status, severity, age_seconds, loaded_at_field
+):
+    events = replay_source_freshness()[f"source.otel_jaffle.raw.{source}"]
+
+    assert [event["eventType"] for event in events] == ["START", event_type]
+    end = events[-1]
+    assert end["job"]["facets"]["jobType"]["jobType"] == "FRESHNESS"
+    assert end["job"]["facets"]["dbt_node"]["alias"] == "raw_orders"
+    assert dataset_names(end["inputs"]) == ["raw_orders"]
+    assert end["outputs"] == []
+    [test] = end["run"]["facets"]["test"]["tests"]
+    assert test["name"] == f"source.otel_jaffle.raw.{source}"
+    assert test["type"] == "freshness"
+    assert test["status"] == status
+    assert test["severity"] == severity
+    assert test["actual"] == age_seconds
+    assert test["params"] == {
+        "warn_after": {"count": 1, "period": "hour"},
+        "error_after": {"count": 1, "period": "day"},
+        "loaded_at_field": loaded_at_field,
+    }
+
+
+@pytest.mark.parametrize(
+    "source, message",
+    [
+        ("orders_fresh", None),
+        ("orders_warn", None),
+        ("orders_error", "ERROR STALE freshness of raw.orders_error"),
+    ],
+)
+def test_source_freshness_failure_carries_the_dbt_core_v1_message(source, message):
+    end = replay_source_freshness()[f"source.otel_jaffle.raw.{source}"][-1]
+
+    assert (end["run"]["facets"].get("errorMessage") or {}).get("message") == message
+
+
+def test_source_freshness_check_that_could_not_run_fails_with_the_query_error():
+    events = replay_source_freshness()["source.otel_jaffle.raw.orders_broken"]
+
+    assert [event["eventType"] for event in events] == ["START", "FAIL"]
+    assert dataset_names(events[-1]["inputs"]) == ["raw_orders"]
+    assert "Binder Error" in events[-1]["run"]["facets"]["errorMessage"]["message"]
+    [test] = events[-1]["run"]["facets"]["test"]["tests"]
+    assert test["name"] == "source.otel_jaffle.raw.orders_broken"
+    assert test["type"] == "freshness"
+    assert test["status"] == "error"
+    assert test["severity"] is None
+    assert test.get("actual") is None
+    assert test["params"] == {
+        "warn_after": {"count": 1, "period": "hour"},
+        "error_after": {"count": 1, "period": "day"},
+        "loaded_at_field": "no_such_column",
+    }
+
+
+def test_source_freshness_queries_are_sql_runs_of_their_source():
+    jobs = replay_source_freshness()
+
+    for source in ("orders_broken", "orders_error", "orders_fresh", "orders_warn"):
+        name = f"source.otel_jaffle.raw.{source}"
+        start = jobs[f"{name}.sql.1"][0]
+        assert start["job"]["facets"]["jobType"]["jobType"] == "SQL"
+        assert start["job"]["facets"]["sql"]["query"]
+        assert start["run"]["facets"]["parent"]["run"]["runId"] == jobs[name][0]["run"]["runId"]
+    broken = jobs["source.otel_jaffle.raw.orders_broken.sql.1"]
+    assert [event["eventType"] for event in broken] == ["START", "FAIL"]
+    assert "Binder Error" in broken[-1]["run"]["facets"]["errorMessage"]["message"]
+    fresh = jobs["source.otel_jaffle.raw.orders_fresh.sql.1"]
+    assert [event["eventType"] for event in fresh] == ["START", "COMPLETE"]
+
+
+def test_source_freshness_events_share_a_run_per_source():
+    jobs = replay_source_freshness()
+
+    sources = [name for name in jobs if name.startswith("source.") and ".sql." not in name]
+    assert sorted(sources) == [
+        "source.otel_jaffle.raw.orders_broken",
+        "source.otel_jaffle.raw.orders_error",
+        "source.otel_jaffle.raw.orders_fresh",
+        "source.otel_jaffle.raw.orders_warn",
+    ]
+    for name in sources:
+        assert len({event["run"]["runId"] for event in jobs[name]}) == 1
+
+
+def test_source_freshness_without_manifest_names_the_source_from_telemetry():
+    processor = make_processor(command=FRESHNESS_COMMAND)
+    events = by_job(replay(processor, fixture_lines("source_freshness.jsonl"), manifest=None))
+
+    end = events["source.otel_jaffle.raw.orders_warn"][-1]
+    assert dataset_names(end["inputs"]) == ["raw_orders"]
+    [test] = end["run"]["facets"]["test"]["tests"]
+    assert test["params"] == {}
+
+
+def test_source_freshness_without_a_parse_waits_for_the_end_of_run_manifest():
+    processor = make_processor(command=FRESHNESS_COMMAND, skip_parse=True)
+    processor.manifest_path = str(FIXTURES / "source_freshness_manifest.json")
+    jobs = by_job(replay(processor, fixture_lines("source_freshness.jsonl"), manifest=None))
+
+    parsed = replay_source_freshness()
+    sources = [name for name in parsed if name.startswith("source.")]
+    assert sources
+    for name in sources:
+        held, live = jobs[name][-1], parsed[name][-1]
+        assert held["eventType"] == live["eventType"]
+        assert held["eventTime"] == live["eventTime"]
+        assert held["run"]["facets"].get("test") == live["run"]["facets"].get("test")
+        assert held["run"]["facets"].get("errorMessage") == live["run"]["facets"].get("errorMessage")
