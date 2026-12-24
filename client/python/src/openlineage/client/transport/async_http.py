@@ -66,7 +66,7 @@ The AsyncHttpTransport provides:
 - **Memory efficient**: Tracks only essential state without complex run metadata
 
 ### 4. Reliability Features
-- **Bounded queue**: Prevents memory exhaustion with configurable queue size (default: 1,000,000)
+- **Bounded queue**: Prevents memory exhaustion with configurable queue size (default: 10,000)
 - **Retry logic**: Configurable retry attempts (default: 5) with exponential backoff
 - **Error categorization**: Distinguishes between retryable (5xx) and permanent failures (4xx)
 - **Graceful degradation**: Continues processing other events even if some fail
@@ -88,8 +88,8 @@ The AsyncHttpTransport provides:
 ## Configuration
 
 Key configuration parameters:
-- `max_queue_size`: Maximum events in processing queue (default: 1,000,000)
-- `max_concurrent_requests`: Maximum parallel HTTP requests (default: 100)
+- `max_queue_size`: Maximum events in processing queue (minimum: 1, default: 10,000)
+- `max_concurrent_requests`: Maximum parallel HTTP requests (minimum: 1, default: 100)
 - `timeout`: HTTP request timeout (default: 5.0 seconds)
 - `retry`: Retry configuration with total attempts, backoff factor, and retryable status codes
 
@@ -200,6 +200,11 @@ class AsyncHttpTransport(Transport):
         except Exception as e:
             msg = f"Need valid url for OpenLineageClient, passed {url}. Exception: {e}"
             raise ValueError(msg) from None
+
+        if config.max_queue_size <= 0:
+            raise ValueError("max_queue_size must be positive")
+        if config.max_concurrent_requests <= 0:
+            raise ValueError("max_concurrent_requests must be positive")
 
         self.url = url
         self.endpoint = config.endpoint

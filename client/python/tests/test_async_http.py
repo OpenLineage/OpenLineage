@@ -133,6 +133,16 @@ class TestAsyncHttpTransport:
             assert len(transport.events) == 0
             assert len(transport.pending_completion_events) == 0
 
+    @pytest.mark.parametrize("option", ["max_queue_size", "max_concurrent_requests"])
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_nonpositive_limits_rejected_before_worker_start(self, option, value):
+        config = AsyncHttpConfig.from_dict({"url": "http://example.com", option: value})
+
+        with patch("openlineage.client.transport.async_http.threading") as mock_threading:
+            with pytest.raises(ValueError, match=option):
+                AsyncHttpTransport(config)
+            mock_threading.Thread.assert_not_called()
+
     def test_async_http_transport_invalid_url(self):
         with pytest.raises(ValueError, match="Need valid url"):
             AsyncHttpTransport(AsyncHttpConfig(url="not-a-url"))
