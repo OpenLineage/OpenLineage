@@ -231,6 +231,24 @@ def test_create_and_emit_task_event_includes_error_message(adapter, task_info):
     assert event.run.facets["errorMessage"].message == "task failed"
 
 
+def test_create_and_emit_flow_event_propagates_emit_failure(adapter, flow_info, sample_run_id):
+    adapter.client.emit.side_effect = RuntimeError("emit failed")
+
+    with pytest.raises(RuntimeError, match="emit failed"):
+        adapter.create_and_emit_flow_event(
+            run_id=sample_run_id,
+            event_type=RunState.START,
+            flow_info=flow_info,
+        )
+
+
+def test_create_and_emit_task_event_propagates_emit_failure(adapter, task_info):
+    adapter.client.emit.side_effect = RuntimeError("emit failed")
+
+    with pytest.raises(RuntimeError, match="emit failed"):
+        adapter.create_and_emit_task_event(task_info=task_info)
+
+
 def test_adapter_initialization_with_client(mock_client):
     assert PrefectOpenLineageAdapter(client=mock_client).client is mock_client
 

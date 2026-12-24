@@ -132,11 +132,8 @@ class PrefectOpenLineageAdapter:
             producer=PRODUCER,
         )
 
-        try:
-            self.client.emit(run_event)
-            logger.info("Emitted OpenLineage event successfully.")
-        except Exception:
-            logger.exception("OpenLineage event not sent.")
+        self.client.emit(run_event)
+        logger.info("Emitted OpenLineage event successfully.")
 
     def create_and_emit_task_event(
         self,
@@ -214,8 +211,5 @@ class PrefectOpenLineageAdapter:
             outputs=outputs,
         )
 
-        try:
-            self.client.emit(run_event)
-            logger.info("Emitted OpenLineage event successfully.")
-        except Exception:
-            logger.exception("OpenLineage event not sent.")
+        self.client.emit(run_event)
+        logger.info("Emitted OpenLineage event successfully.")
