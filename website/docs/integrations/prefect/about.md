@@ -22,7 +22,7 @@ Standard OpenLineage facets employed include the `JobTypeJobFacet`, `NominalTime
 
 Configuration required of the user is minimal.
 
-**Required:** Define a namespace, Prefect API URL, and transport consisting of a type, URL, and endpoint. All three can be supplied using environment variables.
+**Required:** Define a namespace, Prefect API URL, and transport consisting of a type, URL, and endpoint. All can be supplied using environment variables.
 
 For example:
 
