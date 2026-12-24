@@ -3,7 +3,7 @@
 
 
 import attr
-from openlineage.client.facet import BaseFacet
+from openlineage.client.facet_v2 import InputDatasetFacet, RunFacet
 from openlineage.common.provider.great_expectations.results import (
     GreatExpectationsAssertion,
 )
@@ -13,24 +13,24 @@ from great_expectations.core.batch import BatchMarkers
 
 try:
     from great_expectations.core.batch import (
-        LegacyBatchDefinition as BatchDefinition,  # type: ignore[attr-defined]
+        LegacyBatchDefinition as BatchDefinition,
     )
 except ImportError:
     # For great-expectations < 0.18.x
-    from great_expectations.core.batch import BatchDefinition  # type: ignore[no-redef, attr-defined]
+    from great_expectations.core.batch import BatchDefinition
 
 from great_expectations.core.id_dict import BatchKwargs, BatchSpec
 
 
 @attr.define
-class GreatExpectationsRunFacet(BaseFacet):
+class GreatExpectationsRunFacet(RunFacet):
     """
     Custom facet which describes the instance of GreatExpectations and the suite configuration
     """
 
     great_expectations_version = attr.field()
     expectation_suite_name: str = attr.field()
-    run_id: dict = attr.field()  # type: ignore
+    run_id: dict = attr.field()
     expectation_suite_meta: dict = attr.field()
     validation_time: str = attr.field()
     batch_spec: BatchSpec | None = attr.field(default=None)
@@ -48,7 +48,7 @@ class GreatExpectationsRunFacet(BaseFacet):
 
 
 @attr.define
-class GreatExpectationsAssertionsDatasetFacet(BaseFacet):
+class GreatExpectationsAssertionsDatasetFacet(InputDatasetFacet):
     """
     This facet represents passed/failed status of asserted expectations on dataset
     """

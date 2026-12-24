@@ -81,6 +81,44 @@ class StarRocksLineageTest {
     assertThat(event.getOutputs().get(0).getName()).isEqualTo("analytics.events");
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"", "/default-db?useSSL=false", "?password=fixture_secret", "#ignored"})
+  void testIpv6MultipleFrontends(String suffix) {
+    Map<String, String> options = options();
+    options.put("jdbc-url", "jdbc:mysql://[2001:db8::1]:9030,[2001:db8::2]:9030" + suffix);
+    RunEvent event = convert(options);
+
+    assertThat(event.getOutputs().get(0).getNamespace())
+        .isEqualTo("mysql://[2001:db8::1]:9030,[2001:db8::2]:9030");
+    assertThat(event.getOutputs().get(0).getName()).isEqualTo("analytics.events");
+    assertThat(OpenLineageClientUtils.toJson(event))
+        .doesNotContain("fixture_secret", "default-db", "ignored");
+  }
+
+  @Test
+  void testIpv6MultipleFrontendsAreAlreadySupportedByJdbcUtility() {
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                    "jdbc:mysql://[2001:db8::1]:9030,[2001:db8::2]:9030",
+                    List.of("analytics", "events"),
+                    new java.util.Properties())
+                .getNamespace())
+        .isEqualTo("mysql://[2001:db8::1]:9030,[2001:db8::2]:9030");
+  }
+
+  @Test
+  void testFrontendOrderMatchesExistingJdbcConvention() {
+    String url = "jdbc:mysql://sr2.example.invalid:9030,sr1.example.invalid:9030";
+    Map<String, String> options = options();
+    options.put("jdbc-url", url);
+    assertThat(convert(options).getOutputs().get(0).getNamespace())
+        .isEqualTo(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                    url, List.of("analytics", "events"), new java.util.Properties())
+                .getNamespace())
+        .isEqualTo("mysql://sr2.example.invalid:9030,sr1.example.invalid:9030");
+  }
+
   @Test
   void testMultipleFrontendsIgnoreHyphenatedDefaultDatabase() {
     Map<String, String> options = options();
@@ -94,8 +132,14 @@ class StarRocksLineageTest {
     assertThat(event.getOutputs().get(0).getName()).isEqualTo("analytics.events");
   }
 
-  @Test
-  void testMultipleFrontendsDoNotExposeQueryCredentialsInDebugLogs() throws Exception {
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "jdbc:mysql://sr1.example.invalid:9030,sr2.example.invalid:9030/default-db?password=fixture_secret&useSSL=false",
+        "jdbc:mysql://[2001:db8::1]:9030,[2001:db8::2]:9030/default-db?password=fixture_secret&useSSL=false"
+      })
+  void testMultipleFrontendsDoNotExposeQueryCredentialsInDebugLogs(String jdbcUrl)
+      throws Exception {
     // A fresh JVM ensures DEBUG is configured before the JDBC utility's static logger is created.
     List<String> entries = new ArrayList<>();
     entries.add(System.getProperty("java.class.path"));
@@ -114,7 +158,8 @@ class StarRocksLineageTest {
                 "-Dorg.slf4j.simpleLogger.log.io.openlineage.client.utils.jdbc.JdbcDatasetUtils=debug",
                 "-cp",
                 entries.stream().distinct().collect(Collectors.joining(File.pathSeparator)),
-                DebugLogProbe.class.getName())
+                DebugLogProbe.class.getName(),
+                jdbcUrl)
             .redirectErrorStream(true)
             .start();
     try {
@@ -137,9 +182,7 @@ class StarRocksLineageTest {
       System.out.println("JDBC_DEBUG_ENABLED");
       StarRocksLineageTest test = new StarRocksLineageTest();
       Map<String, String> options = test.options();
-      options.put(
-          "jdbc-url",
-          "jdbc:mysql://sr1.example.invalid:9030,sr2.example.invalid:9030/default-db?password=fixture_secret&useSSL=false");
+      options.put("jdbc-url", args[0]);
       System.out.println(OpenLineageClientUtils.toJson(test.convert(options)));
     }
   }
@@ -159,7 +202,12 @@ class StarRocksLineageTest {
         "jdbc:postgresql://sr.example.invalid:9030",
         "jdbc:mysql://user:fixture_secret@sr.example.invalid:9030",
         "jdbc:mysql:///missing-host",
-        "jdbc:mysql://sr.example.invalid:70000"
+        "jdbc:mysql://sr.example.invalid:70000",
+        "jdbc:mysql://[2001:db8::1]:9030,user:fixture_secret@[2001:db8::2]:9030",
+        "jdbc:mysql://[2001:db8::1]:9030,[2001:db8::2]:70000",
+        "jdbc:mysql://[2001:db8::1]:9030,[2001:db8::2]:0",
+        "jdbc:mysql://[2001:db8::1]:9030,",
+        "jdbc:mysql://[2001:db8::1]:9030,[not-ipv6]:9030"
       })
   void testInvalidOrCredentialBearingAddressKeepsLogicalIdentity(String url) {
     Map<String, String> options = options();

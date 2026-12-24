@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import attr
+from openlineage.client import event_v2
+from openlineage.client.run import JobEvent, RunEvent
 from openlineage.client.transport.async_http import AsyncHttpConfig, AsyncHttpTransport
 from openlineage.client.transport.http import HttpConfig, HttpTransport
 from openlineage.client.transport.transport import Config, Transport
@@ -80,7 +82,7 @@ class DatadogConfig(Config):
 
         site = params.get("site") or os.getenv("DD_SITE", "datadoghq.com")
 
-        if site not in SITE_MAPPING and not _is_valid_url(site):  # type: ignore
+        if site not in SITE_MAPPING and not _is_valid_url(site):
             msg = f"Invalid site '{site}'. Must be one of: {list(SITE_MAPPING.keys())} or a valid URL"
             raise ValueError(msg)
 
@@ -160,7 +162,7 @@ class DatadogTransport(Transport):
         if wildcard_rules.get("*"):
             return True
 
-        if not hasattr(event, "job") or not hasattr(event.job, "facets"):
+        if not isinstance(event, (RunEvent, JobEvent, event_v2.RunEvent, event_v2.JobEvent)):
             return False
 
         job_facets = event.job.facets

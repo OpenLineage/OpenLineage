@@ -1,10 +1,12 @@
 # Copyright 2018-2026 contributors to the OpenLineage project
 # SPDX-License-Identifier: Apache-2.0
 import datetime
+from unittest.mock import patch
 
 import pytest
 from openlineage.client.event_v2 import DatasetEvent, Job, JobEvent, Run, RunEvent, RunState, StaticDataset
 from openlineage.client.facet_v2 import parent_job, parent_run
+from openlineage.client.transport.transform.transformers import job_namespace_replace_transformer
 from openlineage.client.transport.transform.transformers.job_namespace_replace_transformer import (
     JobNamespaceReplaceTransformer,
 )
@@ -226,3 +228,48 @@ def test_transformer_replaces_parent_job_facet_for_run_event():
 
     assert result.job.facets["parent"].job.namespace == "new_namespace"
     assert result.job.facets["parent"].root.job.namespace == "new_namespace"
+
+
+def _legacy_parent_facet():
+    # facet.ParentRunFacet (v1) keeps `job` as a dict, so it is not a v2 ParentRunFacet / ParentJobFacet
+    from openlineage.client.facet import ParentRunFacet as LegacyParentRunFacet
+
+    return LegacyParentRunFacet.create(str(generate_new_uuid()), "old_namespace", "parent_job")
+
+
+def test_transformer_warns_when_parent_run_facet_is_not_v2():
+    legacy_parent = _legacy_parent_facet()
+    event = RunEvent(
+        eventType=RunState.START,
+        eventTime=datetime.datetime.now().isoformat(),
+        run=Run(runId=str(generate_new_uuid()), facets={"parent": legacy_parent}),
+        job=Job(namespace="old_namespace", name="test"),
+        producer="prod",
+    )
+    transformer = JobNamespaceReplaceTransformer(properties={"new_job_namespace": "new_value"})
+
+    with patch.object(job_namespace_replace_transformer, "log") as log:
+        result = transformer.transform(event)
+
+    assert result.job.namespace == "new_value"
+    assert result.run.facets["parent"] is legacy_parent
+    assert legacy_parent.job["namespace"] == "old_namespace"
+    assert any("not a ParentRunFacet" in call.args[0] for call in log.warning.call_args_list)
+
+
+def test_transformer_warns_when_parent_job_facet_is_not_v2():
+    legacy_parent = _legacy_parent_facet()
+    event = JobEvent(
+        eventTime=datetime.datetime.now().isoformat(),
+        job=Job(namespace="old_namespace", name="test", facets={"parent": legacy_parent}),
+        producer="prod",
+    )
+    transformer = JobNamespaceReplaceTransformer(properties={"new_job_namespace": "new_value"})
+
+    with patch.object(job_namespace_replace_transformer, "log") as log:
+        result = transformer.transform(event)
+
+    assert result.job.namespace == "new_value"
+    assert result.job.facets["parent"] is legacy_parent
+    assert legacy_parent.job["namespace"] == "old_namespace"
+    assert any("not a ParentJobFacet" in call.args[0] for call in log.warning.call_args_list)

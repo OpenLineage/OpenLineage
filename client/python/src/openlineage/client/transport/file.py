@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+from openlineage.client import event_v2
+from openlineage.client.run import DatasetEvent, JobEvent, RunEvent
 from openlineage.client.serde import Serde
 from openlineage.client.transport.transport import Config, Transport
 from openlineage.client.utils import config_value_to_str, import_from_string
@@ -24,7 +26,7 @@ log = logging.getLogger(__name__)
 
 # Try to import fsspec for file-like transport support
 try:
-    import fsspec  # type: ignore[import-not-found]
+    import fsspec
 
     FSSPEC_AVAILABLE = True
 except ImportError:
@@ -229,16 +231,16 @@ class FileTransport(Transport):
 
         # Extract job name if present
         job_name = "unknown_job_name"
-        if hasattr(event, "job") and hasattr(event.job, "name"):
+        if isinstance(event, (RunEvent, JobEvent, event_v2.RunEvent, event_v2.JobEvent)):
             job_name = event.job.name
-        elif hasattr(event, "dataset") and hasattr(event.dataset, "name"):
+        elif isinstance(event, (DatasetEvent, event_v2.DatasetEvent)):
             # DatasetEvent doesn't have job, use dataset name
             job_name = event.dataset.name
 
         # Extract event type if present (only RunEvent has it)
         event_type = "unknown_event_type"
         if hasattr(event, "eventType"):
-            event_type = event.eventType.value if hasattr(event.eventType, "value") else str(event.eventType)  # type: ignore[union-attr]
+            event_type = event.eventType.value if hasattr(event.eventType, "value") else str(event.eventType)
 
         # Sanitize names for filesystem (replace problematic characters)
         job_name_safe = "".join(c if c.isalnum() or c in ("_", ".", "-") else "__" for c in job_name)

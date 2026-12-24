@@ -7,9 +7,12 @@ import json
 import logging
 import sys
 from collections import OrderedDict
-from typing import Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 import attr
+
+if TYPE_CHECKING:
+    from attr import AttrsInstance
 
 log = logging.getLogger(__name__)
 
@@ -55,8 +58,9 @@ class EnvFloat(float):
         number.text = text
         return number
 
-    def __getnewargs__(self) -> tuple[float, str]:  # type: ignore[override]
-        return float(self), self.text
+    def __reduce__(self) -> tuple[type[Self], tuple[float, str], dict[str, Any]]:
+        # type(self) and __dict__ keep subclasses and any extra instance attributes, like __getnewargs__ did
+        return type(self), (float(self), self.text), self.__dict__
 
     def __str__(self) -> str:
         return self.text
@@ -75,8 +79,8 @@ class EnvInt(int):
         number.text = text
         return number
 
-    def __getnewargs__(self) -> tuple[int, str]:  # type: ignore[override]
-        return int(self), self.text
+    def __reduce__(self) -> tuple[type[Self], tuple[int, str], dict[str, Any]]:
+        return type(self), (int(self), self.text), self.__dict__
 
     def __str__(self) -> str:
         return self.text
@@ -235,7 +239,8 @@ def _rebuild_with_additional_properties(
     base_cls: type, kwargs: dict[str, Any], levels: tuple[frozenset[str], ...]
 ) -> Any:
     """Reconstruct an instance built by ``with_additional_properties``, used when unpickling."""
-    base_field_aliases = {a.alias for a in attr.fields(base_cls) if a.init}
+    # `base_cls` is an attrs class picked from the MRO by `reduce_with_additional_properties`
+    base_field_aliases = {a.alias for a in attr.fields(cast("type[AttrsInstance]", base_cls)) if a.init}
     instance = base_cls(**{k: v for k, v in kwargs.items() if k in base_field_aliases})
     for level_names in levels:
         instance = instance.with_additional_properties(**{k: kwargs[k] for k in level_names})

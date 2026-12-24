@@ -7,7 +7,7 @@ name = "openlineage-integration-common"
 version = "1.57.0"
 description = "OpenLineage common python library for integrations"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = {text = "Apache-2.0"}
 authors = [{name = "OpenLineage"}]
 keywords = ["openlineage"]
@@ -16,7 +16,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -63,7 +62,7 @@ dev = [
     "pandas",
     "jinja2",
     "python-dateutil",
-    "mypy>=0.960",
+    "ty==1.0.0",
     "types-python-dateutil",
     "types-PyYAML",
     "ruff"
@@ -84,7 +83,7 @@ dev_no_parser = [
     "pandas",
     "jinja2",
     "python-dateutil",
-    "mypy>=0.960",
+    "ty==1.0.0",
     "types-python-dateutil",
     "types-PyYAML",
 ]
@@ -101,11 +100,19 @@ openlineage_sql = { path = "../sql/iface-py", editable = true }
 module-name = "openlineage"
 namespace = true
 
-[tool.mypy]
-ignore_missing_imports = true
-namespace_packages = true
-explicit_package_bases = true
-mypy_path = "src"
+[tool.ty.src]
+include = ["src"]
+
+[tool.ty.environment]
+root = ["src"]
+
+[tool.ty.analysis]
+# equivalent of mypy's `ignore_missing_imports = true`
+allowed-unresolved-imports = ["**"]
+
+[tool.ty.rules]
+# suppressions use plain `# type: ignore` (PEP 484) so mypy, pyright and IDEs understand them too
+unused-type-ignore-comment = "error"
 
 [tool.ruff]
 line-length = 110
@@ -115,7 +122,7 @@ lint.select = [
     "W",
     "I001"
 ]
-target-version = "py310"
+target-version = "py311"
 src = ["openlineage", "tests"]
 namespace-packages = ["openlineage/common"]
 

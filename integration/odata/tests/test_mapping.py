@@ -1,7 +1,7 @@
 # Copyright 2018-2026 contributors to the OpenLineage project
 # SPDX-License-Identifier: Apache-2.0
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from openlineage.client.serde import Serde
 
@@ -34,7 +34,7 @@ def test_full_event_has_all_facets():
         dataset=DS,
         schema=DatasetSchema(columns=[Column("ControllingArea", "Edm.String", False, True, _LABEL)]),
         row_count=1454,
-        last_updated=LastUpdated(datetime(2025, 8, 29, tzinfo=timezone.utc), "design_time:deployment_date"),
+        last_updated=LastUpdated(datetime(2025, 8, 29, tzinfo=UTC), "design_time:deployment_date"),
         space_label="SAP S/4HANA Content (BDC)",
         errors=[ODataError("row_count", 500, "boom", "http://x", "c1")],
     )

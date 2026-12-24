@@ -170,6 +170,32 @@ class TestAsyncHttpTransport:
                 assert request.run_id == run_id
                 assert request.event_type == "START"
 
+    def test_async_http_transport_emits_v2_run_event_without_event_type(self):
+        from openlineage.client import event_v2
+
+        config = AsyncHttpConfig(url="http://example.com")
+        transport = AsyncHttpTransport(config)
+
+        with closing_immediately(transport) as transport:
+            run_id = str(generate_new_uuid())
+            # eventType is optional in the v2 model
+            event = event_v2.RunEvent(
+                eventTime="2024-01-01T00:00:00Z",
+                run=event_v2.Run(runId=run_id),
+                job=event_v2.Job(namespace="test", name="job"),
+            )
+
+            with (
+                patch.object(transport, "_add_pending_completion_event", return_value=False),
+                patch.object(transport.event_queue, "put") as mock_put,
+            ):
+                transport.emit(event)
+
+            request = mock_put.call_args[0][0]
+            assert request.event_id == f"{run_id}-None"
+            assert request.run_id == run_id
+            assert request.event_type == "None"
+
     def test_async_http_transport_event_id_generation_non_run_event(self):
         config = AsyncHttpConfig(url="http://example.com")
         transport = AsyncHttpTransport(config)

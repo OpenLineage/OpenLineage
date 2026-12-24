@@ -18,7 +18,12 @@ import java.util.Properties;
 import org.apache.flink.streaming.api.lineage.LineageDataset;
 import org.apache.flink.table.catalog.CatalogBaseTable;
 
-/** Extracts StarRocks SQL table identities using the MySQL-compatible query endpoint. */
+/**
+ * Extracts StarRocks SQL table identities using the MySQL-compatible query endpoint.
+ *
+ * <p>Frontend order follows the existing JDBC naming convention. Use dataset namespace resolvers to
+ * map alternate endpoint lists to a stable cluster namespace.
+ */
 public class StarRocksTableLineageDatasetIdentifierVisitor implements DatasetIdentifierVisitor {
   private static final String JDBC_PREFIX = "jdbc:mysql://";
 
@@ -49,27 +54,26 @@ public class StarRocksTableLineageDatasetIdentifierVisitor implements DatasetIde
         || database == null
         || database.trim().isEmpty()
         || name == null
-        || name.trim().isEmpty()
-        || !isValidQueryEndpoint(jdbcUrl)) {
+        || name.trim().isEmpty()) {
       return Optional.empty();
     }
-    // The configured destination takes precedence over any default database in the JDBC URL.
-    // The URL path and query are not part of the identity and must not reach utility logs.
-    URI endpoint = URI.create(jdbcUrl.substring("jdbc:".length()));
-    String endpointUrl = "jdbc:" + endpoint.getScheme() + "://" + endpoint.getRawAuthority();
-    return Optional.of(
-        JdbcDatasetUtils.getDatasetIdentifier(
-            endpointUrl, List.of(database, name), new Properties()));
+    // Keep the destination name explicit; paths and queries must never reach utility logs.
+    return queryEndpoint(jdbcUrl)
+        .map(
+            endpoint ->
+                JdbcDatasetUtils.getDatasetIdentifier(
+                    endpoint, List.of(database, name), new Properties()));
   }
 
-  private boolean isValidQueryEndpoint(String jdbcUrl) {
+  private Optional<String> queryEndpoint(String jdbcUrl) {
     if (!jdbcUrl.startsWith(JDBC_PREFIX)) {
-      return false;
+      return Optional.empty();
     }
     try {
-      String authority = URI.create(jdbcUrl.substring("jdbc:".length())).getRawAuthority();
-      if (authority == null || authority.isEmpty()) {
-        return false;
+      // A multi-host authority is not a single URI authority, especially for bracketed IPv6.
+      String authority = jdbcUrl.substring(JDBC_PREFIX.length()).split("[/?#]", 2)[0];
+      if (authority.isEmpty()) {
+        return Optional.empty();
       }
       // MySQL URLs may contain a comma-separated list of FE query endpoints.
       for (String endpoint : authority.split(",", -1)) {
@@ -78,13 +82,13 @@ public class StarRocksTableLineageDatasetIdentifierVisitor implements DatasetIde
             || uri.getRawUserInfo() != null
             || uri.getPort() == 0
             || uri.getPort() > 65535) {
-          return false;
+          return Optional.empty();
         }
       }
-      return true;
+      return Optional.of(JDBC_PREFIX + authority);
     } catch (IllegalArgumentException e) {
       // Do not log URLs, which can contain credentials. Fall back to the native logical identity.
-      return false;
+      return Optional.empty();
     }
   }
 }
