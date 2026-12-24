@@ -208,6 +208,25 @@ class SaveIntoDataSourceCommandVisitorTest {
     assertThat(result.get(0).getName()).isEqualTo(expectedName);
   }
 
+  @Test
+  void testJdbcWriteLeavesConnectionParametersOutOfDataset() {
+    java.util.Map<String, String> options = new java.util.HashMap<>();
+    options.put("dbtable", "Transaction");
+    options.put(
+        "url",
+        "jdbc:ns://acct.connect.api.netsuite.com:1708;ServerDataSource=NetSuite2.com;Encrypted=1;"
+            + "CustomProperties=(AccountID=acct;RoleID=3;OAuth2Token=token)");
+    when(command.options()).thenReturn(ScalaConversionUtils.fromJavaMap(options));
+    when(command.schema()).thenReturn(schema);
+    when(command.dataSource()).thenReturn(mock(JdbcRelationProvider.class));
+
+    List<OpenLineage.OutputDataset> result = visitor.apply(event, command);
+
+    assertThat(result).hasSize(1);
+    assertThat(result.get(0).getNamespace()).isEqualTo("ns://acct.connect.api.netsuite.com:1708");
+    assertThat(result.get(0).getName()).isEqualTo("Transaction");
+  }
+
   @ParameterizedTest
   @MethodSource("lifecycleStateChangeBySaveMode")
   void testJdbcLifecycleStateChange(SaveMode mode, LifecycleStateChange expected) {
