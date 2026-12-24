@@ -46,11 +46,11 @@ public class HostListNamespaceResolver implements DatasetNamespaceResolver {
    * that merely contain the listed name. A trailing DNS root dot is part of the same host name, so
    * {@code host1.} in either the list or the namespace still resolves as {@code host1}.
    */
-  private String replaceHost(String namespace, String host) {
-    if (StringUtils.isEmpty(host)) {
+  private String replaceHost(String namespace, String listedHost) {
+    if (StringUtils.isEmpty(listedHost)) {
       return null;
     }
-    host = stripTrailingRootDot(host);
+    final String host = stripTrailingRootDot(listedHost);
     StringBuilder resolved = null;
     int copied = 0;
     int from = 0;
