@@ -839,6 +839,12 @@ impl Visit for Statement {
                     }
                     TableObject::TableQuery(_) => {}
                 }
+                // A target column list names the columns being written, so the
+                // output column lineage must be keyed by those names, not by the
+                // source expression names.
+                if let Some(source) = &insert.source {
+                    rename_insert_output_columns(context, &insert.columns, source);
+                }
             }
             Statement::Merge(merge) => {
                 if let Some(table_name) = get_table_name_from_table_factor(&merge.table, context) {
@@ -1301,6 +1307,91 @@ fn convert_to_idents(object_name: &ObjectName) -> Vec<Ident> {
             ObjectNamePart::Function(f) => f.name.clone(),
         })
         .collect()
+}
+
+/// Plain names of an `INSERT`'s target column list, in order, or `None` if any
+/// entry is not a simple identifier.
+fn insert_target_column_names(columns: &[ObjectName]) -> Option<Vec<String>> {
+    columns
+        .iter()
+        .map(|column| match column.0.last() {
+            Some(ObjectNamePart::Identifier(ident)) => Some(ident.value.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Output names of the SELECT that feeds an `INSERT`, in projection order, or
+/// `None` when a name cannot be determined statically (a wildcard, a bare
+/// expression, or a non-SELECT body such as `VALUES` or a set operation).
+fn insert_source_output_names(source: &Query) -> Option<Vec<String>> {
+    let SetExpr::Select(select) = source.body.as_ref() else {
+        return None;
+    };
+    select
+        .projection
+        .iter()
+        .map(|item| match item {
+            SelectItem::ExprWithAlias { alias, .. } => Some(alias.value.clone()),
+            SelectItem::UnnamedExpr(Expr::Identifier(ident)) => Some(ident.value.clone()),
+            SelectItem::UnnamedExpr(Expr::CompoundIdentifier(ids)) => {
+                ids.last().map(|ident| ident.value.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Re-key the output column lineage of an `INSERT ... SELECT` by the target
+/// column list. The source projections name the output columns by default, but
+/// `INSERT INTO t (a, b) SELECT x, y` writes `x` into `a` and `y` into `b`
+/// positionally, so the target names must replace the source names. No-ops when
+/// the mapping cannot be built unambiguously.
+fn rename_insert_output_columns(context: &mut Context, columns: &[ObjectName], source: &Query) {
+    if columns.is_empty() {
+        return;
+    }
+    let (Some(target), Some(source_names)) = (
+        insert_target_column_names(columns),
+        insert_source_output_names(source),
+    ) else {
+        return;
+    };
+    if source_names.len() != target.len() {
+        return;
+    }
+    // Duplicate names on either side would make the rename collapse two
+    // distinct output columns into one, so leave the lineage untouched.
+    let mut seen = std::collections::HashSet::new();
+    if !source_names.iter().all(|name| seen.insert(name.as_str())) {
+        return;
+    }
+    seen.clear();
+    if !target.iter().all(|name| seen.insert(name.as_str())) {
+        return;
+    }
+
+    let mapping: std::collections::HashMap<&str, &str> = source_names
+        .iter()
+        .map(String::as_str)
+        .zip(target.iter().map(String::as_str))
+        .collect();
+
+    let output_columns = context.mut_columns();
+    let previous = std::mem::take(output_columns);
+    *output_columns = previous
+        .into_iter()
+        .map(|(mut descendant, ancestors)| {
+            // Only the top-level output columns (origin `None`) are the ones
+            // being written into the target table.
+            if descendant.origin.is_none() {
+                if let Some(target_name) = mapping.get(descendant.name.as_str()) {
+                    descendant.name = (*target_name).to_string();
+                }
+            }
+            (descendant, ancestors)
+        })
+        .collect();
 }
 
 pub fn extract_up_to_two_ident_values(

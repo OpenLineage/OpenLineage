@@ -139,6 +139,11 @@
 * **SQL: Keep CTE source tables as inputs when defaults are set** [`#5113`](https://github.com/OpenLineage/OpenLineage/pull/5113) [@mobuchowski](https://github.com/mobuchowski)
   *CTE source tables stay in the inputs when a default schema or database is set, or when a source table has the same name as a CTE.*
 
+### Fixed
+
+* **SQL: Key `INSERT ... SELECT` column lineage by the target column list** [`#5305`](https://github.com/OpenLineage/OpenLineage/pull/5305) [@sshari94](https://github.com/sshari94)
+  *Names the output columns of `INSERT INTO t (a, b) SELECT ...` from the target column list positionally, instead of from the source expression names, so a reordered list is mapped correctly.*
+
 ## [1.54.0](https://github.com/OpenLineage/OpenLineage/compare/1.53.0...1.54.0)
 
 ### Added
