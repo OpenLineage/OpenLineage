@@ -88,19 +88,34 @@ class RedshiftDataDatasetsProvider:
         )
 
     def _get_dataset_from_tables(self, tables: list[DbTableMeta], source: Source) -> list[Dataset]:
-        try:
-            return [
+        datasets: list[Dataset] = []
+        for table in tables:
+            database_name = table.database or self.connection_details.get("database")
+            try:
+                table_schema = self._get_table(table)
+            except Exception as e:
+                self.logger.warning(f"Could not extract schema for {table.qualified_name} from redshift. {e}")
+                datasets.append(
+                    Dataset.from_table(
+                        source,
+                        table.name,
+                        schema_name=table.schema,
+                        # Without a schema, a database prefix would read as
+                        # schema.table; keep the bare name instead.
+                        database_name=database_name if table.schema else None,
+                    )
+                )
+                continue
+            if table_schema is None:
+                continue
+            datasets.append(
                 Dataset.from_table_schema(
                     source=source,
                     table_schema=table_schema,
-                    database_name=self.connection_details.get("database"),
+                    database_name=database_name,
                 )
-                for table_schema in self._get_table_schemas(tables)
-                if table_schema is not None
-            ]
-        except Exception as e:
-            self.logger.warning(f"Could not extract schema from redshift. {e}")
-            return [Dataset.from_table(source, table.name) for table in tables]
+            )
+        return datasets
 
     def _get_authority(self) -> str:
         return f"{self.connection_details['cluster_identifier']}.{self.connection_details.get('region')}:5439"
@@ -111,11 +126,6 @@ class RedshiftDataDatasetsProvider:
         except Exception as e:
             self.logger.warning(f"Could not extract output schema from redshift. {e}")
         return None
-
-    def _get_table_schemas(self, tables: list[DbTableMeta]) -> list[DbTableSchema]:
-        if not tables:
-            return []
-        return [schema for table in tables if (schema := self._get_table(table)) is not None]
 
     def _get_table(self, table: DbTableMeta) -> DbTableSchema | None:
         kwargs: dict[str, Any] = {

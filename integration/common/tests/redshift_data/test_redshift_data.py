@@ -104,3 +104,99 @@ def test_redshift_output_statistics_facet():
     emitted = output.to_openlineage_dataset()
     assert isinstance(emitted, OutputDataset)
     assert emitted.outputFacets == {"outputStatistics": expected}
+
+
+def test_redshift_one_failed_describe_keeps_other_datasets_qualified():
+    client = MagicMock()
+    client.describe_statement.return_value = read_file_json(CURRENT_DIR + "/statement_details.json")
+    client.describe_table.side_effect = [
+        read_file_json(CURRENT_DIR + "/table_details.json"),
+        RuntimeError("table not found"),
+    ]
+    inputs = [DbTableMeta("dev.public.fruit"), DbTableMeta("dev.sales.orders")]
+    connection_details = dict(
+        database=REDSHIFT_DATABASE,
+        db_user=REDSHIFT_DATABASE_USER,
+        cluster_identifier=CLUSTER_IDENTIFIER,
+        region=REGION_NAME,
+    )
+    provider = RedshiftDataDatasetsProvider(client=client, connection_details=connection_details)
+
+    facets = provider.get_facets("job_id", inputs=inputs, outputs=[])
+
+    assert [ds.name for ds in facets.inputs] == ["dev.public.fruit", "dev.sales.orders"]
+    assert [field.name for field in facets.inputs[0].fields] == ["fruit_id", "name", "color"]
+    assert facets.inputs[1].fields == []
+
+
+def test_redshift_cross_database_table_keeps_its_database_in_name():
+    client = MagicMock()
+    client.describe_statement.return_value = read_file_json(CURRENT_DIR + "/statement_details.json")
+    client.describe_table.return_value = read_file_json(CURRENT_DIR + "/table_details.json")
+    inputs = [DbTableMeta("otherdb.public.fruit")]
+    connection_details = dict(
+        database=REDSHIFT_DATABASE,
+        db_user=REDSHIFT_DATABASE_USER,
+        cluster_identifier=CLUSTER_IDENTIFIER,
+        region=REGION_NAME,
+    )
+    provider = RedshiftDataDatasetsProvider(client=client, connection_details=connection_details)
+
+    facets = provider.get_facets("job_id", inputs=inputs, outputs=[])
+
+    assert client.describe_table.call_args.kwargs["Database"] == "otherdb"
+    assert [ds.name for ds in facets.inputs] == ["otherdb.public.fruit"]
+
+
+def test_redshift_all_describe_failures_keep_qualified_names():
+    client = MagicMock()
+    client.describe_statement.return_value = read_file_json(CURRENT_DIR + "/statement_details.json")
+    client.describe_table.side_effect = RuntimeError("no permission")
+    inputs = [DbTableMeta("public.fruit"), DbTableMeta("dev.sales.orders")]
+    connection_details = dict(
+        database=REDSHIFT_DATABASE,
+        db_user=REDSHIFT_DATABASE_USER,
+        cluster_identifier=CLUSTER_IDENTIFIER,
+        region=REGION_NAME,
+    )
+    provider = RedshiftDataDatasetsProvider(client=client, connection_details=connection_details)
+
+    facets = provider.get_facets("job_id", inputs=inputs, outputs=[])
+
+    assert [ds.name for ds in facets.inputs] == ["dev.public.fruit", "dev.sales.orders"]
+
+
+def test_redshift_empty_column_list_still_drops_dataset():
+    client = MagicMock()
+    client.describe_statement.return_value = read_file_json(CURRENT_DIR + "/statement_details.json")
+    client.describe_table.return_value = {"ColumnList": [], "TableName": "dev.public.fruit"}
+    inputs = [DbTableMeta("dev.public.fruit")]
+    connection_details = dict(
+        database=REDSHIFT_DATABASE,
+        db_user=REDSHIFT_DATABASE_USER,
+        cluster_identifier=CLUSTER_IDENTIFIER,
+        region=REGION_NAME,
+    )
+    provider = RedshiftDataDatasetsProvider(client=client, connection_details=connection_details)
+
+    facets = provider.get_facets("job_id", inputs=inputs, outputs=[])
+
+    assert facets.inputs == []
+
+
+def test_redshift_failed_describe_of_unqualified_table_keeps_bare_name():
+    client = MagicMock()
+    client.describe_statement.return_value = read_file_json(CURRENT_DIR + "/statement_details.json")
+    client.describe_table.side_effect = RuntimeError("table not found")
+    inputs = [DbTableMeta("fruit")]
+    connection_details = dict(
+        database=REDSHIFT_DATABASE,
+        db_user=REDSHIFT_DATABASE_USER,
+        cluster_identifier=CLUSTER_IDENTIFIER,
+        region=REGION_NAME,
+    )
+    provider = RedshiftDataDatasetsProvider(client=client, connection_details=connection_details)
+
+    facets = provider.get_facets("job_id", inputs=inputs, outputs=[])
+
+    assert [ds.name for ds in facets.inputs] == ["fruit"]
