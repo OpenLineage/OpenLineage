@@ -520,7 +520,16 @@ class TestAsyncHttpTransport:
                 )
                 assert request_started.wait(timeout=5)
 
-                assert transport.close(timeout=0.1) is False
+                # close() joins the worker without a timeout; run it in a helper thread so
+                # a stalled shutdown fails the test instead of blocking the test run.
+                close_result: list[bool] = []
+                closer = threading.Thread(
+                    target=lambda: close_result.append(transport.close(timeout=0.1)), daemon=True
+                )
+                closer.start()
+                closer.join(timeout=5)
+                assert not closer.is_alive(), "close() did not return after cancelling in-flight requests"
+                assert close_result == [False]
             finally:
                 transport.should_exit.set()
                 transport.worker_thread.join(timeout=5)
