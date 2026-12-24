@@ -32,7 +32,7 @@ ext {
     mockitoVersion = '4.11.0'
     postgresqlVersion = '42.7.15'
     testcontainersVersion = '1.21.4'
-    awssdkVersion = '2.60.0'
+    awssdkVersion = '2.60.4'
     configurableTestConfig = [
             sparkConfFile: project.findProperty('spark.conf.file') ?: System.getProperty('spark.conf.file'),
             hostDir      : project.findProperty('host.dir') ?: System.getProperty('host.dir'),
@@ -107,7 +107,7 @@ dependencies {
     implementation(project(path: ":gcp"))
     implementation(project(path: ":fabric"))
 
-    implementation("org.apache.httpcomponents.client5:httpclient5:5.6.5")
+    implementation("org.apache.httpcomponents.client5:httpclient5:5.6.6")
 
     compileOnly("org.apache.spark:spark-core_${scala}:${spark}")
     compileOnly("org.apache.spark:spark-sql_${scala}:${spark}")
@@ -126,7 +126,7 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testImplementation("org.postgresql:postgresql:${postgresqlVersion}")
     testImplementation('org.hamcrest:hamcrest-library:3.0')
-    testImplementation('org.xerial:sqlite-jdbc:3.54.1.0')
+    testImplementation('org.xerial:sqlite-jdbc:3.55.0.0')
     testImplementation(platform("org.testcontainers:testcontainers-bom:${testcontainersVersion}"))
     testImplementation("org.testcontainers:junit-jupiter")
     testImplementation("org.testcontainers:postgresql")
