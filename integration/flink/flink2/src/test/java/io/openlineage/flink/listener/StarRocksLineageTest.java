@@ -13,15 +13,24 @@ import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineage.RunEvent;
 import io.openlineage.client.OpenLineage.RunEvent.EventType;
 import io.openlineage.client.OpenLineageClientUtils;
+import io.openlineage.client.utils.jdbc.JdbcDatasetUtils;
 import io.openlineage.flink.api.OpenLineageContext;
 import io.openlineage.flink.api.OpenLineageContext.JobIdentifier;
 import io.openlineage.flink.client.Versions;
 import io.openlineage.flink.config.FlinkOpenLineageConfig;
 import io.openlineage.flink.converter.LineageGraphConverter;
+import java.io.File;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.apache.flink.streaming.api.lineage.LineageGraph;
 import org.apache.flink.streaming.api.lineage.LineageVertex;
 import org.apache.flink.table.api.DataTypes;
@@ -37,6 +46,7 @@ import org.apache.flink.table.planner.lineage.TableLineageDatasetImpl;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 class StarRocksLineageTest {
   @ParameterizedTest
@@ -69,6 +79,69 @@ class StarRocksLineageTest {
     assertThat(event.getOutputs().get(0).getNamespace())
         .isEqualTo("mysql://sr1.example.invalid:9030,sr2.example.invalid:9030");
     assertThat(event.getOutputs().get(0).getName()).isEqualTo("analytics.events");
+  }
+
+  @Test
+  void testMultipleFrontendsIgnoreHyphenatedDefaultDatabase() {
+    Map<String, String> options = options();
+    options.put(
+        "jdbc-url",
+        "jdbc:mysql://sr1.example.invalid:9030,sr2.example.invalid:9030/default-db?useSSL=false");
+    RunEvent event = convert(options);
+
+    assertThat(event.getOutputs().get(0).getNamespace())
+        .isEqualTo("mysql://sr1.example.invalid:9030,sr2.example.invalid:9030");
+    assertThat(event.getOutputs().get(0).getName()).isEqualTo("analytics.events");
+  }
+
+  @Test
+  void testMultipleFrontendsDoNotExposeQueryCredentialsInDebugLogs() throws Exception {
+    // A fresh JVM ensures DEBUG is configured before the JDBC utility's static logger is created.
+    List<String> entries = new ArrayList<>();
+    entries.add(System.getProperty("java.class.path"));
+    for (ClassLoader loader = getClass().getClassLoader();
+        loader != null;
+        loader = loader.getParent()) {
+      if (loader instanceof URLClassLoader) {
+        for (URL url : ((URLClassLoader) loader).getURLs()) {
+          entries.add(Path.of(url.toURI()).toString());
+        }
+      }
+    }
+    Process process =
+        new ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Dorg.slf4j.simpleLogger.log.io.openlineage.client.utils.jdbc.JdbcDatasetUtils=debug",
+                "-cp",
+                entries.stream().distinct().collect(Collectors.joining(File.pathSeparator)),
+                DebugLogProbe.class.getName())
+            .redirectErrorStream(true)
+            .start();
+    try {
+      assertThat(process.waitFor(30, TimeUnit.SECONDS)).isTrue();
+      String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+      assertThat(process.exitValue()).withFailMessage(output).isZero();
+      assertThat(output)
+          .contains("JDBC_DEBUG_ENABLED", "analytics.events")
+          .doesNotContain("fixture_secret", "password=", "/default-db", "Failed to parse jdbc url");
+    } finally {
+      process.destroyForcibly();
+    }
+  }
+
+  public static class DebugLogProbe {
+    public static void main(String[] args) {
+      if (!LoggerFactory.getLogger(JdbcDatasetUtils.class).isDebugEnabled()) {
+        throw new IllegalStateException("JDBC DEBUG logger must be enabled");
+      }
+      System.out.println("JDBC_DEBUG_ENABLED");
+      StarRocksLineageTest test = new StarRocksLineageTest();
+      Map<String, String> options = test.options();
+      options.put(
+          "jdbc-url",
+          "jdbc:mysql://sr1.example.invalid:9030,sr2.example.invalid:9030/default-db?password=fixture_secret&useSSL=false");
+      System.out.println(OpenLineageClientUtils.toJson(test.convert(options)));
+    }
   }
 
   @ParameterizedTest

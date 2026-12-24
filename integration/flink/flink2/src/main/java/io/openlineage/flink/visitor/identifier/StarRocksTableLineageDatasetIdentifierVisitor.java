@@ -54,8 +54,12 @@ public class StarRocksTableLineageDatasetIdentifierVisitor implements DatasetIde
       return Optional.empty();
     }
     // The configured destination takes precedence over any default database in the JDBC URL.
+    // The URL path and query are not part of the identity and must not reach utility logs.
+    URI endpoint = URI.create(jdbcUrl.substring("jdbc:".length()));
+    String endpointUrl = "jdbc:" + endpoint.getScheme() + "://" + endpoint.getRawAuthority();
     return Optional.of(
-        JdbcDatasetUtils.getDatasetIdentifier(jdbcUrl, List.of(database, name), new Properties()));
+        JdbcDatasetUtils.getDatasetIdentifier(
+            endpointUrl, List.of(database, name), new Properties()));
   }
 
   private boolean isValidQueryEndpoint(String jdbcUrl) {
