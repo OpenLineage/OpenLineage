@@ -95,6 +95,10 @@ class RedshiftDataDatasetsProvider:
                 table_schema = self._get_table(table)
             except Exception as e:
                 self.logger.warning(f"Could not extract schema for {table.qualified_name} from redshift. {e}")
+                table_schema = None
+            if table_schema is None:
+                # Keep the dataset even without a schema, whether the lookup
+                # failed or returned no columns, so the table stays in lineage.
                 datasets.append(
                     Dataset.from_table(
                         source,
@@ -105,8 +109,6 @@ class RedshiftDataDatasetsProvider:
                         database_name=database_name if table.schema else None,
                     )
                 )
-                continue
-            if table_schema is None:
                 continue
             datasets.append(
                 Dataset.from_table_schema(
