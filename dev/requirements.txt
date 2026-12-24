@@ -11,7 +11,7 @@ click==8.5.1
 Deprecated==3.0.1
 frozenlist==1.8.0
 github-action-utils==2.0.0
-idna==3.21
+idna==3.22
 markdown-it-py==4.3.0
 mdurl==0.1.2
 multidict==7.2.1
