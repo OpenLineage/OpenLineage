@@ -2,6 +2,11 @@
 
 ## [Unreleased](https://github.com/OpenLineage/OpenLineage/compare/1.56.0...HEAD)
 
+### Fixed
+
+* **SQL: Keep a scalar subquery's alias in column lineage** [`#5282`](https://github.com/OpenLineage/OpenLineage/pull/5282) [@sshari94](https://github.com/sshari94)
+  *A scalar subquery in the select list is now reported under its alias instead of a positional `_0` placeholder (#5240).*
+
 ## [1.56.0](https://github.com/OpenLineage/OpenLineage/compare/1.55.0...1.56.0)
 
 ### Added

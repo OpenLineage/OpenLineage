@@ -92,3 +92,111 @@ fn test_parenthesized_union_arm_keeps_both_arms_column_lineage() {
     ancestors.sort();
     assert_eq!(ancestors, vec!["a@t1".to_string(), "a@t2".to_string()]);
 }
+
+#[test]
+fn test_scalar_subquery_keeps_alias() {
+    // Regression for #5240: a scalar subquery in the select list must report its
+    // single output column under the alias the statement gives it, not under a
+    // positional "_N" placeholder.
+    let output = test_sql(
+        "INSERT INTO t_out \
+         SELECT a.id, (SELECT max(b.v) FROM b WHERE b.id = a.id) AS max_v FROM a",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "id".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("a")),
+                    name: "id".to_string()
+                }]
+            },
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "max_v".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("b")),
+                    name: "v".to_string()
+                }]
+            },
+        ]
+    );
+}
+
+#[test]
+fn test_scalar_subquery_with_derived_table_keeps_alias() {
+    // Regression for #5240: inheriting the scalar-subquery alias must not leak
+    // into a derived table nested inside that subquery's FROM clause. The
+    // derived table `sub` defines its own column `v`; only the scalar
+    // subquery's single output belongs to `max_v`, which traces back to b.v.
+    let output = test_sql(
+        "INSERT INTO t_out \
+         SELECT a.id, (SELECT max(sub.v) FROM (SELECT v FROM b) sub) AS max_v FROM a",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "id".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("a")),
+                    name: "id".to_string()
+                }]
+            },
+            ColumnLineage {
+                descendant: ColumnMeta {
+                    origin: None,
+                    name: "max_v".to_string()
+                },
+                lineage: vec![ColumnMeta {
+                    origin: Some(table("b")),
+                    name: "v".to_string()
+                }]
+            },
+        ]
+    );
+}
+
+#[test]
+fn test_exists_subquery_is_not_attributed_to_output_column() {
+    // Regression for #5240 review: EXISTS returns a boolean about row
+    // existence, so an aliased EXISTS projection must not report its output
+    // column as descending from the subquery's inner column. The subquery's
+    // table is still recorded as an input.
+    let output = test_sql(
+        "INSERT INTO t_out \
+         SELECT a.id, EXISTS(SELECT b.v FROM b WHERE b.id = a.id) AS has_b FROM a",
+    )
+    .unwrap();
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta {
+                origin: None,
+                name: "id".to_string()
+            },
+            lineage: vec![ColumnMeta {
+                origin: Some(table("a")),
+                name: "id".to_string()
+            }]
+        }]
+    );
+    let inputs: Vec<String> = output
+        .table_lineage
+        .in_tables
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    assert!(inputs.contains(&"a".to_string()) && inputs.contains(&"b".to_string()));
+}
