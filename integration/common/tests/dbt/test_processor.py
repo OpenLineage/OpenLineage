@@ -2108,3 +2108,102 @@ def test_dbt_test_content_is_none_when_empty():
 )
 def test_dbt_test_severity(test_node, expected):
     assert dbt_test_severity(test_node) == expected
+
+
+class TestSeedExecution:
+    """Seeds emit their own events and appear as inputs of models that ref() them.
+
+    Regression: artifact mode filtered seed nodes out of the manifest and ignored
+    seed/snapshot parents, so a model reading a seed reported no inputs and a
+    `dbt-ol seed` run reported no seed jobs, unlike structured-logs mode.
+    """
+
+    @pytest.fixture
+    def processor(self):
+        p = DbtArtifactProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="ns",
+        )
+        p.manifest_version = 12
+        p.command = "build"
+        p.dataset_namespace = "postgres://host:5432"
+        p.dbt_run_run_facet = MagicMock(return_value={})
+        return p
+
+    @staticmethod
+    def _node(unique_id, alias):
+        return {
+            "database": "db",
+            "schema": "sch",
+            "alias": alias,
+            "unique_id": unique_id,
+            "columns": {},
+        }
+
+    def _ctx(self, results, parent_map):
+        manifest = {
+            "nodes": {
+                "seed.project.raw_orders": self._node("seed.project.raw_orders", "raw_orders"),
+                "snapshot.project.orders_snap": self._node("snapshot.project.orders_snap", "orders_snap"),
+                "model.project.stg_orders": self._node("model.project.stg_orders", "stg_orders"),
+            },
+            "sources": {},
+            "exposures": {},
+            "parent_map": parent_map,
+        }
+        return DbtRunContext(manifest=manifest, run_results={"results": results}, catalog={})
+
+    def test_seed_result_emits_seed_job(self, processor):
+        context = self._ctx(
+            [{"unique_id": "seed.project.raw_orders", "status": "success", "timing": []}],
+            {"seed.project.raw_orders": []},
+        )
+        processor.manifest = context.manifest
+
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        assert len(events.starts) == 1
+        (complete,) = events.completes
+        assert complete.job.name == "db.sch.project.raw_orders.build.seed"
+        assert complete.job.facets["jobType"].jobType == "SEED"
+        assert [o.name for o in complete.outputs] == ["db.sch.raw_orders"]
+        assert complete.inputs == []
+
+    def test_model_inputs_include_seed_and_snapshot_parents(self, processor):
+        context = self._ctx(
+            [{"unique_id": "model.project.stg_orders", "status": "success", "timing": []}],
+            {
+                "model.project.stg_orders": [
+                    "seed.project.raw_orders",
+                    "snapshot.project.orders_snap",
+                ]
+            },
+        )
+        processor.manifest = context.manifest
+
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        (complete,) = events.completes
+        assert [i.name for i in complete.inputs] == ["db.sch.raw_orders", "db.sch.orders_snap"]
+
+    @pytest.mark.parametrize(
+        "command, manifest_version, expected_job",
+        [
+            ("seed", 12, "db.sch.project.raw_orders.seed"),
+            # Manifests before v7 omit compiled_sql on seed nodes; that must not raise.
+            ("seed", 4, "db.sch.project.raw_orders.seed"),
+            ("build", 4, "db.sch.project.raw_orders.build.seed"),
+        ],
+    )
+    def test_seed_job_name_by_command(self, processor, command, manifest_version, expected_job):
+        processor.command = command
+        processor.manifest_version = manifest_version
+        context = self._ctx(
+            [{"unique_id": "seed.project.raw_orders", "status": "success", "timing": []}],
+            {"seed.project.raw_orders": []},
+        )
+        processor.manifest = context.manifest
+
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        assert [e.job.name for e in events.completes] == [expected_job]
