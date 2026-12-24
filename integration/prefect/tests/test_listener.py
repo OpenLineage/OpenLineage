@@ -822,6 +822,37 @@ async def test_failed_event_processing_does_not_cache_event_id(listener, sample_
 
 
 @pytest.mark.asyncio
+async def test_failed_emit_does_not_cache_event_id_or_flow_state(listener, sample_flow_event, tmp_path):
+    ol_client = MagicMock()
+    ol_client.emit.side_effect = RuntimeError("emit failed")
+    listener.ol_adapter = PrefectOpenLineageAdapter(client=ol_client)
+    deployment = DeploymentInfo(namespace="default", flow_run=MagicMock())
+    flow_info = FlowInfo(
+        start_time=datetime.fromisoformat("2026-07-06T11:04:46.467291+00:00"),
+        name="GitHub Stars",
+        namespace=None,
+        event_time=None,
+    )
+    event_queue = asyncio.Queue()
+    with patch(
+        "openlineage_prefect.prefect_adapter.listener.EVENT_ID_CACHE_PATH",
+        tmp_path / "event-ids.sqlite",
+    ):
+        assert listener._reserve_event(sample_flow_event)  # NOQA: SLF001
+        event_queue.put_nowait(sample_flow_event)
+        event_queue.put_nowait(None)
+        with (
+            patch.object(listener, "get_deployment_info", new_callable=AsyncMock, return_value=deployment),
+            patch.object(listener, "get_flow_info", new_callable=AsyncMock, return_value=flow_info),
+        ):
+            await listener._process_event_queue(event_queue, "3.7.6")  # NOQA: SLF001
+
+        assert not listener.flow_run_states
+        assert not listener._is_duplicate_event(sample_flow_event)  # NOQA: SLF001
+        listener._close_event_id_cache()  # NOQA: SLF001
+
+
+@pytest.mark.asyncio
 async def test_ignored_states_do_not_touch_event_id_cache(listener, sample_flow_event):
     ignored_event = sample_flow_event.model_copy(
         update={
