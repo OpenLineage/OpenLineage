@@ -325,4 +325,83 @@ class SparkSQLExecutionContextTest {
       assertThat(rootRun.getRunId()).isEqualTo(rootUuid);
     }
   }
+
+  @Test
+  void testFailIsSentOnSqlExecutionFailure(SparkSession spark) {
+    // Write failures in the output committer phase happen after SparkListenerJobEnd(SUCCESS)
+    // and are only visible on SparkListenerSQLExecutionEnd.executionFailure().
+    ArgumentCaptor<RunEvent> lineageEvent = ArgumentCaptor.forClass(OpenLineage.RunEvent.class);
+
+    SparkListenerSQLExecutionEnd sqlEnd = mock(SparkListenerSQLExecutionEnd.class);
+    RuntimeException failure = new RuntimeException("Output committer failed: bucket not found");
+    when(sqlEnd.executionFailure()).thenReturn(scala.Option.apply(failure));
+
+    try (MockedStatic<EventFilterUtils> ignored = mockStatic(EventFilterUtils.class)) {
+      when(EventFilterUtils.isDisabled(any(), any())).thenReturn(false);
+
+      context.start(mock(SparkListenerSQLExecutionStart.class));
+      context.start(mock(SparkListenerJobStart.class));
+      context.end(mock(SparkListenerJobEnd.class)); // JobEnd with SUCCESS (default mock)
+      context.end(sqlEnd); // SQLExecutionEnd with failure
+    }
+    verify(eventEmitter, times(4)).emit(lineageEvent.capture());
+
+    assertThat(lineageEvent.getAllValues())
+        .extracting(RunEvent::getEventType)
+        .containsExactly(EventType.START, EventType.RUNNING, EventType.RUNNING, EventType.FAIL);
+
+    OpenLineage.ErrorMessageRunFacet errorFacet =
+        lineageEvent.getAllValues().get(3).getRun().getFacets().getErrorMessage();
+    assertThat(errorFacet).isNotNull();
+    assertThat(errorFacet.getMessage()).isEqualTo("Output committer failed: bucket not found");
+    assertThat(errorFacet.getProgrammingLanguage()).isEqualTo("SPARK");
+    assertThat(errorFacet.getStackTrace()).contains("RuntimeException");
+  }
+
+  @Test
+  void testNoCompleteAfterFailWhenSqlEndGoesFirst(SparkSession spark) {
+    // SQLExecutionEnd with a failure arrives before JobEnd(SUCCESS): the run must end with a
+    // single FAIL and the late JobEnd must not emit COMPLETE.
+    ArgumentCaptor<RunEvent> lineageEvent = ArgumentCaptor.forClass(OpenLineage.RunEvent.class);
+
+    SparkListenerSQLExecutionEnd sqlEnd = mock(SparkListenerSQLExecutionEnd.class);
+    when(sqlEnd.executionFailure())
+        .thenReturn(scala.Option.apply(new RuntimeException("Output committer failed")));
+
+    try (MockedStatic<EventFilterUtils> ignored = mockStatic(EventFilterUtils.class)) {
+      when(EventFilterUtils.isDisabled(any(), any())).thenReturn(false);
+
+      context.start(mock(SparkListenerSQLExecutionStart.class));
+      context.start(mock(SparkListenerJobStart.class));
+      context.end(sqlEnd);
+      context.end(mock(SparkListenerJobEnd.class));
+    }
+    verify(eventEmitter, times(3)).emit(lineageEvent.capture());
+
+    assertThat(lineageEvent.getAllValues())
+        .extracting(RunEvent::getEventType)
+        .containsExactly(EventType.START, EventType.RUNNING, EventType.FAIL);
+  }
+
+  @Test
+  void testCompleteIsSentWhenNoExecutionFailure(SparkSession spark) {
+    ArgumentCaptor<RunEvent> lineageEvent = ArgumentCaptor.forClass(OpenLineage.RunEvent.class);
+
+    SparkListenerSQLExecutionEnd sqlEnd = mock(SparkListenerSQLExecutionEnd.class);
+    when(sqlEnd.executionFailure()).thenReturn(scala.Option.empty());
+
+    try (MockedStatic<EventFilterUtils> ignored = mockStatic(EventFilterUtils.class)) {
+      when(EventFilterUtils.isDisabled(any(), any())).thenReturn(false);
+
+      context.start(mock(SparkListenerSQLExecutionStart.class));
+      context.start(mock(SparkListenerJobStart.class));
+      context.end(mock(SparkListenerJobEnd.class));
+      context.end(sqlEnd);
+    }
+    verify(eventEmitter, times(4)).emit(lineageEvent.capture());
+
+    assertThat(lineageEvent.getAllValues())
+        .extracting(RunEvent::getEventType)
+        .containsExactly(EventType.START, EventType.RUNNING, EventType.RUNNING, EventType.COMPLETE);
+  }
 }

@@ -14,6 +14,7 @@ tasks:
       - uv run pytest tests/
 
   typecheck:
-    desc: Run mypy type checking
+    desc: Run ty type checking
     cmds:
-      - uv run mypy src/ --ignore-missing-imports
+      # project-local, non-destructive sync of what ty needs (setup syncs the *active* venv exactly)
+      - uv run --extra dev ty check

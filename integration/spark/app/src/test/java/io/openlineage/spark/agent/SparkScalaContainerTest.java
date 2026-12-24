@@ -81,7 +81,6 @@ class SparkScalaContainerTest {
   private static GenericContainer<?> spark;
   private static MockServerClient mockServerClient;
   private static final String SPARK_3_ONLY = "^3.*";
-  private static final String SPARK_1_TO_3 = "^[1-3].*";
   private static final String SCALA_2_12 = "^2.12.*";
   private static final String SCALA_VERSION = "scala.binary.version";
 
@@ -165,7 +164,6 @@ class SparkScalaContainerTest {
         sparkSubmitCommand, "spark.driver.extraJavaOptions=-Dderby.system.home=/tmp/derby");
     addSparkConfig(sparkSubmitCommand, "spark.jars.ivy=/tmp/.ivy2/");
     addSparkConfig(sparkSubmitCommand, "spark.openlineage.facets.spark.logicalPlan.disabled=false");
-    addSparkConfig(sparkSubmitCommand, "spark.openlineage.facets.spark_unknown.disabled=false");
     addSparkConfig(sparkSubmitCommand, "spark.openlineage.facets.debug.disabled=false");
     addSparkConfig(sparkSubmitCommand, "spark.ui.enabled=false");
     // Last, but not least, we add the path to the JAR
@@ -176,10 +174,6 @@ class SparkScalaContainerTest {
 
   @Test
   @SuppressWarnings("PMD.JUnitTestsShouldIncludeAssert")
-  @EnabledIfSystemProperty(
-      named = SPARK_VERSION,
-      matches = SPARK_1_TO_3,
-      disabledReason = "Disabled for Spark 4.0 due to SparkSession API changes in preview version")
   void testScalaUnionRddToParquet() {
     spark = createSparkContainer("io.openlineage.spark.test.RddUnion");
     spark.start();
@@ -210,10 +204,6 @@ class SparkScalaContainerTest {
   }
 
   @Test
-  @EnabledIfSystemProperty(
-      named = SPARK_VERSION,
-      matches = SPARK_3_ONLY,
-      disabledReason = "Disabled for Spark 4.0 due to SparkSession API changes in preview version")
   void testKafka2KafkaStreamingProducesInputAndOutputDatasets() throws IOException {
     final Network network = newNetwork();
     final String className = "io.openlineage.spark.streaming.Kafka2KafkaJob";
@@ -512,7 +502,6 @@ class SparkScalaContainerTest {
     addSparkConfig(command, "spark.driver.extraJavaOptions=-Dderby.system.home=/tmp/derby");
     addSparkConfig(command, "spark.extraListeners=" + OpenLineageSparkListener.class.getName());
     addSparkConfig(command, "spark.jars.ivy=/tmp/.ivy2/");
-    addSparkConfig(command, "spark.openlineage.facets.disabled=[spark_unknown]");
     addSparkConfig(command, "spark.openlineage.transport.type=file");
     addSparkConfig(command, "spark.openlineage.transport.location=/tmp/events.log");
     addSparkConfig(command, "spark.sql.shuffle.partitions=1");

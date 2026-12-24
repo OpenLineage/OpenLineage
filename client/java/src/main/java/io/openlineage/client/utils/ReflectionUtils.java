@@ -44,9 +44,9 @@ public class ReflectionUtils {
 
   public static boolean hasClass(String aClass) {
     try {
-      ReflectionUtils.class.getClassLoader().loadClass(aClass);
+      Class.forName(aClass, false, ReflectionUtils.class.getClassLoader());
       return true;
-    } catch (Exception e) {
+    } catch (Exception | LinkageError e) {
       //
       // we don't care
     }

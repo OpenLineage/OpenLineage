@@ -33,6 +33,7 @@ type DatasetFacets struct {
 	DatasetVersionDatasetFacet       *DatasetVersionDatasetFacet       `json:"version,omitempty"`
 	DatasourceDatasetFacet           *DatasourceDatasetFacet           `json:"dataSource,omitempty"`
 	DocumentationDatasetFacet        *DocumentationDatasetFacet        `json:"documentation,omitempty"`
+	FabricOneLakeDatasetFacet        *FabricOneLakeDatasetFacet        `json:"fabric_onelake,omitempty"`
 	HierarchyDatasetFacet            *HierarchyDatasetFacet            `json:"hierarchy,omitempty"`
 	LifecycleStateChangeDatasetFacet *LifecycleStateChangeDatasetFacet `json:"lifecycleStateChange,omitempty"`
 	LineageDatasetFacet              *LineageDatasetFacet              `json:"lineage,omitempty"`
@@ -51,6 +52,7 @@ type JobFacets struct {
 	JobTypeJobFacet            *JobTypeJobFacet            `json:"jobType,omitempty"`
 	LineageJobFacet            *LineageJobFacet            `json:"lineage,omitempty"`
 	OwnershipJobFacet          *OwnershipJobFacet          `json:"ownership,omitempty"`
+	ParentJobFacet             *ParentJobFacet             `json:"parent,omitempty"`
 	SQLJobFacet                *SQLJobFacet                `json:"sql,omitempty"`
 	SourceCodeJobFacet         *SourceCodeJobFacet         `json:"sourceCode,omitempty"`
 	SourceCodeLocationJobFacet *SourceCodeLocationJobFacet `json:"sourceCodeLocation,omitempty"`
@@ -64,6 +66,7 @@ type RunFacets struct {
 	ExecutionParametersRunFacet  *ExecutionParametersRunFacet  `json:"executionParameters,omitempty"`
 	ExternalQueryRunFacet        *ExternalQueryRunFacet        `json:"externalQuery,omitempty"`
 	ExtractionErrorRunFacet      *ExtractionErrorRunFacet      `json:"extractionError,omitempty"`
+	FabricSparkRunFacet          *FabricSparkRunFacet          `json:"fabric_spark,omitempty"`
 	GcpComposerRunFacet          *GcpComposerRunFacet          `json:"gcp_composer_run,omitempty"`
 	GcpDataprocRunFacet          *GcpDataprocRunFacet          `json:"gcp_dataproc,omitempty"`
 	JobDependenciesRunFacet      *JobDependenciesRunFacet      `json:"jobDependencies,omitempty"`
@@ -377,6 +380,82 @@ func (f *DocumentationDatasetFacet) WithContentType(contentType string) *Documen
 	return f
 }
 
+var _ DatasetFacet = (*FabricOneLakeDatasetFacet)(nil)
+
+// Apply sets this FabricOneLakeDatasetFacet facet in the DatasetFacets container.
+func (f *FabricOneLakeDatasetFacet) Apply(facets **DatasetFacets) {
+	if *facets == nil {
+		*facets = &DatasetFacets{}
+	}
+	(*facets).FabricOneLakeDatasetFacet = f
+}
+
+// NewFabricOneLakeDatasetFacet creates a new FabricOneLakeDatasetFacet facet.
+func NewFabricOneLakeDatasetFacet(
+	producer string,
+) *FabricOneLakeDatasetFacet {
+	return &FabricOneLakeDatasetFacet{
+		Producer:  producer,
+		SchemaURL: "https://openlineage.io/spec/facets/1-0-0/FabricOneLakeDatasetFacet.json",
+	}
+}
+
+// WithDeleted sets the Deleted field on this FabricOneLakeDatasetFacet.
+func (f *FabricOneLakeDatasetFacet) WithDeleted(deleted bool) *FabricOneLakeDatasetFacet {
+	f.Deleted = &deleted
+
+	return f
+}
+
+// WithItemID sets the ItemID field on this FabricOneLakeDatasetFacet.
+func (f *FabricOneLakeDatasetFacet) WithItemID(itemID string) *FabricOneLakeDatasetFacet {
+	f.ItemID = &itemID
+
+	return f
+}
+
+// WithItemName sets the ItemName field on this FabricOneLakeDatasetFacet.
+func (f *FabricOneLakeDatasetFacet) WithItemName(itemName string) *FabricOneLakeDatasetFacet {
+	f.ItemName = &itemName
+
+	return f
+}
+
+// WithItemType sets the ItemType field on this FabricOneLakeDatasetFacet.
+func (f *FabricOneLakeDatasetFacet) WithItemType(itemType string) *FabricOneLakeDatasetFacet {
+	f.ItemType = &itemType
+
+	return f
+}
+
+// WithLocation sets the Location field on this FabricOneLakeDatasetFacet.
+func (f *FabricOneLakeDatasetFacet) WithLocation(location string) *FabricOneLakeDatasetFacet {
+	f.Location = &location
+
+	return f
+}
+
+// WithTableID sets the TableID field on this FabricOneLakeDatasetFacet.
+func (f *FabricOneLakeDatasetFacet) WithTableID(tableID string) *FabricOneLakeDatasetFacet {
+	f.TableID = &tableID
+
+	return f
+}
+
+// WithWorkspaceID sets the WorkspaceID field on this FabricOneLakeDatasetFacet.
+func (f *FabricOneLakeDatasetFacet) WithWorkspaceID(workspaceID string) *FabricOneLakeDatasetFacet {
+	f.WorkspaceID = &workspaceID
+
+	return f
+}
+
+// WithWorkspaceName sets the WorkspaceName field on this FabricOneLakeDatasetFacet.
+func (f *FabricOneLakeDatasetFacet) WithWorkspaceName(workspaceName string) *FabricOneLakeDatasetFacet {
+	f.WorkspaceName = &workspaceName
+
+	return f
+}
+
 var _ DatasetFacet = (*HierarchyDatasetFacet)(nil)
 
 // Apply sets this HierarchyDatasetFacet facet in the DatasetFacets container.
@@ -672,7 +751,7 @@ func NewDataQualityAssertionsDatasetFacet(
 ) *DataQualityAssertionsDatasetFacet {
 	return &DataQualityAssertionsDatasetFacet{
 		Producer:   producer,
-		SchemaURL:  "https://openlineage.io/spec/facets/1-1-0/DataQualityAssertionsDatasetFacet.json",
+		SchemaURL:  "https://openlineage.io/spec/facets/1-2-0/DataQualityAssertionsDatasetFacet.json",
 		Assertions: assertions,
 	}
 }
@@ -1082,6 +1161,42 @@ func (f *OwnershipJobFacet) WithDeleted(deleted bool) *OwnershipJobFacet {
 // WithOwners sets the Owners field on this OwnershipJobFacet.
 func (f *OwnershipJobFacet) WithOwners(owners []OwnershipJobFacetOwner) *OwnershipJobFacet {
 	f.Owners = owners
+
+	return f
+}
+
+var _ JobFacet = (*ParentJobFacet)(nil)
+
+// Apply sets this ParentJobFacet facet in the JobFacets container.
+func (f *ParentJobFacet) Apply(facets **JobFacets) {
+	if *facets == nil {
+		*facets = &JobFacets{}
+	}
+	(*facets).ParentJobFacet = f
+}
+
+// NewParentJobFacet creates a new ParentJobFacet facet.
+func NewParentJobFacet(
+	producer string,
+	job ParentJobFacetJob,
+) *ParentJobFacet {
+	return &ParentJobFacet{
+		Producer:  producer,
+		SchemaURL: "https://openlineage.io/spec/facets/1-0-0/ParentJobFacet.json",
+		Job:       job,
+	}
+}
+
+// WithDeleted sets the Deleted field on this ParentJobFacet.
+func (f *ParentJobFacet) WithDeleted(deleted bool) *ParentJobFacet {
+	f.Deleted = &deleted
+
+	return f
+}
+
+// WithRoot sets the Root field on this ParentJobFacet.
+func (f *ParentJobFacet) WithRoot(root *ParentJobFacetRoot) *ParentJobFacet {
+	f.Root = root
 
 	return f
 }
@@ -1508,6 +1623,61 @@ func NewExtractionErrorRunFacet(
 	}
 }
 
+var _ RunFacet = (*FabricSparkRunFacet)(nil)
+
+// Apply sets this FabricSparkRunFacet facet in the RunFacets container.
+func (f *FabricSparkRunFacet) Apply(facets **RunFacets) {
+	if *facets == nil {
+		*facets = &RunFacets{}
+	}
+	(*facets).FabricSparkRunFacet = f
+}
+
+// NewFabricSparkRunFacet creates a new FabricSparkRunFacet facet.
+func NewFabricSparkRunFacet(
+	producer string,
+) *FabricSparkRunFacet {
+	return &FabricSparkRunFacet{
+		Producer:  producer,
+		SchemaURL: "https://openlineage.io/spec/facets/1-0-0/FabricSparkRunFacet.json",
+	}
+}
+
+// WithItemID sets the ItemID field on this FabricSparkRunFacet.
+func (f *FabricSparkRunFacet) WithItemID(itemID string) *FabricSparkRunFacet {
+	f.ItemID = &itemID
+
+	return f
+}
+
+// WithItemType sets the ItemType field on this FabricSparkRunFacet.
+func (f *FabricSparkRunFacet) WithItemType(itemType string) *FabricSparkRunFacet {
+	f.ItemType = &itemType
+
+	return f
+}
+
+// WithJobInstanceID sets the JobInstanceID field on this FabricSparkRunFacet.
+func (f *FabricSparkRunFacet) WithJobInstanceID(jobInstanceID string) *FabricSparkRunFacet {
+	f.JobInstanceID = &jobInstanceID
+
+	return f
+}
+
+// WithLivyID sets the LivyID field on this FabricSparkRunFacet.
+func (f *FabricSparkRunFacet) WithLivyID(livyID string) *FabricSparkRunFacet {
+	f.LivyID = &livyID
+
+	return f
+}
+
+// WithWorkspaceID sets the WorkspaceID field on this FabricSparkRunFacet.
+func (f *FabricSparkRunFacet) WithWorkspaceID(workspaceID string) *FabricSparkRunFacet {
+	f.WorkspaceID = &workspaceID
+
+	return f
+}
+
 var _ RunFacet = (*GcpComposerRunFacet)(nil)
 
 // Apply sets this GcpComposerRunFacet facet in the RunFacets container.
@@ -1807,7 +1977,7 @@ func NewTestRunFacet(
 ) *TestRunFacet {
 	return &TestRunFacet{
 		Producer:  producer,
-		SchemaURL: "https://openlineage.io/spec/facets/1-0-1/TestRunFacet.json",
+		SchemaURL: "https://openlineage.io/spec/facets/1-0-2/TestRunFacet.json",
 		Tests:     tests,
 	}
 }

@@ -38,7 +38,7 @@ public class AlterTableDatasetBuilder extends AbstractQueryPlanOutputDatasetBuil
   protected List<OpenLineage.OutputDataset> apply(SparkListenerEvent event, AlterTable alterTable) {
     Table table;
     try {
-      table = alterTable.catalog().loadTable(alterTable.ident());
+      table = CatalogUtils.loadTable(context, alterTable.catalog(), alterTable.ident());
     } catch (Exception e) {
       return Collections.emptyList();
     }

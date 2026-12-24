@@ -6,6 +6,7 @@
 import logging
 import logging.config
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -20,13 +21,23 @@ from openlineage.common.provider.dbt import (
     ParentRunMetadata,
     UnsupportedDbtCommand,
 )
+from openlineage.common.provider.dbt.live_events import DbtLiveProcessor
+from openlineage.common.provider.dbt.otel_processor import DbtOtelProcessor, run_dbt_untouched
 from openlineage.common.provider.dbt.structured_logs import DbtStructuredLogsProcessor
 from openlineage.common.provider.dbt.utils import (
     CONSUME_STRUCTURED_LOGS_COMMAND_OPTION,
+    HANDLED_COMMANDS,
+    OL_SKIP_PARSE_ENV,
+    OL_SKIP_PARSE_OPTION,
     OPENLINEAGE_DBT_JOB_NAME_OPTION,
     PRODUCER,
     __version__,
+    detect_dbt_engine,
+    get_dbt_command,
+    get_dbt_project_dir,
     get_parent_run_metadata,
+    is_freshness_command,
+    is_truthy,
 )
 from openlineage.common.utils import (
     has_command_line_option,
@@ -146,13 +157,13 @@ def set_up_logger():
 
 
 def main():
+    """Select the project and dispatch to artifact, structured-log, or OpenTelemetry processing."""
     logger = set_up_logger()
 
     logger.info("Running OpenLineage dbt wrapper version %s", __version__)
 
     args = sys.argv[1:]
     target = parse_single_arg(args, ["-t", "--target"])
-    project_dir = parse_single_arg(args, ["--project-dir"], default="./")
     profile_name = parse_single_arg(args, ["--profile"])
     model_selector = parse_single_arg(args, ["--selector"])
     target_path = parse_single_arg(args, ["--target-path"])
@@ -164,8 +175,42 @@ def main():
     else:
         openlineage_job_name = os.getenv("OPENLINEAGE_DBT_JOB_NAME")
 
-    # dbt-ol option and not a dbt option
+    # dbt-ol options and not dbt options
     consume_structured_logs_option = has_command_line_option(args, CONSUME_STRUCTURED_LOGS_COMMAND_OPTION)
+    skip_parse = has_command_line_option(args, OL_SKIP_PARSE_OPTION) or is_truthy(
+        os.getenv(OL_SKIP_PARSE_ENV)
+    )
+    args = remove_command_line_option(args, OL_SKIP_PARSE_OPTION)
+
+    # `send-events` re-emits the last run's artifacts without running dbt.
+    send_events = args[:1] == ["send-events"] or args[1:2] == ["send-events"]
+    if not send_events:
+        dbt_command_line = ["dbt", *remove_command_line_option(args, CONSUME_STRUCTURED_LOGS_COMMAND_OPTION)]
+        if get_dbt_command(dbt_command_line) not in HANDLED_COMMANDS:
+            # Commands like init, deps or debug may run outside a project, and on any engine they produce no
+            # lineage: the engine isn't detected and the project isn't read.
+            logger.info("This dbt command produces no lineage; running it without OpenLineage events")
+            return run_dbt_untouched(dbt_command_line, logger)
+    engine = detect_dbt_engine() if not send_events else (1, None)
+    project_dir = get_dbt_project_dir(args, engine=engine)
+    if not send_events:
+        dbt_major_version, dbt_version = engine
+        if dbt_major_version >= 2:
+            # dbt Core v2 always reports live from its OpenTelemetry output.
+            return consume_otel(
+                args=remove_command_line_option(args, CONSUME_STRUCTURED_LOGS_COMMAND_OPTION),
+                target=target,
+                target_path=target_path,
+                project_dir=project_dir,
+                profile_name=profile_name,
+                model_selector=model_selector,
+                models=models,
+                openlineage_job_name=openlineage_job_name,
+                skip_parse=skip_parse,
+                dbt_version=dbt_version,
+            )
+    if skip_parse:
+        logger.warning("%s only applies to dbt Core v2; ignoring it", OL_SKIP_PARSE_OPTION)
 
     if consume_structured_logs_option:
         return consume_structured_logs(
@@ -193,14 +238,15 @@ def main():
 
 def consume_structured_logs(
     args: list[str],
-    target: str,
+    target: str | None,
     target_path: str | None,
     project_dir: str,
-    profile_name: str,
-    model_selector: str,
+    profile_name: str | None,
+    model_selector: str | None,
     models: list[str],
     openlineage_job_name: str | None = None,
 ):
+    """Run dbt and emit live lineage from structured logs for the selected project."""
     logger = logging.getLogger("openlineage.dbt")
     logger.info(
         "This wrapper is using --consume-structured-logs: will send OpenLineage "
@@ -224,10 +270,63 @@ def consume_structured_logs(
         selector=model_selector,
     )
     logger.info("dbt-ol will read logs from %s", processor.dbt_log_file_path)
-    client = OpenLineageClient()
-    emitted_events = 0
+    return emit_live_events(processor, logger, project_dir)
+
+
+def consume_otel(
+    args: list[str],
+    target: str | None,
+    target_path: str | None,
+    project_dir: str,
+    profile_name: str | None,
+    model_selector: str | None,
+    models: list[str],
+    openlineage_job_name: str | None = None,
+    skip_parse: bool = False,
+    dbt_version: str | None = None,
+):
+    """Run dbt Core v2 and emit live lineage from its OpenTelemetry output."""
+    logger = logging.getLogger("openlineage.dbt")
+    logger.info(
+        "dbt Core %s detected: will send OpenLineage events while the models are executing.",
+        dbt_version or "v2",
+    )
+    dbt_command_line = ["dbt", *args]
     try:
-        for event in processor.parse():
+        processor = DbtOtelProcessor(
+            project_dir=project_dir,
+            dbt_command_line=dbt_command_line,
+            producer=PRODUCER,
+            target=target,
+            target_path=target_path,
+            job_namespace=os.environ.get("OPENLINEAGE_NAMESPACE", "dbt"),
+            openlineage_job_name=openlineage_job_name,
+            profile_name=profile_name,
+            logger=logger,
+            models=models,
+            selector=model_selector,
+            skip_parse=skip_parse,
+            dbt_version=dbt_version,
+        )
+    except Exception:
+        # A missing or unreadable dbt_project.yml, or one without a profile, must not keep dbt from running.
+        logger.exception("OpenLineage could not read the dbt project; running dbt without OpenLineage events")
+        return run_dbt_untouched(dbt_command_line, logger)
+    try:
+        return emit_live_events(processor, logger, project_dir)
+    except KeyboardInterrupt:
+        # A second Ctrl-C: dbt was killed, and the runs still open get no final event.
+        logger.warning("dbt-ol stopped without waiting for dbt to exit")
+        return 128 + signal.SIGINT
+
+
+def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, project_dir: str = "./") -> int:
+    """Run dbt through the processor, emit each event as it comes, and return dbt's exit code."""
+    client = OpenLineageClient(source_code_location_dir=project_dir)
+    emitted_events = 0
+    events = processor.parse()
+    try:
+        for event in events:
             try:
                 client.emit(event)
                 emitted_events += 1
@@ -236,7 +335,7 @@ def consume_structured_logs(
             except Exception as e:
                 logger.warning(
                     "OpenLineage client failed to emit event %s runId %s. Exception: %s",
-                    event.eventType.value,
+                    event.eventType.value if event.eventType else None,
                     event.run.runId,
                     e,
                     exc_info=True,
@@ -249,26 +348,34 @@ def consume_structured_logs(
             "fail, however, data might not end up in your configured lineage backend."
         )
     finally:
-        # Will wait for async events to be sent if async config is enabled
-        logger.debug("Waiting for events to be sent.")
-        client.close(timeout=30)
+        try:
+            # Runs the processor's cleanup now, also when an interrupt arrives while an event is being sent.
+            events.close()
+        finally:
+            # Will wait for async events to be sent if async config is enabled
+            logger.debug("Waiting for events to be sent.")
+            client.close(timeout=30)
 
     logger.info("Emitted %d OpenLineage events", emitted_events)
-    return_code = processor.dbt_command_return_code if processor.dbt_command_return_code is not None else -1
+    return_code = processor.dbt_command_return_code
+    if return_code is None:
+        logger.warning("dbt was not executed by OpenLineage, running it without emitting OpenLineage events.")
+        return_code = run_dbt_untouched(processor.dbt_command_line, logger)
     logger.info("Underlying dbt execution returned %d", return_code)
     return return_code
 
 
 def consume_local_artifacts(
     args: list[str],
-    target: str,
+    target: str | None,
     target_path: str | None,
     project_dir: str,
-    profile_name: str,
-    model_selector: str,
+    profile_name: str | None,
+    model_selector: str | None,
     models: list[str],
     openlineage_job_name: str | None = None,
 ):
+    """Emit saved artifact lineage, running dbt first unless send-events was requested."""
     logger = logging.getLogger("openlineage.dbt")
     logger.info("This wrapper will send OpenLineage events at the end of dbt execution.")
     job_namespace = os.environ.get("OPENLINEAGE_NAMESPACE", "dbt")
@@ -276,12 +383,14 @@ def consume_local_artifacts(
     # get_parent_run_metadata() reads OPENLINEAGE_CONTEXT first and only then the legacy
     # OPENLINEAGE_PARENT_ID, so it must not be gated on the legacy variable being set.
     parent_run_metadata = get_parent_run_metadata()
-    client = OpenLineageClient()
+    client = OpenLineageClient(source_code_location_dir=project_dir)
 
+    dbt_command_line = ["dbt", *args]
     processor = DbtLocalArtifactProcessor(
         producer=PRODUCER,
         target=target,
         target_path=target_path,
+        dbt_command_line=dbt_command_line if is_freshness_command(dbt_command_line) else None,
         job_namespace=job_namespace,
         project_dir=project_dir,
         profile_name=profile_name,
@@ -349,15 +458,15 @@ def consume_local_artifacts(
     # If run_result has modification time before dbt command
     # or does not exist, do not emit dbt events.
     try:
-        if os.stat(processor.run_result_path).st_mtime < pre_run_time and not force_send_events:
+        if os.stat(processor.result_path).st_mtime < pre_run_time and not force_send_events:
             logger.info(
                 "OpenLineage events not emitted: run_result file (%s) was not modified by dbt",
-                processor.run_result_path,
+                processor.result_path,
             )
             return return_code
     except FileNotFoundError:
         logger.info(
-            "OpenLineage events not emitted: did not find run_result file (%s)", processor.run_result_path
+            "OpenLineage events not emitted: did not find run_result file (%s)", processor.result_path
         )
         return return_code
 
@@ -385,18 +494,14 @@ def consume_local_artifacts(
 
     if events:
         # Pass some run facets from extracted dbt events to wrapping start and stop events
-        event = events[0]
-        if "dbt_version" in event.run.facets:
-            start_event.run.facets["dbt_version"] = event.run.facets["dbt_version"]  # type: ignore[index]
-            terminal_event.run.facets["dbt_version"] = event.run.facets["dbt_version"]  # type: ignore[index]
-
-        if "processing_engine" in event.run.facets:
-            start_event.run.facets["processing_engine"] = event.run.facets["processing_engine"]  # type: ignore[index]
-            terminal_event.run.facets["processing_engine"] = event.run.facets["processing_engine"]  # type: ignore[index]
-
-        if "dbt_run" in event.run.facets:
-            start_event.run.facets["dbt_run"] = event.run.facets["dbt_run"]  # type: ignore[index]
-            terminal_event.run.facets["dbt_run"] = event.run.facets["dbt_run"]  # type: ignore[index]
+        event_facets = events[0].run.facets or {}
+        for facet_name in ("dbt_version", "processing_engine", "dbt_run"):
+            if facet_name not in event_facets:
+                continue
+            for wrapping_event in (start_event, terminal_event):
+                if wrapping_event.run.facets is None:
+                    wrapping_event.run.facets = {}
+                wrapping_event.run.facets[facet_name] = event_facets[facet_name]
 
     emitted_events = 0
     all_events = [start_event, *events, terminal_event]
@@ -410,7 +515,7 @@ def consume_local_artifacts(
         except Exception as e:
             logger.warning(
                 "OpenLineage client failed to emit event %s runId %s. Exception: %s",
-                event.eventType.value,
+                event.eventType.value if event.eventType else None,
                 event.run.runId,
                 e,
                 exc_info=True,

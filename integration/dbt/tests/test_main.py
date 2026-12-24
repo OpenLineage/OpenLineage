@@ -1,11 +1,20 @@
 # Copyright 2018-2026 contributors to the OpenLineage project
 # SPDX-License-Identifier: Apache-2.0
 import json
+import os
+import sys
 from unittest import mock
 
 import pytest
 from openlineage.common.provider.dbt.utils import CONSUME_STRUCTURED_LOGS_COMMAND_OPTION, PRODUCER
-from openlineage.dbt import consume_structured_logs, main
+from openlineage.dbt import consume_otel, consume_structured_logs, emit_live_events, main
+
+
+@pytest.fixture(autouse=True)
+def dbt_core_v1(monkeypatch):
+    # main() detects the engine of the `dbt` on PATH; keep these tests independent of the machine.
+    monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", lambda: (1, None))
+    monkeypatch.delenv("OPENLINEAGE_DBT_SKIP_PARSE", raising=False)
 
 
 @pytest.mark.parametrize(
@@ -112,7 +121,7 @@ def test_consume_structured_logs(command_line, os_envs, function_kwargs, monkeyp
     mockOpenLineageClient = mock.MagicMock()
 
     mock_dbt_structured_logs_processor = mock.MagicMock()
-    mock_dbt_structured_logs_processor.parse = mock.MagicMock(return_value=[])
+    mock_dbt_structured_logs_processor.parse = mock.MagicMock(return_value=(e for e in []))
     mockDbtStructuredLogsProcessor = mock.MagicMock(
         return_value=mock_dbt_structured_logs_processor
     )  # instance returned
@@ -344,3 +353,411 @@ def test_consume_local_artifacts_partial_root_falls_back_to_parent(monkeypatch):
     assert md.root_parent_run_id == parent_run_id
     assert md.root_parent_job_name == parent_job
     assert md.root_parent_job_namespace == parent_namespace
+
+
+# stands in for dbt: while it runs, another dbt invocation sharing target/ is halfway through
+# rewriting manifest.json, so loading the manifest raises a JSONDecodeError
+FAKE_DBT_SCRIPT = """
+import json, os, sys, time
+
+def log(name, data):
+    if "--log-path" not in sys.argv:
+        return
+    info = {"name": name, "ts": "2026-01-01T00:00:00.000000Z", "invocation_id": "1234", "msg": name}
+    log_path = sys.argv[sys.argv.index("--log-path") + 1]
+    with open(os.path.join(log_path, "dbt.log"), "a") as f:
+        f.write(json.dumps({"info": info, "data": data}) + "\\n")
+
+log("MainReportVersion", {"version": "v1.12.6"})
+os.makedirs(os.path.join(os.environ["FAKE_DBT_PROJECT"], "target"), exist_ok=True)
+with open(os.path.join(os.environ["FAKE_DBT_PROJECT"], "target", "manifest.json"), "w") as f:
+    f.write('{"metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json"}, "nod')
+log("ArtifactWritten", {"artifact_type": "WritableManifest"})
+time.sleep(1)
+exit_code = int(os.environ["FAKE_DBT_EXIT_CODE"])
+log("CommandCompleted", {"success": exit_code == 0, "completed_at": "2026-01-01T00:00:01.000000Z"})
+with open(os.path.join(os.environ["FAKE_DBT_PROJECT"], "done"), "w") as f:
+    f.write(" ".join(sys.argv[1:]))
+sys.exit(exit_code)
+"""
+
+
+@pytest.fixture
+def fake_dbt_project(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "dbt_project.yml").write_text("name: fake\nprofile: fake\n")
+    (project / "profiles.yml").write_text(
+        "fake:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: fake.duckdb\n"
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_dbt = bin_dir / "dbt"
+    fake_dbt.write_text(f"#!{sys.executable}\n{FAKE_DBT_SCRIPT}")
+    fake_dbt.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DBT_PROJECT", str(project))
+    return project
+
+
+def consume_structured_logs_with_fake_dbt(project, dbt_args, monkeypatch):
+    client = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock(return_value=client))
+    return_code = consume_structured_logs(
+        args=["dbt", *dbt_args, "--project-dir", str(project), "--profiles-dir", str(project)],
+        target=None,
+        target_path=None,
+        project_dir=str(project),
+        profile_name=None,
+        model_selector=None,
+        models=[],
+    )
+    emitted = [call.args[0].eventType.value for call in client.emit.call_args_list]
+    return return_code, emitted
+
+
+@pytest.mark.parametrize("dbt_exit_code", [0, 1], ids=["dbt_success", "dbt_failure"])
+def test_consume_structured_logs_returns_dbt_exit_code_when_event_parsing_fails(
+    dbt_exit_code, fake_dbt_project, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FAKE_DBT_EXIT_CODE", str(dbt_exit_code))
+
+    return_code, emitted = consume_structured_logs_with_fake_dbt(
+        fake_dbt_project, ["run", "--log-path", str(tmp_path / "logs")], monkeypatch
+    )
+
+    assert (fake_dbt_project / "done").exists(), "dbt-ol stopped waiting for the dbt process"
+    assert return_code == dbt_exit_code
+    assert emitted == ["START", "COMPLETE" if dbt_exit_code == 0 else "FAIL"]
+
+
+@pytest.mark.parametrize("dbt_exit_code", [0, 1], ids=["dbt_success", "dbt_failure"])
+def test_consume_structured_logs_runs_unsupported_command_without_lineage(
+    dbt_exit_code, fake_dbt_project, monkeypatch
+):
+    monkeypatch.setenv("FAKE_DBT_EXIT_CODE", str(dbt_exit_code))
+
+    return_code, emitted = consume_structured_logs_with_fake_dbt(
+        fake_dbt_project, ["run-operation", "my_macro"], monkeypatch
+    )
+
+    assert (fake_dbt_project / "done").read_text().startswith("run-operation my_macro")
+    assert return_code == dbt_exit_code
+    assert emitted == []
+
+
+@pytest.mark.parametrize(
+    "argv, skip_parse_env, expected_args, expected_skip_parse",
+    [
+        (["dbt-ol", "build", "--select", "orders"], None, ["build", "--select", "orders"], False),
+        # --consume-structured-logs changes nothing on dbt Core v2 and is not passed to dbt
+        (["dbt-ol", CONSUME_STRUCTURED_LOGS_COMMAND_OPTION, "build"], None, ["build"], False),
+        (
+            ["dbt-ol", "build", "--ol-skip-parse", "--select", "orders"],
+            None,
+            ["build", "--select", "orders"],
+            True,
+        ),
+        (["dbt-ol", "build"], "true", ["build"], True),
+    ],
+)
+def test_dbt_core_v2_always_consumes_otel(
+    argv, skip_parse_env, expected_args, expected_skip_parse, monkeypatch
+):
+    monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", lambda: (2, "2.0.8"))
+    if skip_parse_env:
+        monkeypatch.setenv("OPENLINEAGE_DBT_SKIP_PARSE", skip_parse_env)
+    consume_otel = mock.MagicMock(return_value=0)
+    monkeypatch.setattr("openlineage.dbt.consume_otel", consume_otel)
+    monkeypatch.setattr("openlineage.dbt.consume_structured_logs", mock.MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", mock.MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr("sys.argv", argv)
+
+    assert main() == 0
+
+    kwargs = consume_otel.call_args.kwargs
+    assert kwargs["args"] == expected_args
+    assert kwargs["skip_parse"] is expected_skip_parse
+
+
+@pytest.mark.parametrize("args", [["source", "freshness"], ["freshness"]])
+def test_freshness_consumes_otel_on_dbt_core_v2(args, monkeypatch):
+    monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", lambda: (2, "2.0.13"))
+    consume_otel = mock.MagicMock(return_value=0)
+    monkeypatch.setattr("openlineage.dbt.consume_otel", consume_otel)
+    monkeypatch.setattr("openlineage.dbt.run_dbt_untouched", mock.MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr("sys.argv", ["dbt-ol", *args])
+
+    assert main() == 0
+
+    assert consume_otel.call_args.kwargs["args"] == args
+
+
+@pytest.mark.parametrize(
+    "argv, consume",
+    [
+        (["dbt-ol", "source", "freshness"], "consume_local_artifacts"),
+        (
+            ["dbt-ol", CONSUME_STRUCTURED_LOGS_COMMAND_OPTION, "source", "freshness"],
+            "consume_structured_logs",
+        ),
+    ],
+)
+def test_source_freshness_is_consumed_on_dbt_core_v1(argv, consume, monkeypatch):
+    for other in {"consume_otel", "consume_structured_logs", "consume_local_artifacts"} - {consume}:
+        monkeypatch.setattr(f"openlineage.dbt.{other}", mock.MagicMock(side_effect=AssertionError))
+    consumer = mock.MagicMock(return_value=1)
+    monkeypatch.setattr(f"openlineage.dbt.{consume}", consumer)
+    monkeypatch.setattr("openlineage.dbt.run_dbt_untouched", mock.MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr("sys.argv", argv)
+
+    assert main() == 1
+    assert consumer.call_args.kwargs["args"][-2:] == ["source", "freshness"]
+
+
+@pytest.mark.parametrize(
+    "args, dbt_command_line",
+    [
+        (["run", "--profiles-dir", "profiles"], None),
+        (
+            ["source", "freshness", "--profiles-dir", "profiles"],
+            ["dbt", "source", "freshness", "--profiles-dir", "profiles"],
+        ),
+    ],
+)
+def test_consume_local_artifacts_gives_the_command_line_only_to_source_freshness(
+    args, dbt_command_line, monkeypatch
+):
+    from openlineage.dbt import consume_local_artifacts
+
+    processor_class = mock.MagicMock(side_effect=RuntimeError)
+    monkeypatch.setattr("openlineage.dbt.DbtLocalArtifactProcessor", processor_class)
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock())
+
+    with pytest.raises(RuntimeError):
+        consume_local_artifacts(
+            args=args,
+            target=None,
+            target_path=None,
+            project_dir="./",
+            profile_name=None,
+            model_selector=None,
+            models=[],
+        )
+
+    assert processor_class.call_args.kwargs["dbt_command_line"] == dbt_command_line
+
+
+@pytest.mark.parametrize(
+    "sources_json, emitted_events",
+    [("missing", 0), ("left by an earlier run", 0), ("written by this run", 2)],
+)
+def test_source_freshness_on_dbt_core_v1_emits_only_for_a_sources_json_from_this_run(
+    sources_json, emitted_events, monkeypatch, tmp_path
+):
+    from openlineage.dbt import consume_local_artifacts
+
+    (tmp_path / "dbt_project.yml").write_text("name: project\nprofile: project\n")
+    target = tmp_path / "target"
+    target.mkdir()
+    if sources_json == "left by an earlier run":
+        (target / "sources.json").write_text("{}")
+        os.utime(target / "sources.json", (0, 0))
+
+    def run_dbt(*args, **kwargs):
+        (target / "run_results.json").write_text("{}")
+        if sources_json == "written by this run":
+            (target / "sources.json").write_text("{}")
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.wait.return_value = 0
+        return process
+
+    monkeypatch.setattr("openlineage.dbt.time", mock.Mock(time=lambda: 1000.0))
+    monkeypatch.setattr("openlineage.dbt.subprocess.Popen", run_dbt)
+    client = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock(return_value=client))
+    parse = mock.MagicMock()
+    parse.return_value.events.return_value = []
+    monkeypatch.setattr("openlineage.dbt.DbtLocalArtifactProcessor.parse", parse)
+
+    return_code = consume_local_artifacts(
+        args=["source", "freshness"],
+        target=None,
+        target_path=None,
+        project_dir=str(tmp_path),
+        profile_name=None,
+        model_selector=None,
+        models=[],
+    )
+
+    assert return_code == 0
+    assert client.emit.call_count == emitted_events
+
+
+def test_skip_parse_flag_is_removed_on_dbt_core_v1(monkeypatch):
+    consume_local_artifacts = mock.MagicMock(return_value=0)
+    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume_local_artifacts)
+    monkeypatch.setattr("sys.argv", ["dbt-ol", "run", "--ol-skip-parse"])
+
+    main()
+
+    assert consume_local_artifacts.call_args.kwargs["args"] == ["run"]
+
+
+def test_send_events_does_not_detect_the_engine(monkeypatch):
+    monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", mock.MagicMock(side_effect=AssertionError))
+    consume_local_artifacts = mock.MagicMock(return_value=0)
+    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume_local_artifacts)
+    monkeypatch.setattr("sys.argv", ["dbt-ol", "send-events"])
+
+    main()
+
+    assert consume_local_artifacts.called
+
+
+def _consume_otel(args, project_dir):
+    return consume_otel(
+        args=args,
+        target=None,
+        target_path=None,
+        project_dir=project_dir,
+        profile_name=None,
+        model_selector=None,
+        models=[],
+    )
+
+
+@pytest.mark.parametrize(
+    "args, dbt_args",
+    [
+        (["init"], ["init"]),
+        (["deps"], ["deps"]),
+        (["debug"], ["debug"]),
+        (["--version"], ["--version"]),
+        (["docs", "generate", "--ol-skip-parse"], ["docs", "generate"]),
+        ([CONSUME_STRUCTURED_LOGS_COMMAND_OPTION, "deps"], ["deps"]),
+        # `run` here is the value of --log-path, not the command
+        (["debug", "--log-path", "run"], ["debug", "--log-path", "run"]),
+    ],
+)
+def test_commands_without_lineage_run_untouched_without_detecting_the_engine(args, dbt_args, monkeypatch):
+    # The same on both engines: the engine isn't detected, and the project isn't read.
+    monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", mock.MagicMock(side_effect=AssertionError))
+    for consume in ("consume_otel", "consume_structured_logs", "consume_local_artifacts"):
+        monkeypatch.setattr(f"openlineage.dbt.{consume}", mock.MagicMock(side_effect=AssertionError))
+    run_untouched = mock.MagicMock(return_value=4)
+    monkeypatch.setattr("openlineage.dbt.run_dbt_untouched", run_untouched)
+    monkeypatch.setattr("sys.argv", ["dbt-ol", *args])
+
+    assert main() == 4
+    assert run_untouched.call_args.args[0] == ["dbt", *dbt_args]
+
+
+@pytest.mark.parametrize(
+    "dbt_project_yml",
+    [None, "name: p\nversion: '1'\n"],  # no dbt_project.yml; one without a profile
+    ids=["missing_project", "project_without_profile"],
+)
+def test_dbt_core_v2_runs_dbt_when_the_project_cannot_be_read(dbt_project_yml, monkeypatch, tmp_path, caplog):
+    if dbt_project_yml is not None:
+        (tmp_path / "dbt_project.yml").write_text(dbt_project_yml)
+    run_untouched = mock.MagicMock(return_value=0)
+    monkeypatch.setattr("openlineage.dbt.run_dbt_untouched", run_untouched)
+    monkeypatch.setattr("openlineage.dbt.emit_live_events", mock.MagicMock(side_effect=AssertionError))
+
+    assert _consume_otel(["build", "--select", "orders"], str(tmp_path)) == 0
+    assert run_untouched.call_args.args[0] == ["dbt", "build", "--select", "orders"]
+    assert "could not read the dbt project" in caplog.text
+
+
+def test_dbt_core_v2_forced_quit_exits_like_a_ctrl_c(monkeypatch, tmp_path, caplog):
+    (tmp_path / "dbt_project.yml").write_text("name: p\nversion: '1'\nprofile: p\n")
+    monkeypatch.setattr("openlineage.dbt.DbtOtelProcessor", mock.MagicMock())
+    monkeypatch.setattr("openlineage.dbt.emit_live_events", mock.MagicMock(side_effect=KeyboardInterrupt))
+
+    assert _consume_otel(["build"], str(tmp_path)) == 130
+    assert "stopped without waiting for dbt" in caplog.text
+
+
+def test_emit_live_events_cleans_up_when_interrupted_while_sending(monkeypatch):
+    cleaned_up = []
+
+    def parse():
+        try:
+            yield mock.MagicMock()
+            yield mock.MagicMock()
+        finally:
+            cleaned_up.append(True)  # waits for dbt and removes the temporary directory
+
+    processor = mock.MagicMock(parse=parse)
+    client = mock.MagicMock()
+    client.emit.side_effect = KeyboardInterrupt  # the second Ctrl-C arrives while an event is sent
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock(return_value=client))
+
+    with pytest.raises(KeyboardInterrupt):
+        emit_live_events(processor, mock.MagicMock())
+    assert cleaned_up == [True]
+    client.close.assert_called_once_with(timeout=30)
+
+
+def test_emit_live_events_logs_failed_emit_of_event_without_event_type(monkeypatch):
+    event = mock.MagicMock(eventType=None)
+
+    def parse():
+        yield event
+
+    processor = mock.MagicMock(parse=parse, dbt_command_return_code=0)
+    client = mock.MagicMock()
+    client.emit.side_effect = RuntimeError("backend down")
+    monkeypatch.setattr("openlineage.dbt.OpenLineageClient", mock.MagicMock(return_value=client))
+    logger = mock.MagicMock()
+
+    assert emit_live_events(processor, logger) == 0
+    message, event_type, run_id, error = logger.warning.call_args.args
+    assert message.startswith("OpenLineage client failed to emit event")
+    assert event_type is None
+    assert run_id is event.run.runId
+    assert str(error) == "backend down"
+
+
+@pytest.mark.parametrize("mode", ["artifacts", "structured", "otel"])
+def test_main_passes_environment_project_to_each_mode(monkeypatch, tmp_path, mode):
+    """Every processing mode receives the project selected through the environment."""
+    project = tmp_path / "analytics"
+    project.mkdir()
+    monkeypatch.setenv("DBT_PROJECT_DIR", str(project))
+    monkeypatch.delenv("DBT_ENGINE_PROJECT_DIR", raising=False)
+    handler = mock.MagicMock(return_value=0)
+    name = {
+        "artifacts": "consume_local_artifacts",
+        "structured": "consume_structured_logs",
+        "otel": "consume_otel",
+    }[mode]
+    monkeypatch.setattr(f"openlineage.dbt.{name}", handler)
+    monkeypatch.setattr(
+        "openlineage.dbt.detect_dbt_engine", lambda: (2, "2.0.8") if mode == "otel" else (1, None)
+    )
+    args = ["dbt-ol", "run"]
+    if mode == "structured":
+        args.append("--consume-structured-logs")
+    monkeypatch.setattr("sys.argv", args)
+    assert main() == 0
+    assert handler.call_args.kwargs["project_dir"] == str(project)
+
+
+@pytest.mark.parametrize("command", ["run", "send-events"])
+def test_engine_project_directory_does_not_repeat_detection(monkeypatch, tmp_path, command):
+    """Runs detect dbt once; artifact replay selects its project without detecting dbt at all."""
+    monkeypatch.delenv("DBT_PROJECT_DIR", raising=False)
+    monkeypatch.setenv("DBT_ENGINE_PROJECT_DIR", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["dbt-ol", command])
+    handler = mock.MagicMock(return_value=0)
+    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", handler)
+    with (
+        mock.patch("openlineage.dbt.detect_dbt_engine", return_value=(1, "1.11.0")) as detect,
+        mock.patch("openlineage.common.provider.dbt.utils.detect_dbt_engine", side_effect=AssertionError),
+    ):
+        assert main() == 0
+    assert detect.call_count == (1 if command == "run" else 0)
+    assert handler.call_args.kwargs["project_dir"] == str(tmp_path)

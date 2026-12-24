@@ -17,7 +17,7 @@ plugins {
     id("io.freefair.lombok")
     id("com.github.johnrengelman.shadow")
     id("io.openlineage.common-config")
-    id "org.gradle.test-retry" version "1.6.5"
+    id "org.gradle.test-retry" version "1.6.6"
 }
 
 ext {
@@ -28,17 +28,17 @@ ext {
 
     assertjVersion = '3.27.7'
     bigqueryVersion = '0.42.2'
-    junit5Version = '5.14.4'
+    junit5Version = '5.14.5'
     mockitoVersion = '4.11.0'
-    postgresqlVersion = '42.7.13'
+    postgresqlVersion = '42.7.15'
     testcontainersVersion = '1.21.4'
-    awssdkVersion = '2.54.2'
+    awssdkVersion = '2.60.0'
     configurableTestConfig = [
             sparkConfFile: project.findProperty('spark.conf.file') ?: System.getProperty('spark.conf.file'),
             hostDir      : project.findProperty('host.dir') ?: System.getProperty('host.dir'),
             testDir      : project.findProperty('test.dir') ?: System.getProperty('test.dir')
     ]
-    micrometerVersion = '1.17.1'
+    micrometerVersion = '1.18.0'
 }
 
 // This workaround is needed because the version of Snappy that Spark 2.4.x runs with,
@@ -105,8 +105,9 @@ dependencies {
     implementation(project(path: ":spark40", configuration: "scala213RuntimeElements"))
     implementation(project(path: ":iceberg"))
     implementation(project(path: ":gcp"))
+    implementation(project(path: ":fabric"))
 
-    implementation("org.apache.httpcomponents.client5:httpclient5:5.6.4")
+    implementation("org.apache.httpcomponents.client5:httpclient5:5.6.5")
 
     compileOnly("org.apache.spark:spark-core_${scala}:${spark}")
     compileOnly("org.apache.spark:spark-sql_${scala}:${spark}")
@@ -125,7 +126,7 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testImplementation("org.postgresql:postgresql:${postgresqlVersion}")
     testImplementation('org.hamcrest:hamcrest-library:3.0')
-    testImplementation('org.xerial:sqlite-jdbc:3.53.2.1')
+    testImplementation('org.xerial:sqlite-jdbc:3.54.1.0')
     testImplementation(platform("org.testcontainers:testcontainers-bom:${testcontainersVersion}"))
     testImplementation("org.testcontainers:junit-jupiter")
     testImplementation("org.testcontainers:postgresql")
@@ -133,7 +134,7 @@ dependencies {
     testImplementation("org.testcontainers:kafka")
     testImplementation("org.testcontainers:clickhouse")
     testImplementation("commons-beanutils:commons-beanutils:1.11.0")
-    testImplementation("org.awaitility:awaitility:4.3.0")
+    testImplementation("org.awaitility:awaitility:4.4.0")
     testImplementation("org.assertj:assertj-core:${assertjVersion}")
     testImplementation("org.mockito:mockito-core:${mockitoVersion}")
     testImplementation("org.mockito:mockito-inline:${mockitoVersion}")
@@ -268,6 +269,8 @@ tasks.named("shadowJar", ShadowJar.class) {
         exclude(project(path: ":spark35", configuration: activeRuntimeElementsConfiguration))
         exclude(project(path: ":spark40", configuration: "scala213RuntimeElements"))
         exclude(project(path: ":iceberg"))
+        // vendors are loaded by class name, which minimize() doesn't see
+        exclude(project(path: ":fabric"))
     }
 
     dependencies {
@@ -582,6 +585,11 @@ List<Dependency> icebergDependencies(String spark, String scala) {
                     dependencies.create("org.scala-lang:scala-library:${scalaVersion}"),
                     dependencies.create("org.scala-lang:scala-reflect:${scalaVersion}"),
                     dependencies.create("org.scala-lang.modules:scala-collection-compat_${scala}:2.12.0"),
+            ],
+            // Iceberg 1.11's Spark 4.1 module runs rewrite actions through SparkRewriteTableCatalog
+            // rather than the SparkCachedTableCatalog of the older modules. Spark 4.x is Scala 2.13 only.
+            "4.1.3": [
+                    dependencies.create("org.apache.iceberg:iceberg-spark-runtime-4.1_${scala}:1.11.0"),
             ]
     ]
 
@@ -593,7 +601,8 @@ List<Dependency> deltaDependencies(String spark, String scala) {
             "3.2.4": "1.1.0",
             "3.3.4": "2.1.0",
             "3.4.4": "2.4.0",
-            "3.5.6": "3.3.2",
+            // 3.3.3 is the first Delta that writes CREATE OR REPLACE TABLE ... AS SELECT on Spark 3.5.6
+            "3.5.6": "3.3.3",
             "4.0.0": "4.0.0"
     ]
 
@@ -720,11 +729,14 @@ List<Dependency> additionalJars(String spark, String scala) {
             ],
             "3.5.6": [
                     dependencies.create("org.slf4j:slf4j-api:2.0.10"),
-                    dependencies.create("org.slf4j:slf4j-reload4j:2.0.18"),
+                    dependencies.create("org.slf4j:slf4j-reload4j:2.0.20"),
                     dependencies.create("org.apache.spark:spark-mllib_${scala}:${spark}", {
                         transitive = false
                     }),
                     dependencies.create("org.apache.iceberg:iceberg-spark-runtime-3.5_${scala}:1.6.0")
+            ],
+            "4.1.3": [
+                    dependencies.create("org.apache.iceberg:iceberg-spark-runtime-4.1_${scala}:1.11.0")
             ],
     ]
 

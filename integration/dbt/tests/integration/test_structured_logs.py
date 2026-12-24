@@ -221,8 +221,12 @@ class TestStructuredLogs:
             assertion = assertions[0]
             assert "assertion" in assertion, f"Assertion missing 'assertion': {assertion}"
             assert "success" in assertion, f"Assertion missing 'success': {assertion}"
-            assert assertion["assertion"] == "assert_positive_order_amounts", (
-                f"Expected assertion name 'assert_positive_order_amounts', got: {assertion['assertion']}"
+            # A singular test is classified as "singular"; its name is in `name`.
+            assert assertion["assertion"] == "singular", (
+                f"Expected assertion classification 'singular', got: {assertion['assertion']}"
+            )
+            assert assertion["name"] == "assert_positive_order_amounts", (
+                f"Expected assertion name 'assert_positive_order_amounts', got: {assertion.get('name')}"
             )
 
         print("✅ Singular test DataQualityAssertions validation passed!")
@@ -283,7 +287,8 @@ class TestStructuredLogs:
         for inp in inputs_with_assertions:
             assertions = inp["facets"]["dataQualityAssertions"]["assertions"]
             assert len(assertions) == 1
-            assert assertions[0]["assertion"] == "assert_customer_order_consistency"
+            assert assertions[0]["assertion"] == "singular"
+            assert assertions[0]["name"] == "assert_customer_order_consistency"
             assert "success" in assertions[0]
 
         print("✅ Multi-table singular test DataQualityAssertions validation passed!")

@@ -8,10 +8,12 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import attr
+from openlineage.client import event_v2
+from openlineage.client.run import JobEvent, RunEvent
 from openlineage.client.transport.async_http import AsyncHttpConfig, AsyncHttpTransport
 from openlineage.client.transport.http import HttpConfig, HttpTransport
 from openlineage.client.transport.transport import Config, Transport
-from openlineage.client.utils import get_only_specified_fields
+from openlineage.client.utils import config_value_to_str, first_config_value, get_only_specified_fields
 
 if TYPE_CHECKING:
     from openlineage.client.client import Event
@@ -58,7 +60,7 @@ def _is_valid_url(url: str) -> bool:
 
 @attr.define
 class DatadogConfig(Config):
-    apiKey: str = attr.field()  # noqa: N815
+    apiKey: str = attr.field(converter=config_value_to_str)  # noqa: N815
     site: str = attr.field(default="datadoghq.com")
     timeout: float = attr.field(default=5.0)
     retry: dict[str, Any] = attr.field(factory=_default_retry)
@@ -68,8 +70,10 @@ class DatadogConfig(Config):
 
     @classmethod
     def from_dict(cls, params: dict[str, Any]) -> DatadogConfig:
-        api_key = params.get("apiKey") or params.get("apikey") or os.getenv("DD_API_KEY")
-        if not api_key:
+        api_key = first_config_value(params, "apiKey", "apikey")
+        if api_key is None:
+            api_key = os.getenv("DD_API_KEY")
+        if api_key is None or api_key == "":
             msg = (
                 "apiKey is required for DatadogTransport. "
                 "Provide it in config or set DD_API_KEY environment variable."
@@ -78,7 +82,7 @@ class DatadogConfig(Config):
 
         site = params.get("site") or os.getenv("DD_SITE", "datadoghq.com")
 
-        if site not in SITE_MAPPING and not _is_valid_url(site):  # type: ignore
+        if site not in SITE_MAPPING and not _is_valid_url(site):
             msg = f"Invalid site '{site}'. Must be one of: {list(SITE_MAPPING.keys())} or a valid URL"
             raise ValueError(msg)
 
@@ -158,7 +162,7 @@ class DatadogTransport(Transport):
         if wildcard_rules.get("*"):
             return True
 
-        if not hasattr(event, "job") or not hasattr(event.job, "facets"):
+        if not isinstance(event, (RunEvent, JobEvent, event_v2.RunEvent, event_v2.JobEvent)):
             return False
 
         job_facets = event.job.facets
@@ -169,8 +173,8 @@ class DatadogTransport(Transport):
         if not job_type_facet:
             return False
 
-        integration = getattr(job_type_facet, "integration", "").lower()
-        job_type = getattr(job_type_facet, "jobType", "").lower()
+        integration = (getattr(job_type_facet, "integration", "") or "").lower()
+        job_type = (getattr(job_type_facet, "jobType", "") or "").lower()
 
         if not integration:
             return False

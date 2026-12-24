@@ -169,12 +169,12 @@ commands:
       py_env:
         type: string
         description: "Python env version"
-        default: "3.10"
+        default: "3.11"
     steps:
       - run:
           name: Install uv and Python << parameters.py_env >>
           command: |
-            curl --proto '=https' --tlsv1.2 -LsSf https://github.com/astral-sh/uv/releases/download/0.9.4/uv-installer.sh | sh
+            curl --proto '=https' --tlsv1.2 -LsSf https://github.com/astral-sh/uv/releases/download/0.13.13/uv-installer.sh | sh
             [ -f "$HOME/.local/bin/env" ] && source $HOME/.local/bin/env
             uv python install << parameters.py_env >>
 
@@ -244,9 +244,9 @@ jobs:
       - persist_to_workspace:
           root: ~/
           paths:
-            - openlineage/integration/sql/target/debug/*.so
+            - openlineage/integration/sql/target/release/*.so
       - store_artifacts:
-          path: ./target/debug/
+          path: ./target/release/
           destination: sql-linux-artifacts
 
   compile-integration-sql-java-macos:
@@ -264,9 +264,9 @@ jobs:
       - persist_to_workspace:
           root: ~/
           paths:
-            - openlineage/integration/sql/target/debug/*.dylib
+            - openlineage/integration/sql/target/release/*.dylib
       - store_artifacts:
-          path: ../target/debug/*.dylib
+          path: ../target/release/*.dylib
           destination: sql-macos-artifacts
 
   build-integration-sql-java:
@@ -319,8 +319,9 @@ jobs:
       - run:
           name: Run tox tests
           command: |
-            uv run --python << parameters.py_env >> --with tox python -m tox r -e "<< parameters.tox_env >>" --notest
-            uv run --python << parameters.py_env >> --with tox python -m tox r -e "<< parameters.tox_env >>" --skip-pkg-install
+            # tox 4.67.5 breaks under umask 002: https://github.com/tox-dev/tox/issues/4357
+            uv run --python << parameters.py_env >> --with "tox<4.67.5" python -m tox r -e "<< parameters.tox_env >>" --notest
+            uv run --python << parameters.py_env >> --with "tox<4.67.5" python -m tox r -e "<< parameters.tox_env >>" --skip-pkg-install
 
   unit-tests-client-python:
     working_directory: ~/openlineage/client/python
@@ -332,7 +333,7 @@ jobs:
   build-client-python:
     working_directory: ~/openlineage/client/python
     docker:
-      - image: cimg/python:3.10
+      - image: cimg/python:3.11
     steps:
       - *checkout_project_root
       - install_uv_python
@@ -348,7 +349,7 @@ jobs:
   unit-test-integration-common:
     working_directory: ~/openlineage/integration/common
     docker:
-      - image: cimg/python:3.10
+      - image: cimg/python:3.11
     steps:
       - *checkout_project_root
       - attach_workspace:
@@ -356,11 +357,11 @@ jobs:
       - install_uv_python
       - run: uv sync --extra dev
       - run: |
-          uv run --python 3.10 --with tox python -m tox r -e "py3-common-dbt-1.0" --notest
-          uv run --python 3.10 --with tox python -m tox r -e "py3-common-dbt-1.0" --skip-pkg-install
-          uv run --python 3.10 --with tox python -m tox r -e "py3-common-dbt-1.3" --notest
-          uv run --python 3.10 --with tox python -m tox r -e "py3-common-dbt-1.3" --skip-pkg-install
-          uv run --python 3.10 mypy --install-types --non-interactive --ignore-missing-imports src
+          uv run --python 3.11 --with tox python -m tox r -e "py3-common-dbt-1.0" --notest
+          uv run --python 3.11 --with tox python -m tox r -e "py3-common-dbt-1.0" --skip-pkg-install
+          uv run --python 3.11 --with tox python -m tox r -e "py3-common-dbt-1.3" --notest
+          uv run --python 3.11 --with tox python -m tox r -e "py3-common-dbt-1.3" --skip-pkg-install
+          uv run --python 3.11 ty check
       - run: bash <(curl -s https://codecov.io/bash)
       - store_test_results:
           path: test-results
@@ -381,7 +382,7 @@ jobs:
   build-integration-dbt:
     working_directory: ~/openlineage/integration/dbt
     docker:
-      - image: cimg/python:3.10
+      - image: cimg/python:3.11
     steps:
       - *checkout_project_root
       - install_uv_python
@@ -394,10 +395,34 @@ jobs:
             - ./dist/*.whl
             - ./dist/*.tar.gz
 
+  unit-test-integration-odata:
+    working_directory: ~/openlineage/integration/odata
+    docker:
+      - image: cimg/python:3.11
+    steps:
+      - *checkout_project_root
+      - install_uv_python
+      - run: uv sync --extra dev
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest tests/
+
+  unit-test-integration-prefect:
+    working_directory: ~/openlineage/integration/prefect
+    docker:
+      - image: cimg/python:3.11
+    steps:
+      - *checkout_project_root
+      - install_uv_python
+      - run: uv sync --extra dev
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest tests/
+
   build-integration-common:
     working_directory: ~/openlineage/integration/common
     docker:
-      - image: cimg/python:3.10
+      - image: cimg/python:3.11
     steps:
       - *checkout_project_root
       - install_uv_python
@@ -413,7 +438,7 @@ jobs:
   release-python:
     working_directory: ~/openlineage
     docker:
-      - image: cimg/python:3.10
+      - image: cimg/python:3.11
     steps:
       - *checkout_project_root
       - attach_workspace:
@@ -851,8 +876,14 @@ jobs:
                   env-variant: << parameters.env-variant >>
             - run: mkdir -p app/build/logs
             - run: mkdir -p app/build/events
-            - run: ./gradlew --console=plain clean shadowJar -x test -Pjava.compile.home=${JAVA17_HOME}
-            - run: ./gradlew --no-daemon --console=plain databricksIntegrationTest -x test -Pspark.version=${SPARK} -Pscala.binary.version=${SCALA} -Pjava.compile.home=${JAVA17_HOME} -Dopenlineage.tests.databricks.workspace.host=$DATABRICKS_HOST -Dopenlineage.tests.databricks.workspace.token=$DATABRICKS_TOKEN
+            # the tests upload this jar to the cluster, so it must be built for the job's Scala version
+            - run: ./gradlew --console=plain clean shadowJar -x test -Pspark.version=${SPARK} -Pscala.binary.version=${SCALA} -Pjava.compile.home=${JAVA17_HOME}
+            - run:
+                # The tests restart the pre-created, pinned cluster named openlineage-test... that runs
+                # the Databricks runtime for this Spark/Scala version, so the CI principal does not
+                # need cluster creation rights. See DatabricksIntegrationTest.
+                name: Run Databricks integration tests on a pre-created cluster
+                command: ./gradlew --no-daemon --console=plain databricksIntegrationTest -x test -Pspark.version=${SPARK} -Pscala.binary.version=${SCALA} -Pjava.compile.home=${JAVA17_HOME} -Dopenlineage.tests.databricks.workspace.host=$DATABRICKS_HOST -Dopenlineage.tests.databricks.workspace.token=$DATABRICKS_TOKEN
             - store_test_results:
                 path: app/build/test-results/databricksIntegrationTest
             - store_artifacts:
@@ -1204,7 +1235,7 @@ jobs:
       - run: ./gradlew --no-daemon --console=plain --stacktrace build check -Pflink.version=<< parameters.flink-version >>
       - run:
           when: on_fail
-          command: find . -path '*/build/test-results/test/TEST-*.xml' -type f -exec cat {} +
+          command: cat build/test-results/test/TEST-*.xml
       - run: ./gradlew --no-daemon --console=plain jacocoTestReport
       - run: ./gradlew --console=plain javadoc
       - store_submodule_tests:
@@ -1221,15 +1252,6 @@ jobs:
           key: v1-integration-flink-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
-
-  build-proxy-fluentd:
-    working_directory: ~/openlineage/proxy/fluentd
-    docker:
-      - image: cimg/ruby:3.2
-    steps:
-      - *checkout_project_root
-      - run: bundle install
-      - run: bundle exec rake test
 
   run-pre-commit:
     # add dependency to other files when pre-commit runs related checks

@@ -15,11 +15,13 @@ import io.openlineage.client.OpenLineage;
 import io.openlineage.spark.agent.lifecycle.DatasetBuilderFactory;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogHandler;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.RelationHandler;
 import io.openlineage.spark.api.OpenLineageContext;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import org.apache.iceberg.exceptions.ServiceFailureException;
 import org.apache.spark.sql.catalyst.catalog.CatalogTable;
 import org.apache.spark.sql.connector.catalog.CatalogPlugin;
 import org.apache.spark.sql.connector.catalog.Identifier;
@@ -105,13 +107,51 @@ class DatasetVersionDatasetFacetUtilsTest {
     when(table.properties()).thenReturn(tableProperties);
 
     try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetVersion(
-              openLineageContext, tableCatalog, identifier, tableProperties))
+      when(CatalogUtils.getDatasetVersion(versionCtx(tableCatalog, identifier, null)))
           .thenReturn(Optional.of("some-version"));
       assertEquals(
           Optional.of("some-version"),
           DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(
               openLineageContext, v2Relation));
+    }
+  }
+
+  @Test
+  void testExtractVersionFromLoadedDataSourceV2RelationPassesTable() {
+    when(v2Relation.identifier()).thenReturn(Option.apply(identifier));
+    when(v2Relation.catalog()).thenReturn(Option.apply(tableCatalog));
+    when(v2Relation.table()).thenReturn(table);
+    when(table.properties()).thenReturn(tableProperties);
+
+    try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
+      when(CatalogUtils.getDatasetVersion(versionCtx(tableCatalog, identifier, table)))
+          .thenReturn(Optional.of("loaded-version"));
+      assertEquals(
+          Optional.of("loaded-version"),
+          DatasetVersionDatasetFacetUtils.extractVersionFromLoadedDataSourceV2Relation(
+              openLineageContext, v2Relation));
+    }
+  }
+
+  /** A catalog failure while loading the table must not escape and drop the whole dataset. */
+  @Test
+  void testExtractVersionReturnsEmptyWhenCatalogLookupFails() {
+    when(v2Relation.identifier()).thenReturn(Option.apply(identifier));
+    when(v2Relation.catalog()).thenReturn(Option.apply(tableCatalog));
+    when(v2Relation.table()).thenReturn(table);
+    when(table.properties()).thenReturn(tableProperties);
+
+    try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
+      when(CatalogUtils.getDatasetVersion(versionCtx(tableCatalog, identifier, null)))
+          .thenThrow(new ServiceFailureException("Service failed: 503"));
+
+      assertEquals(
+          Optional.empty(),
+          DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(
+              openLineageContext, v2Relation));
+
+      mocked.verify(
+          () -> CatalogUtils.getOwningCatalogFromRelation(openLineageContext, v2Relation), never());
     }
   }
 
@@ -128,8 +168,7 @@ class DatasetVersionDatasetFacetUtilsTest {
     when(table.properties()).thenReturn(tableProperties);
 
     try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetVersion(
-              openLineageContext, tableCatalog, identifier, tableProperties))
+      when(CatalogUtils.getDatasetVersion(versionCtx(tableCatalog, identifier, null)))
           .thenReturn(Optional.empty());
       when(CatalogUtils.getCatalogHandler(openLineageContext, tableCatalog))
           .thenReturn(Optional.of(mock(CatalogHandler.class)));
@@ -159,16 +198,14 @@ class DatasetVersionDatasetFacetUtilsTest {
     Identifier owningIdentifier = mock(Identifier.class);
 
     try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetVersion(
-              openLineageContext, tableCatalog, identifier, tableProperties))
+      when(CatalogUtils.getDatasetVersion(versionCtx(tableCatalog, identifier, null)))
           .thenReturn(Optional.empty());
       when(CatalogUtils.getCatalogHandler(openLineageContext, tableCatalog))
           .thenReturn(Optional.empty());
       when(CatalogUtils.getOwningCatalogFromRelation(openLineageContext, v2Relation))
           .thenReturn(
               Optional.of(RelationHandler.OwningCatalog.of(owningCatalog, owningIdentifier)));
-      when(CatalogUtils.getDatasetVersion(
-              openLineageContext, owningCatalog, owningIdentifier, tableProperties))
+      when(CatalogUtils.getDatasetVersion(versionCtx(owningCatalog, owningIdentifier, null)))
           .thenReturn(Optional.of("owning-version"));
 
       assertEquals(
@@ -187,8 +224,7 @@ class DatasetVersionDatasetFacetUtilsTest {
     when(table.properties()).thenReturn(tableProperties);
 
     try (MockedStatic<CatalogUtils> mocked = mockStatic(CatalogUtils.class)) {
-      when(CatalogUtils.getDatasetVersion(
-              openLineageContext, tableCatalog, identifier, tableProperties))
+      when(CatalogUtils.getDatasetVersion(versionCtx(tableCatalog, identifier, null)))
           .thenReturn(Optional.empty());
       when(CatalogUtils.getCatalogHandler(openLineageContext, tableCatalog))
           .thenReturn(Optional.empty());
@@ -200,6 +236,17 @@ class DatasetVersionDatasetFacetUtilsTest {
           DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(
               openLineageContext, v2Relation));
     }
+  }
+
+  private DatasetIdentifierContext versionCtx(
+      TableCatalog catalog, Identifier ident, Table loadedTable) {
+    return DatasetIdentifierContext.builder()
+        .context(openLineageContext)
+        .catalog(catalog)
+        .identifier(ident)
+        .properties(tableProperties)
+        .table(loadedTable)
+        .build();
   }
 
   @Test

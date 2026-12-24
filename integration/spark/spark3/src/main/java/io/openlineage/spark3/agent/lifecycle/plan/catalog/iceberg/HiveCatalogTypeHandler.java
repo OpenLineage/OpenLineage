@@ -8,17 +8,20 @@ package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 import static io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg.IcebergHandler.TYPE;
 
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
+import io.openlineage.spark.agent.util.GoogleCloudPlatformUtils;
 import io.openlineage.spark.agent.util.PathUtils;
 import io.openlineage.spark.agent.util.SparkConfUtils;
+import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark3.agent.lifecycle.plan.catalog.MissingDatasetIdentifierCatalogException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.Identifier;
@@ -46,10 +49,10 @@ class HiveCatalogTypeHandler extends BaseCatalogTypeHandler {
   @Override
   @SneakyThrows
   DatasetIdentifier getPrimaryIdentifier(
-      SparkSession session,
-      Map<String, String> catalogConf,
-      Identifier identifier,
-      TableCatalog tableCatalog) {
+      DatasetIdentifierContext ctx, Map<String, String> catalogConf) {
+    SparkSession session = ctx.resolveSparkSession();
+    Identifier identifier = ctx.getIdentifier();
+    TableCatalog tableCatalog = ctx.getCatalog();
 
     // Several things to be aware of:
     // 1. You can read iceberg data without using an Iceberg catalog
@@ -79,8 +82,8 @@ class HiveCatalogTypeHandler extends BaseCatalogTypeHandler {
             tableCatalog.name());
       }
 
-      return getIcebergTable(tableCatalog, identifier)
-          .map(tbl -> PathUtils.fromPath(new Path(tbl.location())))
+      return getTableLocation(ctx)
+          .map(PathUtils::fromPath)
           .orElseThrow(
               () ->
                   new MissingDatasetIdentifierCatalogException(
@@ -89,7 +92,7 @@ class HiveCatalogTypeHandler extends BaseCatalogTypeHandler {
                           identifierToString(identifier), tableCatalog.name())));
     }
 
-    return super.getPrimaryIdentifier(session, catalogConf, identifier, tableCatalog)
+    return super.getPrimaryIdentifier(ctx, catalogConf)
         .withSymlink(
             new DatasetIdentifier.Symlink(
                 identifier.toString(),
@@ -123,5 +126,29 @@ class HiveCatalogTypeHandler extends BaseCatalogTypeHandler {
     String[] namespace = identifier.namespace();
     String ns = namespace.length > 1 ? Arrays.toString(namespace) : namespace[0];
     return String.format("%s(namespace=%s; name=%s)", cls.getSimpleName(), ns, identifier.name());
+  }
+
+  @Override
+  Map<String, String> catalogProperties(
+      Map<String, String> catalogConf, OpenLineageContext context) {
+    // add Dataproc Metastore (DPMS) properties if catalog uses DPMS uri
+    // assume that:
+    // 1. if the uri config is empty, catalog defaults to hive metastore uris
+    // 2. if DPMS properties are set, hive metastore uris contain the DPMS uri
+    String confUri = catalogConf.get(CatalogProperties.URI);
+    boolean usesMetastoreDefault = confUri == null || confUri.trim().isEmpty();
+    return context
+        .getSparkContext()
+        .flatMap(
+            spark ->
+                SparkConfUtils.getMetastoreUris(spark)
+                    .filter(
+                        uri ->
+                            usesMetastoreDefault || Arrays.asList(uri.split(",")).contains(confUri))
+                    .flatMap(
+                        uri ->
+                            GoogleCloudPlatformUtils.getDataprocMetastoreProperties(
+                                spark.getConf())))
+        .orElseGet(Collections::emptyMap);
   }
 }

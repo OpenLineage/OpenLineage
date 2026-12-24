@@ -34,9 +34,9 @@ ext {
     assertjVersion = "3.27.7"
     commonsLangVersion = "3.12.0"
     deltaVersion = "4.1.0"
-    junit5Version = "5.14.4"
+    junit5Version = "5.14.5"
     mockitoVersion = "4.11.0"
-    micrometerVersion = "1.17.1"
+    micrometerVersion = "1.18.0"
     // Open source Unity Catalog. The Spark connector at this version is built for Spark 4 / Scala
     // 2.13, which is why Unity Catalog support lives in this module. Used as a test-only dependency.
     unityCatalogVersion = "0.4.1"
@@ -74,6 +74,8 @@ dependencies {
     testFixturesApi("io.micrometer:micrometer-core:${micrometerVersion}")
 
     // Scala 2.13
+    testImplementation("org.apache.spark:spark-sql-kafka-0-10_2.13:${sparkVersion}")
+    testImplementation(testFixtures(project(path: ":test-commons")))
     scala213Implementation(project(path: ":shared", configuration: "scala213RuntimeElements"))
     scala213Implementation(project(path: ":spark3", configuration: "scala213RuntimeElements"))
 
@@ -82,6 +84,7 @@ dependencies {
     scala213CompileOnly("io.delta:delta-spark_4.0_2.13:${deltaVersion}")
 
     testScala213Implementation("org.apache.spark:spark-sql_2.13:${sparkVersion}")
+    testScala213Implementation("org.apache.spark:spark-sql-kafka-0-10_2.13:${sparkVersion}")
     testScala213Implementation("org.apache.hadoop:hadoop-azure:${hadoopAzureVersion}")
     testScala213Implementation(testFixtures(project(path: ":test-commons")))
     testScala213Implementation("io.delta:delta-spark_4.0_2.13:${deltaVersion}")

@@ -87,6 +87,22 @@ def test_parse_multiple_args():
     ) == ["model1", "model2", "model3", "model4"]
 
 
+SELECTION_KEYS = ["-m", "-s", "--model", "--models", "--select"]
+
+
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        (["--select", "model1", "--select", "model2"], ["model1", "model2"]),
+        (["-s", "model1", "-s", "model2", "-s", "model3"], ["model1", "model2", "model3"]),
+        (["--select", "model1", "--select=model2"], ["model1", "model2"]),
+        (["--select", "model1", "model2", "--select", "model3"], ["model1", "model2", "model3"]),
+    ],
+)
+def test_parse_multiple_args_repeated_key_does_not_duplicate(args, expected):
+    assert parse_multiple_args(["dbt", "run", *args], SELECTION_KEYS) == expected
+
+
 @pytest.mark.parametrize(
     "command_line, arg_name, arg_value, expected_command_line",
     [
@@ -271,8 +287,9 @@ def _make_event(node_name: str, node_unique_id: str | None = None) -> dict:
         ("NodeFinished", "snapshot.project.my_snapshot", "SNAPSHOT"),
         ("NodeFinished", "seed.project.my_seed", "SEED"),
         ("NodeFinished", "test.project.my_test", "TEST"),
+        ("NodeFinished", "source.project.my_source", "FRESHNESS"),
         # Unknown prefix should return None
-        ("NodeFinished", "source.project.my_source", None),
+        ("NodeFinished", "exposure.project.my_exposure", None),
     ],
     ids=[
         "sql_query_no_uid",
@@ -285,6 +302,7 @@ def _make_event(node_name: str, node_unique_id: str | None = None) -> dict:
         "snapshot_prefix",
         "seed_prefix",
         "test_prefix",
+        "source_prefix",
         "unknown_prefix",
     ],
 )

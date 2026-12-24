@@ -12,7 +12,7 @@ use jni::strings::JNIString;
 use jni::sys::{jobject, jstring};
 use jni::{Env, EnvUnowned, Outcome};
 
-use rust_impl::{get_generic_dialect, parse_multiple_statements};
+use rust_impl::{get_generic_dialect, parse_multiple_statements_with_default_database};
 
 trait AsJavaObject {
     fn as_java_object<'local>(&self, env: &mut Env<'local>) -> Result<JObject<'local>> {
@@ -215,6 +215,14 @@ impl AsJavaObject for rust_impl::ExtractionError {
     }
 }
 
+fn optional_jstring(env: &mut Env<'_>, value: &JString) -> Result<Option<String>, Error> {
+    if value.as_raw().is_null() {
+        Ok(None)
+    } else {
+        value.try_to_string(env).map(Some)
+    }
+}
+
 fn throw_anyhow(env: &mut Env<'_>, err: anyhow::Error) {
     let _ = env.throw_new(
         JNIString::from("java/lang/RuntimeException"),
@@ -223,12 +231,13 @@ fn throw_anyhow(env: &mut Env<'_>, err: anyhow::Error) {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_openlineage_sql_OpenLineageSql_parse(
+pub extern "system" fn Java_io_openlineage_sql_OpenLineageSql_parseNative(
     mut env: EnvUnowned,
     _class: JClass,
     sql: JObject,
     dialect: JString,
     default_schema: JString,
+    default_database: JString,
 ) -> jobject {
     let outcome = env.with_env(move |env| -> Result<jobject, Error> {
         let result: anyhow::Result<jobject> = (|| {
@@ -245,20 +254,16 @@ pub extern "system" fn Java_io_openlineage_sql_OpenLineageSql_parse(
                 vec_sql.push(s);
             }
 
-            let dialect_str: Option<String> = if dialect.as_raw().is_null() {
-                None
-            } else {
-                Some(dialect.try_to_string(env)?)
-            };
-            let dialect_obj = get_generic_dialect(dialect_str);
+            let dialect_obj = get_generic_dialect(optional_jstring(env, &dialect)?);
+            let default_schema_str = optional_jstring(env, &default_schema)?;
+            let default_database_str = optional_jstring(env, &default_database)?;
 
-            let default_schema_str: Option<String> = if default_schema.as_raw().is_null() {
-                None
-            } else {
-                Some(default_schema.try_to_string(env)?)
-            };
-
-            let parsed = parse_multiple_statements(vec_sql, dialect_obj, default_schema_str)?;
+            let parsed = parse_multiple_statements_with_default_database(
+                vec_sql,
+                dialect_obj,
+                default_schema_str,
+                default_database_str,
+            )?;
             Ok(parsed.as_java_object(env)?.into_raw())
         })();
 

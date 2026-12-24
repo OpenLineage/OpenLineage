@@ -11,6 +11,7 @@ import io.openlineage.client.OpenLineage;
 import io.openlineage.client.dataset.DatasetCompositeFacetsBuilder;
 import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogUtils;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.RelationHandler;
 import io.openlineage.spark.agent.lifecycle.plan.catalog.UnsupportedCatalogException;
 import io.openlineage.spark.agent.util.DatabricksUtils;
@@ -27,6 +28,7 @@ import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.spark.SparkContext;
 import org.apache.spark.sql.connector.catalog.Identifier;
+import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation;
 import org.jetbrains.annotations.NotNull;
@@ -53,6 +55,17 @@ public class DataSourceV2RelationDatasetExtractor {
         datasetFactory, context, relation, datasetFactory.createCompositeFacetBuilder(), true);
   }
 
+  public static <D extends OpenLineage.Dataset> List<D> extractIncludingLoadedVersionFacet(
+      DatasetFactory<D> datasetFactory, OpenLineageContext context, DataSourceV2Relation relation) {
+    return extract(
+        datasetFactory,
+        context,
+        relation,
+        datasetFactory.createCompositeFacetBuilder(),
+        true,
+        true);
+  }
+
   public static <D extends OpenLineage.Dataset> List<D> extractIncludingVersionFacet(
       DatasetFactory<D> datasetFactory,
       OpenLineageContext context,
@@ -67,6 +80,17 @@ public class DataSourceV2RelationDatasetExtractor {
       DataSourceV2Relation relation,
       DatasetCompositeFacetsBuilder datasetFacetsBuilder,
       boolean includeVersionFacet) {
+    return extract(
+        datasetFactory, context, relation, datasetFacetsBuilder, includeVersionFacet, false);
+  }
+
+  private static <D extends OpenLineage.Dataset> List<D> extract(
+      DatasetFactory<D> datasetFactory,
+      OpenLineageContext context,
+      DataSourceV2Relation relation,
+      DatasetCompositeFacetsBuilder datasetFacetsBuilder,
+      boolean includeVersionFacet,
+      boolean useLoadedTableVersion) {
     OpenLineage openLineage = context.getOpenLineage();
     if (ExtensionDataSourceV2Utils.hasQueryExtensionLineage(relation)) {
       return getQueryDatasets(datasetFactory, relation);
@@ -79,9 +103,14 @@ public class DataSourceV2RelationDatasetExtractor {
                 ExtensionDataSourceV2Utils.loadBuilder(openLineage, datasetFacetsBuilder, relation);
               } else {
                 if (includeVersionFacet) {
-                  DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(
-                          context, relation)
-                      .ifPresent(s -> datasetFactory.buildVersionFacets(datasetFacetsBuilder, s));
+                  Optional<String> version =
+                      useLoadedTableVersion
+                          ? DatasetVersionDatasetFacetUtils
+                              .extractVersionFromLoadedDataSourceV2Relation(context, relation)
+                          : DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(
+                              context, relation);
+                  version.ifPresent(
+                      s -> datasetFactory.buildVersionFacets(datasetFacetsBuilder, s));
                 }
 
                 facetSource(context, relation)
@@ -174,10 +203,13 @@ public class DataSourceV2RelationDatasetExtractor {
         .flatMap(
             r ->
                 PlanUtils3.getDatasetIdentifier(
-                    context,
-                    (TableCatalog) r.catalog().get(),
-                    r.identifier().get(),
-                    r.table().properties()));
+                    DatasetIdentifierContext.builder()
+                        .context(context)
+                        .catalog((TableCatalog) r.catalog().get())
+                        .identifier(r.identifier().get())
+                        .properties(r.table().properties())
+                        .table(r.table())
+                        .build()));
   }
 
   public static List<DatasetIdentifier> getDatasetIdentifierExtended(
@@ -221,20 +253,30 @@ public class DataSourceV2RelationDatasetExtractor {
 
     Identifier identifier = relation.identifier().get();
     TableCatalog tableCatalog = (TableCatalog) relation.catalog().get();
-    Map<String, String> tableProperties = relation.table().properties();
+    Table table = relation.table();
+    Map<String, String> tableProperties = table.properties();
 
     Optional<DatasetIdentifier> datasetIdentifier =
-        resolveDatasetIdentifier(context, tableCatalog, identifier, tableProperties);
+        resolveDatasetIdentifier(
+            DatasetIdentifierContext.builder()
+                .context(context)
+                .catalog(tableCatalog)
+                .identifier(identifier)
+                .properties(tableProperties)
+                .table(table)
+                .build());
     if (datasetIdentifier.isPresent()) {
       return Collections.singletonList(datasetIdentifier.get());
     }
 
     // The catalog may be one no CatalogHandler supports - Iceberg's rewrite actions, for example,
-    // read and write through SparkCachedTableCatalog. Fall back to resolving the dataset from the
-    // relation, which still carries the underlying table. Gated on the catalog being unsupported so
-    // that catalogs which do have a handler keep their existing fallback - the Unity Catalog one
-    // below - unchanged: that path names a table after the catalog it was handed, which is right
-    // for a real Unity Catalog and wrong for a cached catalog, whose name is the UUID cache key.
+    // read and write through SparkCachedTableCatalog (default_cache_iceberg) or, on Spark 4.1 with
+    // Iceberg 1.11+, SparkRewriteTableCatalog (default_rewrite_catalog). Fall back to resolving
+    // the dataset from the relation, which still carries the underlying table. Gated on the
+    // catalog being unsupported so that catalogs which do have a handler keep their existing
+    // fallback - the Unity Catalog one below - unchanged: that path names a table after the catalog
+    // it was handed, which is right for a real Unity Catalog and wrong for Iceberg's rewrite
+    // catalogs, whose identifier is the table cache key.
     if (!CatalogUtils.getCatalogHandler(context, tableCatalog).isPresent()) {
       Optional<DatasetIdentifier> relationIdentifier =
           getDatasetIdentifierFromRelation(context, relation);
@@ -249,14 +291,11 @@ public class DataSourceV2RelationDatasetExtractor {
   }
 
   private static Optional<DatasetIdentifier> resolveDatasetIdentifier(
-      OpenLineageContext context,
-      TableCatalog tableCatalog,
-      Identifier identifier,
-      Map<String, String> tableProperties) {
+      DatasetIdentifierContext ctx) {
     try {
-      return PlanUtils3.getDatasetIdentifier(context, tableCatalog, identifier, tableProperties);
+      return PlanUtils3.getDatasetIdentifier(ctx);
     } catch (Exception | NoSuchMethodError | NoClassDefFoundError e) {
-      log.warn("Could not resolve dataset identifier of table {}", identifier, e);
+      log.warn("Could not resolve dataset identifier of table {}", ctx.getIdentifier(), e);
       return Optional.empty();
     }
   }
@@ -290,10 +329,11 @@ public class DataSourceV2RelationDatasetExtractor {
   /**
    * The catalog to resolve storage and catalog facets against. Normally the relation's own, but
    * when no {@link io.openlineage.spark.agent.lifecycle.plan.catalog.CatalogHandler} supports that
-   * catalog - Iceberg's rewrite actions write through {@code SparkCachedTableCatalog} - facets
-   * looked up against it come back empty. Fall back to the catalog that owns the table, the same
-   * one {@link #getDatasetIdentifierExtended} resolves the identifier through, so a compaction
-   * event carries the same facets as a regular write to the table.
+   * catalog - Iceberg's rewrite actions write through {@code SparkCachedTableCatalog} or, on Spark
+   * 4.1 with Iceberg 1.11+, {@code SparkRewriteTableCatalog} - facets looked up against it come
+   * back empty. Fall back to the catalog that owns the table, the same one {@link
+   * #getDatasetIdentifierExtended} resolves the identifier through, so a compaction event carries
+   * the same facets as a regular write to the table.
    */
   private static Optional<TableCatalog> facetSource(
       OpenLineageContext context, DataSourceV2Relation relation) {

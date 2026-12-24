@@ -1,10 +1,10 @@
 [build-system]
-requires = ["uv_build>=0.9.4,<0.13.0"]
+requires = ["uv_build>=0.9.4,<0.14.0"]
 build-backend = "uv_build"
 
 [project]
 name = "openlineage-python"
-version = "1.54.0"
+version = "1.57.0"
 description = "OpenLineage Python Client"
 readme = "README.md"
 license = "Apache-2.0"
@@ -13,17 +13,17 @@ keywords = [
   "openlineage",
 ]
 authors = [{ name = "OpenLineage", email = "info@openlineage.io" }]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 classifiers = [
   "License :: OSI Approved :: Apache Software License",
   "Operating System :: OS Independent",
   "Programming Language :: Python",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
 ]
 dependencies = [
   "attrs>=20.0",
@@ -69,10 +69,10 @@ optional-dependencies.docs = [
 optional-dependencies.generator = [
   "ruff",
   "click",
-  "datamodel-code-generator==0.43.1"
+  "datamodel-code-generator[http]==0.110.0",
 ]
 optional-dependencies.dev = [
-  "mypy",
+  "ty==1.0.0",
   "types-PyYAML",
   "types-python-dateutil",
   "types-requests"
@@ -98,25 +98,34 @@ run.omit = [
     "*_test.py"
 ]
 
-[tool.mypy]
-disable_error_code = "no-redef"
-warn_redundant_casts = true
-show_error_codes = true
-overrides = [
-  { ignore_missing_imports = true, module = [
-  "confluent_kafka.*",
-  "google.cloud.*",
-  "google.oauth2.*",
-] } ]
-strict = true
-pretty = true
-namespace_packages = true
-explicit_package_bases = true
-mypy_path = "src"
-exclude = [
-  "tests/.*",
-  ".*/tests/.*",
+[tool.ty.src]
+include = ["src"]
+
+[tool.ty.environment]
+root = ["src"]
+
+[tool.ty.analysis]
+# optional transport dependencies are not installed in the type-check environment
+allowed-unresolved-imports = [
+  "airflow.**",
+  "aws_msk_iam_sasl_signer.**",
+  "boto3.**",
+  "confluent_kafka.**",
+  "fsspec.**",
+  "google.cloud.**",
+  "google.oauth2.**",
 ]
+
+[tool.ty.rules]
+# counterparts of mypy `strict` checks that ty does not enable by default
+missing-type-argument = "error"  # disallow_any_generics
+redundant-cast = "error"  # warn_redundant_casts
+# suppressions use plain `# type: ignore` (PEP 484) so mypy, pyright and IDEs understand them too
+unused-type-ignore-comment = "error"  # warn_unused_ignores
+unsound-return = "error"  # warn_return_any (stricter: also flags unions containing Any)
+# not available in ty yet:
+# - no_implicit_reexport: https://github.com/astral-sh/ty/issues/200
+# - strict_equality (only partially covered by `redundant-condition-strict`): https://github.com/astral-sh/ty/issues/576
 
 [project.scripts]
 ol-generate-code = "openlineage.client.generator.cli:main"
@@ -131,9 +140,12 @@ lint.select = [
     "F",
     "E",
     "W",
-    "I001"
+    "I001",
+    "ANN",  # require annotations (ty has no equivalent of mypy's disallow-untyped-defs)
 ]
-target-version = "py310"
+lint.ignore = ["ANN401"]
+lint.per-file-ignores = { "!src/**" = ["ANN"] }  # mypy only checked src/
+target-version = "py311"
 src = ["openlineage", "tests"]
 namespace-packages = ["openlineage/client"]
 
@@ -157,8 +169,9 @@ addopts = [
 [tool.tox]
 legacy_tox_ini = """
 [tox]
-requires = tox-uv
-env_list = py310,py311,py312,py313,py314
+# tox 4.67.5 breaks under umask 002: https://github.com/tox-dev/tox/issues/4357
+requires = tox-uv, tox<4.67.5
+env_list = py311,py312,py313,py314,py315
 skip_missing_interpreters = true
 
 [testenv]
@@ -188,7 +201,7 @@ commands =
 """
 
 [tool.bumpversion]
-current_version = "1.54.0"
+current_version = "1.57.0"
 commit = false
 tag = false
 parse = "(?P<major>\\d+)\\.(?P<minor>\\d+)\\.(?P<patch>\\d+)(?P<rc>.*)"

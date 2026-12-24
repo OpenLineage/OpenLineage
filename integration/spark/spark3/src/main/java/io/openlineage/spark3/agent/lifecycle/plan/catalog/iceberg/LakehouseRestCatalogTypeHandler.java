@@ -6,14 +6,15 @@
 package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 
 import io.openlineage.client.utils.DatasetIdentifier;
+import io.openlineage.spark.agent.lifecycle.plan.catalog.DatasetIdentifierContext;
 import io.openlineage.spark.agent.util.PathUtils;
+import io.openlineage.spark.api.OpenLineageContext;
 import java.util.Collections;
 import java.util.Map;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.spark.SparkCatalog;
-import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.analysis.NoSuchNamespaceException;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
@@ -29,14 +30,14 @@ class LakehouseRestCatalogTypeHandler extends RestCatalogTypeHandler {
 
   @Override
   DatasetIdentifier getPrimaryIdentifier(
-      SparkSession session,
-      Map<String, String> catalogConf,
-      Identifier identifier,
-      TableCatalog tableCatalog) {
+      DatasetIdentifierContext ctx, Map<String, String> catalogConf) {
     String warehouseLocation = catalogConf.getOrDefault(CatalogProperties.WAREHOUSE_LOCATION, "");
     return PathUtils.fromPath(
-        getTableLocation(identifier, tableCatalog)
-            .orElse(generateTableLocation(identifier, tableCatalog, warehouseLocation)));
+        getTableLocation(ctx)
+            .orElseGet(
+                () ->
+                    generateTableLocation(
+                        ctx.getIdentifier(), ctx.getCatalog(), warehouseLocation)));
   }
 
   private Path generateTableLocation(
@@ -57,7 +58,8 @@ class LakehouseRestCatalogTypeHandler extends RestCatalogTypeHandler {
   }
 
   @Override
-  Map<String, String> catalogProperties(Map<String, String> catalogConf) {
+  Map<String, String> catalogProperties(
+      Map<String, String> catalogConf, OpenLineageContext context) {
     return Collections.singletonMap(
         "gcp_project_id", catalogConf.get("header.x-goog-user-project"));
   }
