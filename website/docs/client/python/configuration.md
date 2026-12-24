@@ -634,7 +634,7 @@ Events are processed asynchronously with the following features:
 
 - `wait_for_completion(timeout: float)` - Wait for all events to be processed with timeout. If the value passed is negative, wait until all events get processed.
 - `get_stats()` - Get processing statistics (`{"pending": 0, "success": 10, "failed": 0}`)
-- `close(timeout: float)` - Shutdown with timeout. Skip pending events if they are still processing after timeout. If the value passed is negative, wait until all events get processed.
+- `close(timeout: float)` - Shutdown with timeout. Skip pending events if they are still processing after timeout; requests still in flight at that point are cancelled. If the value passed is negative, wait until all events get processed.
 
 #### Examples
 
