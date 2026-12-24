@@ -460,7 +460,7 @@ class OpenLineageValidationAction(ValidationAction):
 
         return Source(
             scheme=url.scheme,
-            authority=url.hostname,
+            authority=authority or None,
             # Remove credentials from the URL if present
             connection_url=url._replace(netloc=authority, query=None, fragment=None).geturl(),
         )
