@@ -43,12 +43,14 @@ public class HostListNamespaceResolver implements DatasetNamespaceResolver {
    * name, or returns {@code null} when the namespace has no such host. A listed host matches only
    * as a complete host name: {@code host1} resolves {@code postgres://host1:5432} but not {@code
    * postgres://host10:5432} or {@code postgres://host1.company.com:5432}, which are different hosts
-   * that merely contain the listed name.
+   * that merely contain the listed name. A trailing DNS root dot is part of the same host name, so
+   * {@code host1.} in either the list or the namespace still resolves as {@code host1}.
    */
   private String replaceHost(String namespace, String host) {
     if (StringUtils.isEmpty(host)) {
       return null;
     }
+    host = stripTrailingRootDot(host);
     StringBuilder resolved = null;
     int copied = 0;
     int from = 0;
@@ -58,19 +60,40 @@ public class HostListNamespaceResolver implements DatasetNamespaceResolver {
         break;
       }
       int end = index + host.length();
-      if (isHostBoundary(namespace, index - 1) && isHostBoundary(namespace, end)) {
+      int matchEnd = end;
+      if (end < namespace.length()
+          && namespace.charAt(end) == '.'
+          && Character.isLetterOrDigit(host.charAt(host.length() - 1))
+          && isHostBoundary(namespace, end + 1)) {
+        // Trailing DNS root dot, e.g. kafka-prod13.company.com.:9092. It belongs to
+        // this host, unlike the dot in host1.company.com, which is followed by a label.
+        matchEnd = end + 1;
+      }
+      if (isHostBoundary(namespace, index - 1)
+          && (matchEnd > end || isHostBoundary(namespace, end))) {
         if (resolved == null) {
           resolved = new StringBuilder();
         }
         resolved.append(namespace, copied, index).append(resolvedName);
-        copied = end;
+        copied = matchEnd;
+        from = matchEnd;
+      } else {
+        from = index + 1;
       }
-      from = index + 1;
     }
     if (resolved == null) {
       return null;
     }
     return resolved.append(namespace, copied, namespace.length()).toString();
+  }
+
+  private static String stripTrailingRootDot(String host) {
+    if (host.length() > 1
+        && host.charAt(host.length() - 1) == '.'
+        && Character.isLetterOrDigit(host.charAt(host.length() - 2))) {
+      return host.substring(0, host.length() - 1);
+    }
+    return host;
   }
 
   private static boolean isHostBoundary(String namespace, int index) {

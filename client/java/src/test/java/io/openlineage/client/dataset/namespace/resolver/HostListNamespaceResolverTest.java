@@ -64,6 +64,8 @@ class HostListNamespaceResolverTest {
   void testListedHostAsSubdomainLabelIsNotResolved() {
     assertThat(resolver.resolve("postgres://host1.company.com:5432"))
         .isEqualTo("postgres://host1.company.com:5432");
+    assertThat(resolver.resolve("postgres://host1.company.com.:5432"))
+        .isEqualTo("postgres://host1.company.com.:5432");
     assertThat(resolver.resolve("postgres://db.host1:5432")).isEqualTo("postgres://db.host1:5432");
   }
 
@@ -75,6 +77,31 @@ class HostListNamespaceResolverTest {
             new HostListNamespaceResolverConfig(
                 Collections.singletonList("kafka-prod13.company.com"), "kafka"));
     assertThat(fqdnResolver.resolve("kafka://kafka-prod13.company.com:9092"))
+        .isEqualTo("kafka://kafka-prod:9092");
+  }
+
+  @Test
+  void testTrailingRootDotInNamespaceStillResolves() {
+    HostListNamespaceResolver fqdnResolver =
+        new HostListNamespaceResolver(
+            "kafka-prod",
+            new HostListNamespaceResolverConfig(
+                Collections.singletonList("kafka-prod13.company.com"), "kafka"));
+    assertThat(fqdnResolver.resolve("kafka://kafka-prod13.company.com.:9092"))
+        .isEqualTo("kafka://kafka-prod:9092");
+    assertThat(resolver.resolve("postgres://host1.:5432")).isEqualTo("postgres://cluster:5432");
+  }
+
+  @Test
+  void testTrailingRootDotInListedHostStillResolves() {
+    HostListNamespaceResolver fqdnResolver =
+        new HostListNamespaceResolver(
+            "kafka-prod",
+            new HostListNamespaceResolverConfig(
+                Collections.singletonList("kafka-prod13.company.com."), "kafka"));
+    assertThat(fqdnResolver.resolve("kafka://kafka-prod13.company.com:9092"))
+        .isEqualTo("kafka://kafka-prod:9092");
+    assertThat(fqdnResolver.resolve("kafka://kafka-prod13.company.com.:9092"))
         .isEqualTo("kafka://kafka-prod:9092");
   }
 
@@ -93,6 +120,15 @@ class HostListNamespaceResolverTest {
         .isEqualTo("postgres://host3:5432");
     assertThat(emptyHostResolver.resolve("postgres://host1:5432"))
         .isEqualTo("postgres://cluster:5432");
+  }
+
+  @Test
+  void testOverlappingOccurrencesAreNotResolvedTwice() {
+    HostListNamespaceResolver ipv6Resolver =
+        new HostListNamespaceResolver(
+            "cluster", new HostListNamespaceResolverConfig(Collections.singletonList("::"), null));
+    assertThat(ipv6Resolver.resolve("postgres://[::]/:::"))
+        .isEqualTo("postgres://[cluster]/cluster:");
   }
 
   @Test
