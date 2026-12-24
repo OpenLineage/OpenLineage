@@ -1,8 +1,9 @@
 // Copyright 2018-2026 contributors to the OpenLineage project
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::context::{Context, ContextFrame};
+use crate::context::{Context, ContextFrame, ProjectionNames, UnqualifiedColumns};
 use crate::dialect::allows_implicit_recursive_cte;
+use crate::dialect::ident_key;
 use crate::lineage::*;
 
 use anyhow::{anyhow, Result};
@@ -11,9 +12,9 @@ use sqlparser::ast::{
     Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident,
     InTarget, Join, JoinConstraint, JoinOperator, MergeAction, MergeInsertKind, MergeUpdateKind,
     MultiTableInsertIntoClause, ObjectName, ObjectNamePart, Query, RenameTableNameKind, Select,
-    SelectItem, SetExpr, Statement, Subscript, Table, TableAlias, TableFactor, TableFunctionArgs,
-    TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan, WindowSpec,
-    WindowType, With,
+    SelectItem, SetExpr, SetQuantifier, Statement, Subscript, Table, TableAlias, TableFactor,
+    TableFunctionArgs, TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan,
+    WindowSpec, WindowType, With,
 };
 use sqlparser::dialect::{
     DatabricksDialect, Dialect, MsSqlDialect, MySqlDialect, SnowflakeDialect,
@@ -47,7 +48,8 @@ impl Visit for With {
                 *cte.query.body,
                 SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_)
             );
-            context.adjust_cte_dependencies(cte.alias.name.clone(), recursive, is_dml);
+            let columns = projection_names(&cte.query, &cte.alias);
+            context.adjust_cte_dependencies(cte.alias.name.clone(), recursive, is_dml, columns);
         }
         Ok(())
     }
@@ -205,10 +207,7 @@ impl Visit for Expr {
                     let descendant = column_ctx.name.clone();
                     context.add_column_ancestors(
                         ColumnMeta::new(descendant, None),
-                        vec![ColumnMeta::new(
-                            id.value.clone(),
-                            context.table_context().clone(),
-                        )],
+                        vec![context.unqualified_column(id)],
                     );
                 }
             }
@@ -482,44 +481,44 @@ impl Visit for WindowSpec {
     }
 }
 
+fn join_constraint(operator: &JoinOperator) -> Option<&JoinConstraint> {
+    match operator {
+        JoinOperator::Join(constraint)
+        | JoinOperator::Inner(constraint)
+        | JoinOperator::Left(constraint)
+        | JoinOperator::LeftOuter(constraint)
+        | JoinOperator::Right(constraint)
+        | JoinOperator::RightOuter(constraint)
+        | JoinOperator::FullOuter(constraint)
+        | JoinOperator::CrossJoin(constraint)
+        | JoinOperator::Semi(constraint)
+        | JoinOperator::LeftSemi(constraint)
+        | JoinOperator::RightSemi(constraint)
+        | JoinOperator::Anti(constraint)
+        | JoinOperator::LeftAnti(constraint)
+        | JoinOperator::RightAnti(constraint)
+        | JoinOperator::StraightJoin(constraint)
+        | JoinOperator::AsOf { constraint, .. } => Some(constraint),
+        JoinOperator::CrossApply
+        | JoinOperator::OuterApply
+        | JoinOperator::ArrayJoin
+        | JoinOperator::LeftArrayJoin
+        | JoinOperator::InnerArrayJoin => None,
+    }
+}
+
 impl Visit for Join {
     fn visit(&self, context: &mut Context) -> Result<()> {
         self.relation.visit(context)?;
-
-        let constraint = match &self.join_operator {
-            JoinOperator::Join(constraint)
-            | JoinOperator::Inner(constraint)
-            | JoinOperator::Left(constraint)
-            | JoinOperator::LeftOuter(constraint)
-            | JoinOperator::Right(constraint)
-            | JoinOperator::RightOuter(constraint)
-            | JoinOperator::FullOuter(constraint)
-            | JoinOperator::CrossJoin(constraint)
-            | JoinOperator::Semi(constraint)
-            | JoinOperator::LeftSemi(constraint)
-            | JoinOperator::RightSemi(constraint)
-            | JoinOperator::Anti(constraint)
-            | JoinOperator::LeftAnti(constraint)
-            | JoinOperator::RightAnti(constraint)
-            | JoinOperator::StraightJoin(constraint) => constraint,
-            JoinOperator::AsOf {
-                match_condition,
-                constraint,
-            } => {
-                match_condition.visit(context)?;
-                constraint
-            }
-            JoinOperator::CrossApply
-            | JoinOperator::OuterApply
-            | JoinOperator::ArrayJoin
-            | JoinOperator::LeftArrayJoin
-            | JoinOperator::InnerArrayJoin => return Ok(()),
-        };
-
-        if let JoinConstraint::On(expr) = constraint {
-            expr.visit(context)?;
+        if let JoinOperator::AsOf {
+            match_condition, ..
+        } = &self.join_operator
+        {
+            visit_isolated(context, |ctx| match_condition.visit(ctx))?;
         }
-
+        if let Some(JoinConstraint::On(expr)) = join_constraint(&self.join_operator) {
+            visit_isolated(context, |ctx| expr.visit(ctx))?;
+        }
         Ok(())
     }
 }
@@ -540,13 +539,19 @@ fn table_with_joins_relations(table: &TableWithJoins) -> impl Iterator<Item = &T
 
 impl Visit for Select {
     fn visit(&self, context: &mut Context) -> Result<()> {
-        // If we're selecting from a single table, that table becomes the default
-        if let [t] = self.from.as_slice() {
-            if let Some(ident) = get_table_name_from_table_factor(&t.relation, context) {
-                let resolved = context.resolve_cte_reference(ident);
-                let table = context.table_meta(resolved);
-                context.set_table_context(Some(table));
+        // Only a single table without joins is the default for unqualified
+        // columns. With joins or several FROM items, an unqualified column
+        // may belong to any of them, so it must not inherit a default.
+        match self.from.as_slice() {
+            [] => {}
+            [t] if t.joins.is_empty() => {
+                if let Some(ident) = get_table_name_from_table_factor(&t.relation, context) {
+                    let resolved = context.resolve_cte_reference(ident);
+                    let table = context.table_meta(resolved);
+                    context.set_table_context(Some(table));
+                }
             }
+            _ => context.set_table_context(None),
         }
 
         // The names this SELECT's FROM clause introduces, in scope until the
@@ -558,6 +563,8 @@ impl Visit for Select {
         }
         let tables_frame = context.with_correlation_names(names, |context| {
             let tables_frame = visit_from(&self.from, context)?;
+            let bindings = unqualified_columns(self, context, &tables_frame);
+            context.set_unqualified_columns(bindings);
             visit_select_clauses(self, context)?;
             Ok(tables_frame)
         })?;
@@ -582,9 +589,263 @@ impl Visit for Select {
         }
 
         context.set_table_context(None);
-        context.coalesce(tables_frame);
+        let derived_table = match self.from.as_slice() {
+            [item] if item.joins.is_empty() => derived_table_alias(&item.relation)
+                .map(|alias| context.table_meta(vec![alias.name.clone()])),
+            _ => None,
+        };
+        context.coalesce(tables_frame, derived_table.as_ref());
 
         Ok(())
+    }
+}
+
+// Known names can bind even in a partial projection. Only complete lists
+// can rule out a relation when choosing a fallback for other names.
+fn projection_names(query: &Query, alias: &TableAlias) -> ProjectionNames {
+    if !alias.columns.is_empty() {
+        return ProjectionNames::default();
+    }
+    let mut body = query.body.as_ref();
+    let select = loop {
+        match body {
+            SetExpr::Select(select) => break select,
+            SetExpr::Query(query) => body = &query.body,
+            SetExpr::SetOperation {
+                left,
+                set_quantifier: SetQuantifier::All | SetQuantifier::Distinct | SetQuantifier::None,
+                ..
+            } => body = left,
+            _ => return ProjectionNames::default(),
+        }
+    };
+    let mut columns = ProjectionNames {
+        names: Vec::new(),
+        complete: true,
+    };
+    for item in &select.projection {
+        match item {
+            SelectItem::ExprWithAlias { alias, .. }
+            | SelectItem::UnnamedExpr(Expr::Identifier(alias)) => columns.names.push(alias.clone()),
+            SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => {
+                if let Some(name) = parts.last() {
+                    columns.names.push(name.clone());
+                } else {
+                    columns.complete = false;
+                }
+            }
+            SelectItem::UnnamedExpr(Expr::Value(ValueWithSpan {
+                value: Value::Number(..),
+                ..
+            })) => {}
+            _ => columns.complete = false,
+        }
+    }
+    columns
+}
+
+// Some dialects parse UNNEST as a table function. In either representation
+// its declared output names must not be attributed to the other join input.
+fn unnest_alias(relation: &TableFactor) -> Option<&TableAlias> {
+    match relation {
+        TableFactor::UNNEST {
+            alias,
+            with_offset: false,
+            with_ordinality: false,
+            ..
+        } => alias.as_ref(),
+        TableFactor::Table {
+            name,
+            alias,
+            args: Some(_),
+            with_ordinality: false,
+            ..
+        } => {
+            let [ObjectNamePart::Identifier(id)] = name.0.as_slice() else {
+                return None;
+            };
+            alias
+                .as_ref()
+                .filter(|_| id.quote_style.is_none() && id.value.eq_ignore_ascii_case("unnest"))
+        }
+        _ => None,
+    }
+}
+
+// Parentheses group joins without hiding their members. A group alias
+// introduces a separate namespace, so do not descend through it.
+fn visible_join_inputs<'a>(
+    table: &'a TableWithJoins,
+    relations: &mut Vec<&'a TableFactor>,
+    joins: &mut Vec<&'a Join>,
+) {
+    // SEMI and ANTI visit both inputs for dependencies and ON predicates,
+    // but only the preserved side contributes to SELECT. A right variant
+    // hides the preceding join chain within this FROM item.
+    let (first, rest) = match table.joins.iter().rposition(|join| {
+        matches!(
+            join.join_operator,
+            JoinOperator::RightSemi(_) | JoinOperator::RightAnti(_)
+        )
+    }) {
+        Some(i) => (&table.joins[i].relation, &table.joins[i + 1..]),
+        None => (&table.relation, table.joins.as_slice()),
+    };
+    let visible = rest.iter().filter(|join| {
+        !matches!(
+            join.join_operator,
+            JoinOperator::Semi(_)
+                | JoinOperator::LeftSemi(_)
+                | JoinOperator::Anti(_)
+                | JoinOperator::LeftAnti(_)
+        )
+    });
+    joins.extend(visible.clone());
+    for relation in std::iter::once(first).chain(visible.map(|join| &join.relation)) {
+        if let TableFactor::NestedJoin {
+            table_with_joins,
+            alias: None,
+            ..
+        } = relation
+        {
+            visible_join_inputs(table_with_joins, relations, joins);
+        } else {
+            relations.push(relation);
+        }
+    }
+}
+
+fn unqualified_columns(
+    select: &Select,
+    context: &Context,
+    from: &ContextFrame,
+) -> UnqualifiedColumns {
+    let mut columns = UnqualifiedColumns::default();
+    let dialect = context.dialect().as_base();
+    let mut add = |name: &Ident, source: Option<ColumnMeta>| {
+        columns
+            .names
+            .entry(ident_key(name, dialect))
+            .and_modify(|existing| *existing = None)
+            .or_insert(source);
+    };
+    if let [table] = select.from.as_slice() {
+        if table.joins.is_empty()
+            && !matches!(
+                table.relation,
+                TableFactor::NestedJoin { alias: None, .. }
+                    | TableFactor::Pivot { .. }
+                    | TableFactor::Unpivot { .. }
+            )
+        {
+            return columns;
+        }
+    }
+    let mut relations = Vec::new();
+    let mut joins = Vec::new();
+    for table in &select.from {
+        visible_join_inputs(table, &mut relations, &mut joins);
+    }
+    let single = relations.len() == 1;
+    // A unique visible projection wins. Only one remaining physical table
+    // can supply names absent from every complete projection.
+    let mut unknown = 0;
+    for mut relation in relations {
+        let wrapped = single
+            && matches!(
+                relation,
+                TableFactor::Pivot { .. } | TableFactor::Unpivot { .. }
+            );
+        if wrapped {
+            while let TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } =
+                relation
+            {
+                relation = table;
+            }
+        }
+        if let Some(alias) = unnest_alias(relation).filter(|a| !a.columns.is_empty()) {
+            for column in &alias.columns {
+                add(&column.name, None);
+            }
+            continue;
+        }
+        let (table, names, frame) = match relation {
+            TableFactor::Derived {
+                subquery,
+                alias: Some(alias),
+                ..
+            } => {
+                let names = projection_names(subquery, alias);
+                (context.table_meta(vec![alias.name.clone()]), names, from)
+            }
+            TableFactor::Table {
+                alias, args: None, ..
+            } if alias.as_ref().is_none_or(|a| a.columns.is_empty()) => {
+                let Some(id) = get_table_name_from_table_factor(relation, context) else {
+                    unknown += 1;
+                    continue;
+                };
+                let Some(cte) = context.cte_named_by(&id) else {
+                    unknown += 1;
+                    if !wrapped {
+                        columns.fallback = Some(context.table_meta(id));
+                    }
+                    continue;
+                };
+                let Some((names, frame)) = context.cte_columns(&cte) else {
+                    unknown += 1;
+                    continue;
+                };
+                (context.table_meta(vec![cte]), names.clone(), frame)
+            }
+            _ => {
+                unknown += 1;
+                continue;
+            }
+        };
+        if !names.complete {
+            unknown += 1;
+        }
+        for name in names.names {
+            let column = ColumnMeta::new(name.value.clone(), Some(table.clone()));
+            add(
+                &name,
+                frame
+                    .column_ancestry
+                    .contains_key(&column)
+                    .then_some(column),
+            );
+        }
+    }
+    // USING and NATURAL can expose a single key shared by both inputs.
+    // A unique visible label alone does not prove the source of that key.
+    for join in joins {
+        match join_constraint(&join.join_operator) {
+            Some(JoinConstraint::Using(keys)) => {
+                for key in keys {
+                    if let [ObjectNamePart::Identifier(name)] = key.0.as_slice() {
+                        columns.names.insert(ident_key(name, dialect), None);
+                    }
+                }
+            }
+            Some(JoinConstraint::Natural) if unknown > 0 => return UnqualifiedColumns::default(),
+            _ => {}
+        }
+    }
+    if unknown != 1 {
+        columns.fallback = None;
+    }
+    columns
+}
+
+fn derived_table_alias(relation: &TableFactor) -> Option<&TableAlias> {
+    match relation {
+        TableFactor::Derived { alias, .. } => alias.as_ref(),
+        // The wrappers keep passthrough projections under the source's alias.
+        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+            derived_table_alias(table)
+        }
+        _ => None,
     }
 }
 
@@ -791,7 +1052,7 @@ impl Visit for Query {
 
         // Resolve column lineage and CTE inputs/dependencies within this
         // query's scope before merging `body_frame` into the enclosing frame.
-        body_frame.coalesce(&with_frame);
+        body_frame.coalesce(&with_frame, None);
         context.resolve_cte_scope(with_frame, &mut body_frame, with.recursive);
         context.collect(body_frame);
 

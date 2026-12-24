@@ -306,16 +306,24 @@ fn qualifier_in_a_nested_query_does_not_bind_to_an_enclosing_from_item() {
 
 #[test]
 fn cte_does_not_capture_a_qualifier_an_enclosing_from_item_introduces() {
-    // `orders` may name `raw.orders` in both, so CTE `Orders` must not take
-    // it; the qualifier stays as written, as on `main`.
-    for sql in [
-        "WITH Orders AS (SELECT id FROM wrong_src) \
-         SELECT id FROM (SELECT 1) t JOIN raw.orders ON 1 = (SELECT orders.id FROM helper)",
-        "WITH Orders AS (SELECT id FROM wrong_src) \
-         SELECT (SELECT orders.id FROM helper) AS id FROM raw.orders",
-    ] {
-        assert_eq!(edges(sql, "snowflake"), vec!["id <- orders.id"], "{sql}");
-    }
+    // The JOIN predicate cannot supply the projected id. Only raw.orders
+    // can supply it, and the unrelated CTE must not capture the reference.
+    assert_eq!(
+        edges(
+            "WITH Orders AS (SELECT id FROM wrong_src)
+               SELECT id FROM (SELECT 1) t JOIN raw.orders ON 1 = (SELECT orders.id FROM helper)",
+            "snowflake"
+        ),
+        vec!["id <- raw.orders.id"]
+    );
+    assert_eq!(
+        edges(
+            "WITH Orders AS (SELECT id FROM wrong_src)
+               SELECT (SELECT orders.id FROM helper) AS id FROM raw.orders",
+            "snowflake"
+        ),
+        vec!["id <- orders.id"]
+    );
 }
 
 #[test]
@@ -423,5 +431,108 @@ fn test_cte_column_lineage_rename_with_folded_reference() {
                 name: "a".to_string()
             }]
         }]
+    );
+}
+
+#[test]
+fn join_keeps_known_outputs_of_partial_and_union_projections() {
+    for (body, name, mut expected) in [
+        (
+            "SELECT id, count(*) FROM a GROUP BY id",
+            "id",
+            vec!["id <- a.id"],
+        ),
+        ("SELECT *, upper(x) AS y FROM a", "y", vec!["y <- a.x"]),
+        (
+            "SELECT x AS id FROM a UNION ALL SELECT y AS id FROM c",
+            "id",
+            vec!["id <- a.x", "id <- c.y"],
+        ),
+    ] {
+        expected.push("v <- b.z");
+        expected.sort();
+        for sql in [
+            format!("WITH p AS ({body}), q AS (SELECT z AS v FROM b) INSERT INTO o SELECT {name}, v FROM p JOIN q ON p.{name}=q.v"),
+            format!("INSERT INTO o SELECT {name}, v FROM ({body}) p JOIN (SELECT z AS v FROM b) q ON p.{name}=q.v"),
+        ] {
+            let mut actual = edges(&sql, "postgres");
+            actual.sort();
+            assert_eq!(actual, expected, "{sql}");
+        }
+    }
+    assert!(edges(
+        "SELECT missing FROM (SELECT id, count(*) FROM a GROUP BY id) p JOIN b ON p.id=b.id",
+        "postgres"
+    )
+    .is_empty());
+}
+
+#[test]
+fn parenthesized_joins_preserve_visibility_and_key_ambiguity() {
+    for sql in [
+        "INSERT INTO o SELECT id FROM ((SELECT x AS id FROM a) d JOIN (SELECT y AS v FROM b) e ON d.id=e.v)",
+        "SELECT id FROM (((SELECT x AS id FROM a) d JOIN (SELECT y AS v FROM b) e ON d.id=e.v) CROSS JOIN (SELECT z FROM c) f)",
+    ] {
+        assert_eq!(edges(sql, "postgres"), vec!["id <- a.x"], "{sql}");
+    }
+    for sql in [
+        "SELECT id FROM ((SELECT x AS id FROM a) d JOIN (SELECT y AS id FROM b) e ON d.id=e.id)",
+        "SELECT id FROM ((SELECT x AS id FROM a) d JOIN b USING (id))",
+        "SELECT id FROM ((SELECT x AS id FROM a) d NATURAL JOIN b)",
+        "SELECT id FROM ((SELECT x AS id FROM a) d JOIN (SELECT y AS v FROM b) e ON d.id=e.v) g CROSS JOIN (SELECT z FROM c) f",
+    ] {
+        assert!(edges(sql, "postgres").is_empty(), "{sql}");
+    }
+}
+
+#[test]
+fn semi_and_anti_joins_only_project_the_preserved_side() {
+    for (dialect, sql, expected) in [
+        (
+            "hive",
+            "SELECT id FROM a LEFT SEMI JOIN (SELECT x AS id FROM b) d ON a.id = d.id",
+            vec!["id <- a.id"],
+        ),
+        (
+            "databricks",
+            "WITH d AS (SELECT x AS id FROM b) SELECT id, name FROM a LEFT ANTI JOIN d ON a.id = d.id",
+            vec!["id <- a.id", "name <- a.name"],
+        ),
+        (
+            "generic",
+            "SELECT id FROM (SELECT x AS id FROM a) d RIGHT SEMI JOIN b ON d.id = b.id",
+            vec!["id <- b.id"],
+        ),
+        (
+            "generic",
+            "SELECT id FROM (SELECT x AS id FROM a) d RIGHT ANTI JOIN b ON d.id = b.id",
+            vec!["id <- b.id"],
+        ),
+        (
+            "generic",
+            "SELECT id FROM (SELECT x AS id FROM a) d SEMI JOIN b USING (id)",
+            vec!["id <- a.x"],
+        ),
+        (
+            "generic",
+            "SELECT id FROM a ANTI JOIN (SELECT x AS id FROM b) d ON a.id = d.id",
+            vec!["id <- a.id"],
+        ),
+    ] {
+        assert_eq!(edges(sql, dialect), expected, "{sql}");
+        let inputs = test_sql_dialect(sql, dialect).unwrap().table_lineage.in_tables;
+        assert_eq!(inputs, vec![table("a"), table("b")], "{sql}");
+    }
+}
+
+#[test]
+fn right_anti_hides_only_its_left_chain() {
+    let sql = "SELECT id, label FROM (SELECT z AS label FROM labels) l,
+               (SELECT x AS id FROM a) d JOIN b USING (id)
+               RIGHT ANTI JOIN c ON b.id = c.id
+               LEFT SEMI JOIN (SELECT y AS id FROM e) f ON c.id = f.id";
+    assert_eq!(
+        edges(sql, "generic"),
+        vec!["id <- c.id", "label <- labels.z"]
     );
 }
