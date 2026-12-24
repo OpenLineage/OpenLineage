@@ -57,8 +57,8 @@ class GlueCatalogTypeHandler extends BaseCatalogTypeHandler {
 
   /**
    * Glue only when the effective impl ends with GlueCatalog and is not S3 Tables federation.
-   * Federation must not get a plain Glue symlink; the S3 Tables handler may not yet claim the
-   * {@code type=glue} form.
+   * Federated S3 Tables configs (including {@code type=glue}) are claimed by {@link
+   * S3TablesCatalogTypeHandler} and must not receive a plain Glue symlink.
    */
   @Override
   boolean matchesCatalogType(Map<String, String> catalogConf) {
