@@ -10,6 +10,7 @@ import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineage.InputDataset;
 import io.openlineage.client.OpenLineage.InputSubsetInputDatasetFacet;
 import io.openlineage.client.OpenLineage.OutputDataset;
+import io.openlineage.client.OpenLineage.OutputSubsetOutputDatasetFacet;
 import io.openlineage.client.dataset.DatasetConfig;
 import java.net.URI;
 import java.util.ArrayList;
@@ -60,6 +61,215 @@ class DatasetReducerTest {
                 .map(OutputDataset::getName)
                 .collect(Collectors.toList()))
         .contains("/tmp/some/path1", "/tmp/some/path2", "/tmp/some/path3");
+  }
+
+  @Test
+  void testWholeDatasetMergedWithPartitionHasNoSubset() {
+    inputs.clear();
+    inputs.add(inputFactory("/data/table"));
+    inputs.add(inputFactory("/data/table/day=1"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(1);
+    assertThat(reduceInputs.get(0).getName()).isEqualTo("/data/table");
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset()).isNull();
+  }
+
+  @Test
+  void testWholeOutputDatasetMergedWithPartitionHasNoSubset() {
+    outputs.clear();
+    outputs.add(outputFactory("/data/table/day=1"));
+    outputs.add(outputFactory("/data/table"));
+
+    List<OutputDataset> reduceOutputs = reducer.reduceOutputs(outputs);
+
+    assertThat(reduceOutputs).hasSize(1);
+    assertThat(reduceOutputs.get(0).getName()).isEqualTo("/data/table");
+    assertThat(reduceOutputs.get(0).getOutputFacets().getAdditionalProperties())
+        .doesNotContainKey("subset");
+  }
+
+  @Test
+  void testExistingInputSubsetIsKeptWhenNothingMerges() {
+    inputs.clear();
+    inputs.add(inputFactoryWithProducerSubset("/data/table"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(1);
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset()).isNotNull();
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset().getInputCondition().getLocations())
+        .containsExactly("/data/table/day=1");
+  }
+
+  @Test
+  void testExistingOutputSubsetIsKeptWhenNothingMerges() {
+    outputs.clear();
+    outputs.add(outputFactoryWithProducerSubset("/data/table"));
+
+    List<OutputDataset> reduceOutputs = reducer.reduceOutputs(outputs);
+
+    assertThat(reduceOutputs).hasSize(1);
+    assertThat(
+            ((OutputSubsetOutputDatasetFacet)
+                    reduceOutputs.get(0).getOutputFacets().getAdditionalProperties().get("subset"))
+                .getOutputCondition()
+                .getLocations())
+        .containsExactly("/data/table/day=1");
+  }
+
+  @Test
+  void testIdenticalProducerInputSubsetKeptWhenWholeMergedWithPartition() {
+    // Merging requires equal facets, so both datasets carry the same producer
+    // subset; only the generated subset is suppressed for a whole dataset.
+    for (List<String> names :
+        List.of(
+            List.of("/data/table", "/data/table/day=2"),
+            List.of("/data/table/day=2", "/data/table"))) {
+      inputs.clear();
+      names.forEach(name -> inputs.add(inputFactoryWithProducerSubset(name)));
+
+      List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+      assertThat(reduceInputs).hasSize(1);
+      assertThat(reduceInputs.get(0).getName()).isEqualTo("/data/table");
+      assertThat(
+              reduceInputs.get(0).getInputFacets().getSubset().getInputCondition().getLocations())
+          .containsExactly("/data/table/day=1");
+    }
+  }
+
+  @Test
+  void testIdenticalProducerOutputSubsetKeptWhenWholeMergedWithPartition() {
+    for (List<String> names :
+        List.of(
+            List.of("/data/table", "/data/table/day=2"),
+            List.of("/data/table/day=2", "/data/table"))) {
+      outputs.clear();
+      names.forEach(name -> outputs.add(outputFactoryWithProducerSubset(name)));
+
+      List<OutputDataset> reduceOutputs = reducer.reduceOutputs(outputs);
+
+      assertThat(reduceOutputs).hasSize(1);
+      assertThat(reduceOutputs.get(0).getName()).isEqualTo("/data/table");
+      assertThat(
+              ((OutputSubsetOutputDatasetFacet)
+                      reduceOutputs
+                          .get(0)
+                          .getOutputFacets()
+                          .getAdditionalProperties()
+                          .get("subset"))
+                  .getOutputCondition()
+                  .getLocations())
+          .containsExactly("/data/table/day=1");
+    }
+  }
+
+  @Test
+  void testIdenticalProducerInputSubsetKeptWhenWholeDatasetsMerge() {
+    inputs.clear();
+    inputs.add(inputFactoryWithProducerSubset("/data/table"));
+    inputs.add(inputFactoryWithProducerSubset("/data/table"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(1);
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset().getInputCondition().getLocations())
+        .containsExactly("/data/table/day=1");
+  }
+
+  @Test
+  void testDifferentProducerInputSubsetsAreNotReduced() {
+    inputs.clear();
+    inputs.add(inputFactoryWithProducerSubset("/data/table"));
+    inputs.add(inputFactoryWithProducerSubset("/data/table/day=2", "/data/table/day=5"));
+
+    assertThat(reducer.reduceInputs(inputs)).hasSize(2);
+  }
+
+  @Test
+  void testDifferentProducerOutputSubsetsAreNotReduced() {
+    outputs.clear();
+    outputs.add(outputFactoryWithProducerSubset("/data/table"));
+    outputs.add(outputFactoryWithProducerSubset("/data/table/day=2", "/data/table/day=5"));
+
+    assertThat(reducer.reduceOutputs(outputs)).hasSize(2);
+  }
+
+  @Test
+  void testGeneratedSubsetReplacesProducerSubsetWhenOnlyPartitionsMerge() {
+    inputs.clear();
+    inputs.add(inputFactoryWithProducerSubset("/data/table/day=2"));
+    inputs.add(inputFactoryWithProducerSubset("/data/table/day=3"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(1);
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset().getInputCondition().getLocations())
+        .containsExactly("/data/table/day=2", "/data/table/day=3");
+  }
+
+  @Test
+  void testWholeDatasetInOtherNamespaceDoesNotSuppressSubset() {
+    inputs.clear();
+    inputs.add(inputFactory("ns1", "/data/table/day=1"));
+    inputs.add(inputFactory("ns2", "/data/table"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(2);
+    assertThat(
+            reduceInputs.stream()
+                .filter(d -> "ns1".equals(d.getNamespace()))
+                .findFirst()
+                .get()
+                .getInputFacets()
+                .getSubset())
+        .isNotNull();
+    assertThat(
+            reduceInputs.stream()
+                .filter(d -> "ns2".equals(d.getNamespace()))
+                .findFirst()
+                .get()
+                .getInputFacets()
+                .getSubset())
+        .isNull();
+  }
+
+  @Test
+  void testPartitionsInOtherNamespaceStillMergeWithEachOther() {
+    inputs.clear();
+    inputs.add(inputFactory("ns1", "/data/table"));
+    inputs.add(inputFactory("ns2", "/data/table/day=1"));
+    inputs.add(inputFactory("ns2", "/data/table/day=2"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(2);
+    assertThat(
+            reduceInputs.stream()
+                .filter(d -> "ns2".equals(d.getNamespace()))
+                .findFirst()
+                .get()
+                .getInputFacets()
+                .getSubset()
+                .getInputCondition()
+                .getLocations())
+        .contains("/data/table/day=1", "/data/table/day=2");
+  }
+
+  @Test
+  void testWholeDatasetInOtherNamespaceDoesNotClaimSubset() {
+    inputs.clear();
+    inputs.add(inputFactory("ns1", "/data/table"));
+    inputs.add(inputFactory("ns2", "/data/table/day=1"));
+    inputs.add(inputFactory("ns2", "/data/table"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(2);
+    assertThat(reduceInputs).allSatisfy(d -> assertThat(d.getInputFacets().getSubset()).isNull());
   }
 
   @Test
@@ -250,11 +460,76 @@ class DatasetReducerTest {
         .build();
   }
 
-  InputDataset inputFactory(String name) {
+  InputDataset inputFactoryWithProducerSubset(String name) {
+    return inputFactoryWithProducerSubset(name, "/data/table/day=1");
+  }
+
+  InputDataset inputFactoryWithProducerSubset(String name, String location) {
     return openLineage
         .newInputDatasetBuilder()
         .name(name)
         .namespace("namespace")
+        .facets(
+            openLineage
+                .newDatasetFacetsBuilder()
+                .schema(openLineage.newSchemaDatasetFacetBuilder().build())
+                .build())
+        .inputFacets(
+            openLineage
+                .newInputDatasetInputFacetsBuilder()
+                .subset(
+                    openLineage
+                        .newInputSubsetInputDatasetFacetBuilder()
+                        .inputCondition(
+                            openLineage
+                                .newLocationSubsetConditionBuilder()
+                                .locations(List.of(location))
+                                .build())
+                        .build())
+                .build())
+        .build();
+  }
+
+  OutputDataset outputFactoryWithProducerSubset(String name) {
+    return outputFactoryWithProducerSubset(name, "/data/table/day=1");
+  }
+
+  OutputDataset outputFactoryWithProducerSubset(String name, String location) {
+    return openLineage
+        .newOutputDatasetBuilder()
+        .name(name)
+        .namespace("namespace")
+        .facets(
+            openLineage
+                .newDatasetFacetsBuilder()
+                .schema(openLineage.newSchemaDatasetFacetBuilder().build())
+                .build())
+        .outputFacets(
+            openLineage
+                .newOutputDatasetOutputFacetsBuilder()
+                .put(
+                    "subset",
+                    openLineage
+                        .newOutputSubsetOutputDatasetFacetBuilder()
+                        .outputCondition(
+                            openLineage
+                                .newLocationSubsetConditionBuilder()
+                                .locations(List.of(location))
+                                .build())
+                        .build())
+                .build())
+        .build();
+  }
+
+  InputDataset inputFactory(String name) {
+    return inputFactory("namespace", name);
+  }
+
+  InputDataset inputFactory(String namespace, String name) {
+    return openLineage
+        .newInputDatasetBuilder()
+        .name(name)
+        .namespace(namespace)
         .facets(
             openLineage
                 .newDatasetFacetsBuilder()
