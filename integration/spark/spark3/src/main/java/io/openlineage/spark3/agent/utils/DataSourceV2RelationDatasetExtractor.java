@@ -55,15 +55,20 @@ public class DataSourceV2RelationDatasetExtractor {
         datasetFactory, context, relation, datasetFactory.createCompositeFacetBuilder(), true);
   }
 
-  public static <D extends OpenLineage.Dataset> List<D> extractIncludingLoadedVersionFacet(
-      DatasetFactory<D> datasetFactory, OpenLineageContext context, DataSourceV2Relation relation) {
-    return extract(
-        datasetFactory,
-        context,
-        relation,
-        datasetFactory.createCompositeFacetBuilder(),
-        true,
-        true);
+  public static List<OpenLineage.InputDataset> extractIncludingLoadedVersionFacet(
+      DatasetFactory<OpenLineage.InputDataset> datasetFactory,
+      OpenLineageContext context,
+      DataSourceV2Relation relation) {
+    return extractIncludingLoadedVersionFacet(
+        datasetFactory, context, relation, datasetFactory.createCompositeFacetBuilder());
+  }
+
+  public static List<OpenLineage.InputDataset> extractIncludingLoadedVersionFacet(
+      DatasetFactory<OpenLineage.InputDataset> datasetFactory,
+      OpenLineageContext context,
+      DataSourceV2Relation relation,
+      DatasetCompositeFacetsBuilder datasetFacetsBuilder) {
+    return extract(datasetFactory, context, relation, datasetFacetsBuilder, true, true);
   }
 
   public static <D extends OpenLineage.Dataset> List<D> extractIncludingVersionFacet(
