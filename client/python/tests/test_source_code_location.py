@@ -346,6 +346,51 @@ class TestGetGitRepoUrl:
         (git_dir / "config").write_text('[remote "origin"]\n\turl = https://gitlab.com/team/project.git\n')
         assert get_git_repo_url(repo_url=None, git_dir=git_dir) == "https://gitlab.com/team/project.git"
 
+    def test_explicit_url_credentials_stripped(self):
+        assert (
+            get_git_repo_url(repo_url="https://x-access-token:secret@github.com/org/repo.git")
+            == "https://github.com/org/repo.git"
+        )
+
+    def test_explicit_url_token_as_username_stripped(self):
+        assert get_git_repo_url(repo_url="https://secret@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+
+    def test_autodetect_url_credentials_stripped(self, tmp_path):
+        git_dir = tmp_path / ".git"
+        git_dir.mkdir()
+        (git_dir / "config").write_text(
+            '[remote "origin"]\n\turl = https://x-access-token:secret@github.com/org/repo.git\n'
+        )
+        assert get_git_repo_url(git_dir=git_dir) == "https://github.com/org/repo.git"
+
+    def test_ssh_url_keeps_username_strips_password(self):
+        assert get_git_repo_url(repo_url="ssh://git:secret@github.com:2222/org/repo.git") == (
+            "ssh://git@github.com:2222/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="ssh://git@github.com/org/repo.git") == (
+            "ssh://git@github.com/org/repo.git"
+        )
+
+    def test_credentials_stripped_preserves_ipv6_port_and_path(self):
+        assert get_git_repo_url(repo_url="https://user:secret@[::1]:8443/repo%2Fname.git") == (
+            "https://[::1]:8443/repo%2Fname.git"
+        )
+
+    def test_credentials_stripped_with_whitespace_and_git_prefix_scheme(self):
+        assert get_git_repo_url(repo_url=" https://secret@github.com/org/repo.git ") == (
+            "https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="git+https://secret@github.com/org/repo.git") == (
+            "git+https://github.com/org/repo.git"
+        )
+
+    def test_at_sign_in_path_is_not_userinfo(self):
+        assert get_git_repo_url(repo_url="https://github.com/org/repo@2x.git") == (
+            "https://github.com/org/repo@2x.git"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Config parsing
@@ -443,6 +488,15 @@ class TestAddSourceCodeLocationFacet:
         assert facet.url == "https://github.com/org/repo"
         assert facet.repoUrl == "https://github.com/org/repo"
 
+    def test_config_url_credentials_stripped_from_facet(self):
+        client = _make_client(repo_url="https://x-access-token:secret@github.com/org/repo.git")
+        event = _make_run_event()
+        with patch("openlineage.client.client._git_dir_from_root", return_value=None):
+            result = client.add_source_code_location_facet(event)
+        facet = result.job.facets["sourceCodeLocation"]
+        assert facet.url == "https://github.com/org/repo.git"
+        assert facet.repoUrl == "https://github.com/org/repo.git"
+
     def test_skips_job_event(self):
         client = _make_client(repo_url="https://github.com/org/repo")
         event = _make_job_event()
@@ -490,6 +544,18 @@ class TestAddSourceCodeLocationFacet:
         with patch("openlineage.client.client._git_dir_from_root", return_value=None):
             result = client.add_source_code_location_facet(event)
         assert result.job.facets["sourceCodeLocation"].url == "git@github.com:org/repo.git"
+
+    def test_autodetected_origin_credentials_stripped_from_facet(self, tmp_path):
+        client = _make_client(repo_url=None)
+        git_dir = _make_fake_git_dir(tmp_path, _FAKE_SHA, branch="main")
+        (git_dir / "config").write_text(
+            '[remote "origin"]\n\turl = https://x-access-token:secret@github.com/org/repo.git\n'
+        )
+        with patch("openlineage.client.client._git_dir_from_root", return_value=git_dir):
+            result = client.add_source_code_location_facet(_make_run_event())
+        facet = result.job.facets["sourceCodeLocation"]
+        assert facet.url == "https://github.com/org/repo.git"
+        assert facet.repoUrl == "https://github.com/org/repo.git"
 
     def test_autodetects_version_branch_tag(self, tmp_path):
         client = _make_client(repo_url="https://github.com/org/repo")

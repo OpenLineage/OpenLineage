@@ -130,16 +130,54 @@ def _find_tag_in_packed_refs(git_dir: Path, head_sha: str) -> str | None:
     return None
 
 
+def strip_url_credentials(url: str) -> str:
+    """Remove credentials embedded in a repo URL.
+
+    CI clones often embed a token in the ``origin`` URL
+    (``https://x-access-token:<token>@github.com/org/repo.git``). The
+    sourceCodeLocation facet only needs the repo identity, so userinfo is
+    dropped for http/https/ftp/ftps URLs (a token may be the username itself).
+    For other schemes (``ssh://git@host/repo.git``) the username is kept
+    and only a password is removed. URLs without a scheme, such as the
+    scp-like ``git@github.com:org/repo.git``, are returned unchanged.
+    Host, port and path are preserved exactly.
+    """
+    url = url.strip()
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        return url
+    # The authority ends at the first path/query/fragment delimiter; an
+    # "@" after that is part of the path, not userinfo.
+    end = len(rest)
+    for delimiter in "/?#":
+        index = rest.find(delimiter)
+        if index != -1:
+            end = min(end, index)
+    netloc, suffix = rest[:end], rest[end:]
+    if "@" not in netloc:
+        return url
+    userinfo, _, host = netloc.rpartition("@")
+    # "git+https" style schemes count as their base scheme.
+    if scheme.lower().rsplit("+", 1)[-1] in ("http", "https", "ftp", "ftps"):
+        netloc = host
+    else:
+        username = userinfo.partition(":")[0]
+        netloc = f"{username}@{host}" if username else host
+    return f"{scheme}://{netloc}{suffix}"
+
+
 def get_git_repo_url(repo_url: str | None = None, git_dir: Path | None = None) -> str | None:
     """Return a repo URL suitable for SourceCodeLocationJobFacet.
 
     If *repo_url* is given it is used directly; otherwise the ``origin``
     remote URL is read from ``.git/config`` via :mod:`configparser`.
     Pass *git_dir* to skip the ``.git`` directory search.
-    Returns ``None`` if no URL can be determined.
+    Embedded credentials are stripped either way (see
+    :func:`strip_url_credentials`). Returns ``None`` if no URL can be
+    determined.
     """
     if repo_url:
-        return repo_url
+        return strip_url_credentials(repo_url)
     if git_dir is None:
         git_dir = _find_git_dir()
     if git_dir is None:
@@ -152,7 +190,7 @@ def get_git_repo_url(repo_url: str | None = None, git_dir: Path | None = None) -
     config = configparser.RawConfigParser(strict=False)
     config.read(config_file)
     url: str | None = config.get('remote "origin"', "url", fallback=None)
-    return url
+    return strip_url_credentials(url) if url else None
 
 
 def get_git_version(git_dir: Path) -> str | None:
