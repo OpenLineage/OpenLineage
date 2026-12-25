@@ -130,7 +130,7 @@ def _find_tag_in_packed_refs(git_dir: Path, head_sha: str) -> str | None:
     return None
 
 
-def strip_url_credentials(url: str, _depth: int = 0) -> str:
+def strip_url_credentials(url: str) -> str:
     """Remove credentials embedded in a repo URL.
 
     CI clones often embed a token in the ``origin`` URL
@@ -141,20 +141,32 @@ def strip_url_credentials(url: str, _depth: int = 0) -> str:
     of the repo identity and only a password is removed. Remote-helper
     prefixes (``https::https://...``) are unwrapped so the underlying
     transport decides, and query/fragment parts are dropped since they
-    can carry a token and are not part of the repo identity. Scp-like
-    URLs (``git@github.com:org/repo.git``) and helper commands
+    can carry a token and are not part of the repo identity; ``file://``
+    URLs keep theirs, as a local path may legitimately contain them.
+    Scp-like URLs (``git@github.com:org/repo.git``) and helper commands
     (``ext::ssh -i key git@host``) are returned unchanged. Host, port
     and path are preserved exactly.
     """
     # URL parsers ignore tab/CR/LF anywhere in the URL, so remove them
     # before looking for the authority.
     url = url.strip().translate({ord(c): None for c in "\t\r\n"})
-    # Remote-helper syntax is "<helper>::<address>"; sanitize the
-    # address recursively when it looks like a URL. A helper command
-    # such as "ext::ssh -i key git@host" is not a URL and is left alone.
-    helper = re.match(r"^([A-Za-z][A-Za-z0-9+._-]*)::(.+)$", url, re.DOTALL)
-    if helper and _depth < 16 and ("://" in helper.group(2) or helper.group(2).startswith("//")):
-        return f"{helper.group(1)}::{strip_url_credentials(helper.group(2), _depth + 1)}"
+    # Remote-helper syntax is "<helper>::<address>". Unwrap helper
+    # prefixes iteratively, with no depth cap, so the
+    # innermost transport always decides. The address must itself start
+    # as a URL (or another helper); a command such as
+    # "ext::ssh -i /keys/https://team/key git@host" merely contains
+    # "://" and is left unchanged.
+    prefixes = ""
+    while True:
+        helper = re.match(r"^([A-Za-z][A-Za-z0-9+._-]*)::(.+)$", url, re.DOTALL)
+        if not helper:
+            break
+        if not re.match(r"^(?:[A-Za-z][A-Za-z0-9+._-]*::|[A-Za-z][A-Za-z0-9+._-]*://|//)", helper.group(2)):
+            # Command-form or scp-like address: not a URL, leave unchanged
+            # even if a command argument contains "://".
+            return prefixes + url
+        prefixes += f"{helper.group(1)}::"
+        url = helper.group(2)
     scheme, sep, rest = url.partition("://")
     if not sep:
         if url.startswith("//"):
@@ -163,14 +175,27 @@ def strip_url_credentials(url: str, _depth: int = 0) -> str:
             # No scheme: scp-like URLs and local paths are unchanged.
             # A colon before the first "/" makes it scp-like, so
             # "user:pass@host/path" is host "user", not credentials.
-            return url
+            return prefixes + url
     if scheme.lower() != "file":
         # curl skips extra slashes after the scheme, so
         # "https:///user:secret@host/repo" still has userinfo in the
         # authority. file:///path is a real empty-authority form.
         rest = rest.lstrip("/")
-    # The authority ends at the first path/query/fragment delimiter; an
-    # "@" after that is part of the path, not userinfo.
+    # A password containing "/", "?" or "#" ends the authority early and pushes the
+    # "@" into the path ("https://user:pa/ss@host/repo"). When the
+    # would-be port is not numeric, treat everything up to that "@" as
+    # userinfo so the secret-shaped fragment is still stripped. A
+    # numeric port with an "@" in the path is ordinary path text.
+    malformed = re.match(r"^([^\s/@?#\[\]]+):([^\s/@?#]+)[/?#]([^@\s]*)@([^/?#\s]+)(.*)$", rest, re.DOTALL)
+    if (
+        malformed
+        and scheme.lower() != "file"
+        and not (malformed.group(2).isascii() and malformed.group(2).isdigit())
+    ):
+        parts = scheme.lower().split("+")
+        keep_user = "ssh" in parts and not {"http", "https", "ftp", "ftps"} & set(parts)
+        user = f"{malformed.group(1)}@" if keep_user else ""
+        rest = f"{user}{malformed.group(4)}{malformed.group(5)}"
     end = len(rest)
     for delimiter in "/?#":
         index = rest.find(delimiter)
@@ -191,7 +216,7 @@ def strip_url_credentials(url: str, _depth: int = 0) -> str:
             netloc = f"{username}@{host}" if username else host
         else:
             netloc = host
-    return f"{scheme}://{netloc}{suffix}" if scheme else f"//{netloc}{suffix}"
+    return prefixes + (f"{scheme}://{netloc}{suffix}" if scheme else f"//{netloc}{suffix}")
 
 
 def get_git_repo_url(repo_url: str | None = None, git_dir: Path | None = None) -> str | None:

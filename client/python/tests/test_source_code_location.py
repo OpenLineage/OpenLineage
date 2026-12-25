@@ -470,6 +470,47 @@ class TestGetGitRepoUrl:
 
     def test_ext_helper_command_unchanged(self):
         assert get_git_repo_url(repo_url="ext::ssh -i key git@github.com") == "ext::ssh -i key git@github.com"
+        # A command argument that merely contains "://" is still a command.
+        command = "ext::ssh -i /keys/https://team/key#blue git@github.com"
+        assert get_git_repo_url(repo_url=command) == command
+
+    def test_deeply_nested_helper_prefixes_keep_transport_rules(self):
+        prefixes = "::".join(f"h{i}" for i in range(20)) + "::"
+        assert get_git_repo_url(repo_url=f"{prefixes}ssh://git:secret@github.com/org/repo.git") == (
+            f"{prefixes}ssh://git@github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url=f"{prefixes}file:///srv/repos/x.git?rev=1#frag") == (
+            f"{prefixes}file:///srv/repos/x.git?rev=1#frag"
+        )
+        assert get_git_repo_url(repo_url=f"{prefixes}https://secret@github.com/org/repo.git") == (
+            f"{prefixes}https://github.com/org/repo.git"
+        )
+
+    def test_malformed_password_with_slash_is_stripped(self):
+        # The "/" ends the authority, so the "@" lands in the path; the
+        # secret-shaped fragment must not survive into the facet.
+        assert get_git_repo_url(repo_url="https://user:pa/ss@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="ssh://git:pa/ss@github.com/org/repo.git") == (
+            "ssh://git@github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https://user:p/a/ss@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https://user:pa?ss@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+        # IPv6 literals and an empty port are not userinfo either.
+        assert get_git_repo_url(repo_url="https://[::1]/repo@2x.git") == "https://[::1]/repo@2x.git"
+        assert get_git_repo_url(repo_url="ssh://[::1]/repo@2x.git") == "ssh://[::1]/repo@2x.git"
+        assert (
+            get_git_repo_url(repo_url="https://github.com:/repo@2x.git") == "https://github.com:/repo@2x.git"
+        )
+        # A numeric port with an "@" in the path is not userinfo.
+        assert get_git_repo_url(repo_url="https://github.com:8443/org/repo@2x.git") == (
+            "https://github.com:8443/org/repo@2x.git"
+        )
 
     def test_at_sign_in_path_is_not_userinfo(self):
         assert get_git_repo_url(repo_url="https://github.com/org/repo@2x.git") == (
