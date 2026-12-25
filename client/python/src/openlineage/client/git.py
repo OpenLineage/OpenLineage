@@ -130,22 +130,45 @@ def _find_tag_in_packed_refs(git_dir: Path, head_sha: str) -> str | None:
     return None
 
 
-def strip_url_credentials(url: str) -> str:
+def strip_url_credentials(url: str, _depth: int = 0) -> str:
     """Remove credentials embedded in a repo URL.
 
     CI clones often embed a token in the ``origin`` URL
     (``https://x-access-token:<token>@github.com/org/repo.git``). The
     sourceCodeLocation facet only needs the repo identity, so userinfo is
-    dropped for http/https/ftp/ftps URLs (a token may be the username itself).
-    For other schemes (``ssh://git@host/repo.git``) the username is kept
-    and only a password is removed. URLs without a scheme, such as the
-    scp-like ``git@github.com:org/repo.git``, are returned unchanged.
-    Host, port and path are preserved exactly.
+    dropped for every scheme except ssh (a token may be the username
+    itself); for ssh (``ssh://git@host/repo.git``) the username is part
+    of the repo identity and only a password is removed. Remote-helper
+    prefixes (``https::https://...``) are unwrapped so the underlying
+    transport decides, and query/fragment parts are dropped since they
+    can carry a token and are not part of the repo identity. Scp-like
+    URLs (``git@github.com:org/repo.git``) and helper commands
+    (``ext::ssh -i key git@host``) are returned unchanged. Host, port
+    and path are preserved exactly.
     """
-    url = url.strip()
+    # URL parsers ignore tab/CR/LF anywhere in the URL, so remove them
+    # before looking for the authority.
+    url = url.strip().translate({ord(c): None for c in "\t\r\n"})
+    # Remote-helper syntax is "<helper>::<address>"; sanitize the
+    # address recursively when it looks like a URL. A helper command
+    # such as "ext::ssh -i key git@host" is not a URL and is left alone.
+    helper = re.match(r"^([A-Za-z][A-Za-z0-9+._-]*)::(.+)$", url, re.DOTALL)
+    if helper and _depth < 16 and ("://" in helper.group(2) or helper.group(2).startswith("//")):
+        return f"{helper.group(1)}::{strip_url_credentials(helper.group(2), _depth + 1)}"
     scheme, sep, rest = url.partition("://")
     if not sep:
-        return url
+        if url.startswith("//"):
+            scheme, rest = "", url[2:]
+        else:
+            # No scheme: scp-like URLs and local paths are unchanged.
+            # A colon before the first "/" makes it scp-like, so
+            # "user:pass@host/path" is host "user", not credentials.
+            return url
+    if scheme.lower() != "file":
+        # curl skips extra slashes after the scheme, so
+        # "https:///user:secret@host/repo" still has userinfo in the
+        # authority. file:///path is a real empty-authority form.
+        rest = rest.lstrip("/")
     # The authority ends at the first path/query/fragment delimiter; an
     # "@" after that is part of the path, not userinfo.
     end = len(rest)
@@ -154,18 +177,21 @@ def strip_url_credentials(url: str) -> str:
         if index != -1:
             end = min(end, index)
     netloc, suffix = rest[:end], rest[end:]
-    if "@" not in netloc:
-        return url
-    userinfo, _, host = netloc.rpartition("@")
-    # "git+https" style schemes and remote-helper prefixes such as
-    # "https::https" count as their underlying transport scheme.
-    transport = scheme.lower().rsplit("::", 1)[-1].rsplit("+", 1)[-1]
-    if transport in ("http", "https", "ftp", "ftps"):
-        netloc = host
-    else:
-        username = userinfo.partition(":")[0]
-        netloc = f"{username}@{host}" if username else host
-    return f"{scheme}://{netloc}{suffix}"
+    # Query and fragment are not part of the repo identity and can
+    # carry a token (``?access_token=...``), so drop them.
+    if scheme.lower() != "file":
+        suffix = suffix.split("?", 1)[0].split("#", 1)[0]
+    if "@" in netloc:
+        userinfo, _, host = netloc.rpartition("@")
+        # "git+ssh" style schemes count as their parts; only a pure ssh
+        # transport keeps the username.
+        parts = scheme.lower().split("+")
+        if "ssh" in parts and not {"http", "https", "ftp", "ftps"} & set(parts):
+            username = userinfo.partition(":")[0]
+            netloc = f"{username}@{host}" if username else host
+        else:
+            netloc = host
+    return f"{scheme}://{netloc}{suffix}" if scheme else f"//{netloc}{suffix}"
 
 
 def get_git_repo_url(repo_url: str | None = None, git_dir: Path | None = None) -> str | None:
