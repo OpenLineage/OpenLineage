@@ -1,0 +1,131 @@
+---
+title: Prefect Orchestration Framework Joins OpenLineage Producers
+date: 2026-12-24
+authors: [Robinson]
+description: Introducing openlineage-prefect.
+---
+Prefect, the widely adopted, Python-first workflow orchestration framework, has joined the ecosystem.
+
+<!--truncate-->
+
+With the release of [openlineage-prefect](https://pypi.org/project/openlineage-prefect/), [Prefect](https://github.com/prefecthq/prefect) users can collect information about flow- and task-level run events in OpenLineage-compatible consumers.
+
+### Overview
+
+Eschewing DAGs, Prefect abstracts away much of the code and configuration often required by orchestrators. Developers can leverage decorators to transform arbitrary Python functions into workflows.
+
+This Python-first design makes the OpenLineage Python client an obvious choice for implementation. The client simplifies the process of adapting information to the OpenLineage spec.
+
+The integration not only leverages the client but also takes advantage of Prefect's event-driven design. Workflows can be triggered by external events or via a native API.
+
+### The Approach
+
+The [integration](https://github.com/OpenLineage/OpenLineage/blob/main/integration/prefect) utilizes the Prefect API, along with Prefect Event Clients, a built-in event subscriber, and pre-built event filters, to listen for and collect events logged as flows and tasks run.
+
+OpenLineage-compatible consumers receive event times identical to those logged by Prefect. Mapping the Prefect run states to OpenLineage states is also straightforward. The Prefect `Running` event type maps neatly to the OpenLineage `RunState.START` type, for example.
+
+Handling job names is more complicated, but only slightly. Idempotent job names are preferred for analytics use cases. In the case of Prefect tasks, this necessitates modifying the unique run names logged by the worker. (Note: this behavior is configurable in cases when preserving the unique run names is preferred.) 
+
+Prefect Assets could provide dataset information, but this feature is gated in Prefect Cloud. To support OpenLineage Datasets, the integration looks for specific strings in `description` values of Prefect Artifacts. To attach datasets to runs, the user must construct Artifacts within taskflow functions. This is the only case where code modification is required. For example: 
+
+```py
+firm_customers_table = [{"database_uri":"duckdb:///company_customers_db", "table":"firm_customers"}]
+create_table_artifact(
+    key="load-firm-customers",
+    table=firm_customers_table,
+    description="ol-dataset_output"
+)
+```
+
+Basic run information is supplemented using OpenLineage facets, including a new custom facet for deployment information:
+
+- **`PrefectDeploymentRunFacet`** adds deployment information to tasks.
+- **`ParentRunFacet`** uses flow events to add parents to tasks.
+- **`NominalTimeRunFacet`** uses `expected_start_time` datetimes in tasks.
+- **`ProcessingEngineRunFacet`** adds the Prefect version to job runs.
+- **`ErrorMessageRunFacet`** captures Prefect error messages from failed run metadata.
+
+### Cache Layers
+
+Caching is employed to improve performance and suppress replayed events. There are three cache layers, with one persisting across restarts:
+
+- **Persistent SQLite for processed event IDs**: The listener checks each relevant event ID before queueing it, skipping IDs already being processed or found in the cache. It records an ID after the event handler completes without raising; failed processing is not recorded, so a replay can be retried. The cache retains up to 10,000 IDs, refreshing an ID’s position when it is seen again and evicting the oldest entries when full. This helps suppress Prefect’s replayed events, but it is not an exactly-once delivery guarantee: entries can be evicted, and downstream transport behavior still matters. See `_is_duplicate_event` and `_record_processed_event` and [event queue processing](https://github.com/openlineage/OpenLineage/blob/main/integration/prefect/src/openlineage_prefect/prefect_adapter/listener.py#L215).
+- **In-memory for flow and deployment information**: The listener reuses deployment and flow information while processing related flow/task events. The deployment cache is bounded to 128 flow runs using LRU eviction; evicting a deployment entry also removes its cached flow info. Terminal flow events clear that run’s metadata. These caches are lost when the listener process exits. See [cache initialization and eviction](https://github.com/openlineage/OpenLineage/blob/main/integration/prefect/src/openlineage_prefect/prefect_adapter/listener.py#L69).
+- **In-memory for flow run state**: Up to 10,000 flow-run states are kept in LRU order. The listener uses them to ignore stale or repeated state transitions—for example, events with an older run count or events arriving after a terminal state. This state also resets on restart. See [state normalization and recording](https://github.com/openlineage/OpenLineage/blob/main/integration/prefect/src/openlineage_prefect/prefect_adapter/listener.py#L96).
+
+### Challenges and Solutions
+
+#### Run States
+
+Initially, we tried mapping Prefect state names to OpenLineage run states. Prefect types and names have a one-to-many relationship, and Prefect supports custom state names. In the cases of names we hadn't accounted for (like `TimedOut` and `Cached`) and custom names, runs were left hanging in `START`. The solution: instead of mapping names to OpenLineage run states, we now map according to the canonical state types:
+
+```py
+def convert_prefect_state_to_ol_state(self, prefect_state: str) -> RunState:
+    """Converts a Prefect state to an OpenLineage RunState."""
+    state_mapping = {
+        "running": RunState.START,
+        "completed": RunState.COMPLETE,
+        "cancelled": RunState.ABORT,
+        "failed": RunState.FAIL,
+        "crashed": RunState.FAIL,
+    }
+    return state_mapping[prefect_state.lower()]
+```
+
+An unintended consequence of this decision was that we lost retries. Because we were mapping the `Running` type to OpenLineage `START` and Prefect retries have the state type `Running`, they triggered duplicate OpenLineage `START` events. The solution: in this case, we use the Prefect `state-name` in conjunction with `state-type`:
+
+```py
+if prefect_state == "running" and event.resource.get("prefect.state-name") != "Running":
+    event_state = RunState.RUNNING
+```
+
+#### Event Subscriber Behavior
+
+Prefect's event subscriber retries only certain connection errors, excluding DNS failures. Errors of this type ended the listener process during testing. To solve this, we implemented automatic resubscription after both subscriber errors and clean stream closures, with exponential backoff from 1 to 60 seconds. Backoff resets after a connection stays up for 5 minutes. The worker queues and persistent event-ID cache are retained across reconnects.
+
+Prefect's event subscriber queue has a 256-event cap and, when full, drops events without a warning. Under load testing, whole runs were missed when the number of instant tasks exceeded 300. When 4002 events were expected (from 2000 tasks), only 2781 were delivered. The solution we found was to read the subscriber into an internal `asyncio.Queue` in one task and process from that queue with worker tasks. The websocket now drains at network speed. Per-run ordering is preserved by routing each flow run to the same worker. 
+
+### Usage Notes
+
+By design, minimal configuration or code modification is required. Code changes are needed only to utilize OpenLineage Datasets.
+
+To configure the integration, define a namespace, Prefect API URL, and transport consisting of a type, URL, and endpoint. All can be supplied using environment variables:
+
+```sh
+export OPENLINEAGE_NAMESPACE="prefect_test" &&
+export OPENLINEAGE__TRANSPORT__TYPE="async_http" &&
+export OPENLINEAGE__TRANSPORT__URL="http://lineageconsumer.com:5000" &&
+export OPENLINEAGE__TRANSPORT__ENDPOINT="/api/v1/lineage" &&
+export PREFECT_API_URL="http://prefecthost.com:4200/api"
+```
+
+If no namespace is provided, it falls back to `default`. The integration also looks for the namespace in `prefect.yaml`:
+
+```yaml
+work_pool:
+    name: example
+    work_queue_name:
+    job_variables:
+      env:
+        OPENLINEAGE_NAMESPACE: prefect_test
+```
+
+For more details of OpenLineage transport options and how to configure them, consult the [OpenLineage Python Client Documentation](https://openlineage.io/docs/client/python/).
+
+Execution is as simple as installing the package and running the listener as a module in its own process:
+
+```sh
+python -m openlineage_prefect.prefect_adapter.listener
+```
+
+For more details and a quickstart guide, consult the integration [README](https://github.com/OpenLineage/OpenLineage/blob/main/integration/prefect/README.md).
+
+Once you have completed the quickstart, your `load_customers` task run event should look like this in your Marquez instance:
+
+![Prefect Run Event in Marquez](./prefect_scrnsht_marquez.png)
+
+### How to Contribute
+
+Try out the integration with your production workflows and let us know how it performs. You can reach out in the [OpenLineage Slack](https://join.slack.com/t/openlineage/shared_invite/zt-3arpql6lg-Nt~hicnDsnDY_GK_LEX06w) or open issues in [GitHub](https://github.com/OpenLineage/openlineage).
+
+The integration is experimental and in active development. Contributions are welcome.
