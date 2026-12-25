@@ -512,6 +512,73 @@ class TestGetGitRepoUrl:
             "https://github.com:8443/org/repo@2x.git"
         )
 
+    def test_plus_signed_port_is_not_malformed_userinfo(self):
+        # git/OpenSSH accept "+22" as a port; it is not a password.
+        assert get_git_repo_url(repo_url="ssh://github.com:+22/org/repo@2x.git") == (
+            "ssh://github.com:+22/org/repo@2x.git"
+        )
+        assert get_git_repo_url(repo_url="https://github.com:+8443/org/repo@2x.git") == (
+            "https://github.com:+8443/org/repo@2x.git"
+        )
+
+    def test_scp_like_with_url_in_path_unchanged(self):
+        url = "git@github.com:org/https://token@subdir/repo.git"
+        assert get_git_repo_url(repo_url=url) == url
+
+    def test_scheme_charset_and_empty_scheme(self):
+        assert get_git_repo_url(repo_url="my_scheme://secret@github.com/org/repo.git") == (
+            "my_scheme://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="://secret@github.com/org/repo.git") == ("//github.com/org/repo.git")
+        assert get_git_repo_url(repo_url="//secret@github.com/org/repo.git") == ("//github.com/org/repo.git")
+        assert get_git_repo_url(repo_url="helper::://secret@github.com/org/repo.git") == (
+            "helper:://github.com/org/repo.git"
+        )
+
+    def test_malformed_recovery_boundaries(self):
+        # "@" in query/fragment is not the recovery host separator.
+        assert get_git_repo_url(repo_url="https://github.com:notes/repo?email=a@b.example") == (
+            "https://github.com:notes/repo"
+        )
+        assert get_git_repo_url(repo_url="https://user:pa#ss@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+        # Extra slashes, port and query on the reconstructed authority.
+        assert get_git_repo_url(repo_url="https:///user:pa/ss@github.com:8443/org/repo.git?token=x") == (
+            "https://github.com:8443/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https://user[name:pa/ss@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+
+    def test_malformed_recovery_empty_user_bracket_and_layers(self):
+        assert get_git_repo_url(repo_url="https://:pa/ss@github.com/repo.git") == (
+            "https://github.com/repo.git"
+        )
+        assert get_git_repo_url(repo_url="ssh://:pa/ss@github.com/repo.git") == ("ssh://github.com/repo.git")
+        assert get_git_repo_url(repo_url="https://[user:pa/ss@github.com/repo.git") == (
+            "https://github.com/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https://[::1]:notes/repo@2x.git") == (
+            "https://[::1]:notes/repo@2x.git"
+        )
+        assert get_git_repo_url(repo_url="https://user:pa/ss@user2:pb/tt@github.com/repo.git") == (
+            "https://github.com/repo.git"
+        )
+        layers = "u:p/a@" * 5000
+        assert get_git_repo_url(repo_url=f"https://{layers}github.com/repo.git") == (
+            "https://github.com/repo.git"
+        )
+
+    def test_colon_and_helper_heavy_inputs(self):
+        assert get_git_repo_url(repo_url="https://" + ":" * 50000 + "/repo@2x.git") == (
+            "https://" + ":" * 50000 + "/repo@2x.git"
+        )
+        prefixes = "a::" * 20000
+        assert get_git_repo_url(repo_url=f"{prefixes}https://secret@github.com/org/repo.git") == (
+            f"{prefixes}https://github.com/org/repo.git"
+        )
+
     def test_at_sign_in_path_is_not_userinfo(self):
         assert get_git_repo_url(repo_url="https://github.com/org/repo@2x.git") == (
             "https://github.com/org/repo@2x.git"
