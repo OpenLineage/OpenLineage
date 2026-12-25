@@ -157,8 +157,10 @@ def strip_url_credentials(url: str) -> str:
     if "@" not in netloc:
         return url
     userinfo, _, host = netloc.rpartition("@")
-    # "git+https" style schemes count as their base scheme.
-    if scheme.lower().rsplit("+", 1)[-1] in ("http", "https", "ftp", "ftps"):
+    # "git+https" style schemes and remote-helper prefixes such as
+    # "https::https" count as their underlying transport scheme.
+    transport = scheme.lower().rsplit("::", 1)[-1].rsplit("+", 1)[-1]
+    if transport in ("http", "https", "ftp", "ftps"):
         netloc = host
     else:
         username = userinfo.partition(":")[0]

@@ -386,6 +386,11 @@ class TestGetGitRepoUrl:
             "git+https://github.com/org/repo.git"
         )
 
+    def test_credentials_stripped_with_remote_helper_prefix(self):
+        assert get_git_repo_url(repo_url="https::https://secret@github.com:8443/org/repo.git") == (
+            "https::https://github.com:8443/org/repo.git"
+        )
+
     def test_at_sign_in_path_is_not_userinfo(self):
         assert get_git_repo_url(repo_url="https://github.com/org/repo@2x.git") == (
             "https://github.com/org/repo@2x.git"
