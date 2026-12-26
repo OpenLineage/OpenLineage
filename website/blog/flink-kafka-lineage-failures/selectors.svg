@@ -1,0 +1,11 @@
+<!-- Copyright 2018-2026 contributors to the OpenLineage project
+     SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="864" height="224" viewBox="0 0 864 224">
+<title>Fixed topic selector lookup by Flink Kafka connector version</title>
+<defs><marker id="end" markerWidth="6" markerHeight="6" refX="4" refY="3" orient="auto"><path d="M0 0L5 3 0 6Z" fill="#386588"/></marker></defs>
+<rect width="864" height="224" rx="14" fill="#f7f9fc"/>
+<g text-anchor="middle" font-family="Arial, sans-serif" font-size="20" font-weight="600" fill="#142e49">
+<text x="54" y="69">3.3</text><rect x="105" y="34" width="142" height="56" rx="9" fill="#e2eaf5"/><text x="176" y="69">Serializer</text><path d="M247 62H284" stroke="#386588" stroke-width="3" marker-end="url(#end)"/><rect x="291" y="34" width="246" height="56" rx="9" fill="#ffe6c1"/><text x="414" y="69">CachingTopicSelector</text><path d="M537 62H573" stroke="#386588" stroke-width="3" marker-end="url(#end)"/><rect x="580" y="34" width="262" height="56" rx="9" fill="#c6f1e4"/><text x="711" y="69">ConstantTopicSelector</text>
+<text x="54" y="169">3.4</text><rect x="105" y="134" width="142" height="56" rx="9" fill="#e2eaf5"/><text x="176" y="169">Serializer</text><path d="M247 162H573" stroke="#386588" stroke-width="3" marker-end="url(#end)"/><rect x="580" y="134" width="262" height="56" rx="9" fill="#c6f1e4"/><text x="711" y="169">ConstantTopicSelector</text>
+</g>
+</svg>
