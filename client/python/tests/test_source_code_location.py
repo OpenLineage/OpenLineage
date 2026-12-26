@@ -520,6 +520,10 @@ class TestGetGitRepoUrl:
         assert get_git_repo_url(repo_url="https://github.com:+8443/org/repo@2x.git") == (
             "https://github.com:+8443/org/repo@2x.git"
         )
+        # A bare "+" is not a port; it is a malformed password.
+        assert get_git_repo_url(repo_url="https://user:+/secret@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
 
     def test_scp_like_with_url_in_path_unchanged(self):
         url = "git@github.com:org/https://token@subdir/repo.git"
@@ -542,6 +546,13 @@ class TestGetGitRepoUrl:
         )
         assert get_git_repo_url(repo_url="https://user:pa#ss@github.com/org/repo.git") == (
             "https://github.com/org/repo.git"
+        )
+        # "?" / "#" inside the password, with a path after the "@".
+        assert get_git_repo_url(repo_url="https://secret-token:pa/ss?word@github.com/repo.git") == (
+            "https://github.com/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https://secret:pa/ss#frag@github.com/repo.git") == (
+            "https://github.com/repo.git"
         )
         # Extra slashes, port and query on the reconstructed authority.
         assert get_git_repo_url(repo_url="https:///user:pa/ss@github.com:8443/org/repo.git?token=x") == (

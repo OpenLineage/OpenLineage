@@ -145,6 +145,7 @@ def _is_port(text: str) -> bool:
     optional leading ``+`` (git/OpenSSH accept ``+22``)."""
     if text.startswith("+"):
         text = text[1:]
+        return bool(text) and text.isascii() and text.isdigit()
     return text == "" or (text.isascii() and text.isdigit())
 
 
@@ -231,10 +232,14 @@ def strip_url_credentials(url: str) -> str:
     if scheme.lower() != "file":
         base = 0
         recovered_user = None
+        # Cache each delimiter's next index; re-finding from base on
+        # every layer rescans the tail when a delimiter is absent.
+        next_delimiter = {delimiter: rest.find(delimiter) for delimiter in "/?#"}
         while True:
             end = len(rest)
-            for delimiter in "/?#":
-                index = rest.find(delimiter, base)
+            for delimiter, index in next_delimiter.items():
+                if index != -1 and index < base:
+                    index = next_delimiter[delimiter] = rest.find(delimiter, base)
                 if index != -1:
                     end = min(end, index)
             netloc = rest[base:end]
@@ -252,8 +257,20 @@ def strip_url_credentials(url: str) -> str:
             if at <= end:
                 break
             segment = rest[end + 1 : at]
-            if "?" in segment or "#" in segment or any(c.isspace() for c in rest[end:at]):
+            if any(c.isspace() for c in rest[end:at]):
                 break
+            if "?" in segment or "#" in segment:
+                # A "?" / "#" inside the password also blocks recovery
+                # unless a path follows the "@" ("...pa/ss?word@host/repo"
+                # is userinfo; ".../repo?email=a@b.example" is not).
+                slash = rest.find("/", at + 1)
+                if (
+                    slash == -1
+                    or rest.find("?", at + 1, slash) != -1
+                    or rest.find("#", at + 1, slash) != -1
+                    or any(c.isspace() for c in rest[at + 1 : slash])
+                ):
+                    break
             if recovered_user is None:
                 recovered_user = user
             base = at + 1
