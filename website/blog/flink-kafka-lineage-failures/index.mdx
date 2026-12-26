@@ -1,0 +1,96 @@
+---
+title: When Your Data Pipeline Succeeds but Your Lineage Fails — Lessons from Kafka and Flink
+date: 2026-12-26
+authors: [Aggarwal]
+description: Diagnose a missing Kafka sink or a missing START event in Flink 1.x and test both before a connector upgrade.
+---
+{/* Copyright 2018-2026 contributors to the OpenLineage project
+    SPDX-License-Identifier: Apache-2.0 */}
+
+A consumer reads a freshly scored order from `orders_scored`. The Flink job that wrote it is healthy. Yet the lineage graph shows no producer for the topic. Where would you look first?
+
+I’d start with one question: **Did the collector receive a START event for this run?** Two bugs reported in the Flink 1.x integration show why the answer matters. In one case the event arrives without the Kafka output. In the other, looking up an optional schema can prevent the whole event from being emitted.
+
+<!--truncate-->
+
+## Trace one run
+
+Consider a job that reads strings from `orders`, scores them and writes to a fixed topic called `orders_scored`. A consumer can verify the data path. To verify the lineage path, capture the events for the same job and run ID at the collector, before a catalog processes them.
+
+![Kafka sends orders through a Flink job to orders_scored. The OpenLineage listener separately sends a START event to a collector.](./paths.svg)
+
+Here are two **illustrative projections** of the START event, reduced to the fields we need. The first shows the sink failure. The second shows the expected result with the proposed fix. These are examples, not captured payloads.
+
+```json
+{"eventType":"START","inputs":[{"name":"orders"}],"outputs":[]}
+```
+
+```json
+{"eventType":"START","inputs":[{"name":"orders"}],"outputs":[{"name":"orders_scored"}]}
+```
+
+If both datasets are present in the raw event, check how the catalog matches namespaces and names before changing the connector. If there’s no START event, an empty output list would be a misleading diagnosis. There’s no event to inspect.
+
+## The event arrived but the sink is missing
+
+[Issue #5310](https://github.com/OpenLineage/OpenLineage/issues/5310) concerns a fixed Kafka topic configured through the same builder call across two versions of the Flink Kafka connector:
+
+```java
+.setTopic("orders_scored")
+```
+
+The public call stayed the same. The object that the OpenLineage Kafka sink wrapper inspected changed.
+
+![In connector 3.3 the serializer holds a caching selector around a constant selector. In 3.4 the serializer holds the constant selector directly.](./selectors.svg)
+
+With connector 3.3, reading the serializer’s `topicSelector` field returned a `CachingTopicSelector`. Reading its own `topicSelector` field reached the constant selector. With 3.4, the first lookup already reached the constant selector. The second lookup returned an empty Java `Optional`, and calling `get()` on it threw `NoSuchElementException`.
+
+[PR #5325](https://github.com/OpenLineage/OpenLineage/pull/5325) proposes keeping the first selector when there’s no inner one. Here’s the key operation from the patch:
+
+```java
+WrapperUtils.<Function<?, ?>>getFieldValue(selector.getClass(), selector, "topicSelector")
+    .orElse(selector);
+```
+
+The useful regression test starts at the public builder. A mock that always supplies a nested selector could stay green across the upgrade while the real serializer changes underneath it. Keep the small tests for both shapes and also build a sink with `setTopic` against the connector version you plan to ship. Assert that the wrapper returns `orders_scored`. That expectation applies to a fixed topic. A selector that routes each record dynamically needs a different test.
+
+## No START event reached the collector
+
+First check that the listener is enabled, the transport can reach the collector and you’re looking at the right run. Then look in the Flink logs for this error from [issue #5311](https://github.com/OpenLineage/OpenLineage/issues/5311):
+
+```text
+java.lang.NoClassDefFoundError: org/apache/flink/formats/avro/AvroDeserializationSchema
+```
+
+Why would a job using `SimpleStringSchema` need Avro? While collecting schema metadata, the source wrapper evaluates an `instanceof` expression. The JVM may need to resolve the class on the right side even when the object on the left is a string deserializer. Having `org.apache.avro.Schema` available doesn’t establish that the separate Flink Avro format module is installed.
+
+[PR #5326](https://github.com/OpenLineage/OpenLineage/pull/5326) proposes checking that both Flink Avro deserializer classes are available before evaluating those type checks. This leaves the Protobuf path available. For this plain string source, the expected result is an input named `orders` with no schema facet. The topic identity is still useful on its own.
+
+To reproduce the classpath condition in a test, hide the Flink Avro package and reload the visitor, wrapper and class utility through that class loader. Otherwise the parent loader may have already resolved the classes. Assert both the input identity and the absence of the schema facet. A test that checks only for an exception could pass even if the visitor silently dropped the input.
+
+## Check a candidate deployment
+
+I reran isolated Java harnesses with stand-ins for some dependencies. The original sink lookup failed on the direct selector and the source lookup failed on the missing Avro class. With the proposed changes, both selector shapes returned the expected topic and the string source retained its input without a schema. Those checks cover the lookup logic. A deployment test still needs to exercise the listener and transport together.
+
+For a canary, use a fresh run ID and send a record with a unique marker. Confirm the marker reaches the output topic. Save the collector’s decoded events as newline-delimited JSON. For this single-source, single-sink job, the following check uses the expected Kafka namespace from your environment and tests both datasets on the **same** START event:
+
+```bash
+jq -es --arg run "$RUN_ID" --arg ns "$KAFKA_NAMESPACE" '
+  def topic($name): .namespace == $ns and .name == $name;
+  any(.[];
+    .run.runId == $run and .eventType == "START" and
+    any(.inputs[]?; topic("orders")) and
+    any(.outputs[]?; topic("orders_scored"))
+  )
+' events.ndjson
+```
+
+Run the check on a bounded capture after allowing time for delivery. With `-e`, a false result gives a nonzero exit status. Keep the raw events so you can distinguish a missing START from an incomplete one.
+
+Before rolling out an upgrade:
+
+- Run the fixed-topic test on the current and candidate Kafka connectors.
+- Test a string source with the production classpath, including a run without `flink-avro` if that’s how you deploy it.
+- Verify record delivery and the START event independently. If the event is complete, trace it through catalog ingestion.
+
+A successful write answers “Did this order arrive?” Checking the event for that same run answers the question an engineer investigating the order tomorrow will ask: “Which job produced it?”

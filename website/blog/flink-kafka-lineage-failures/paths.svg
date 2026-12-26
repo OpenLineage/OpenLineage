@@ -1,0 +1,10 @@
+<!-- Copyright 2018-2026 contributors to the OpenLineage project
+     SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="864" height="224" viewBox="0 0 864 224">
+<title>Data delivery and lineage delivery</title>
+<defs><marker id="end" markerWidth="6" markerHeight="6" refX="4" refY="3" orient="auto"><path d="M0 0L5 3 0 6Z" fill="#386588"/></marker></defs>
+<rect width="864" height="224" rx="14" fill="#f7f9fc"/>
+<g text-anchor="middle" font-family="Arial, sans-serif" font-size="20" font-weight="600" fill="#142e49">
+<rect x="26" y="32" width="215" height="56" rx="9" fill="#e2eaf5"/><text x="133.5" y="67">orders</text><path d="M241 60H302" stroke="#386588" stroke-width="3" marker-end="url(#end)"/><rect x="309" y="32" width="246" height="56" rx="9" fill="#c6f1e4"/><text x="432" y="67">Flink scoring job</text><path d="M555 60H616" stroke="#386588" stroke-width="3" marker-end="url(#end)"/><rect x="623" y="32" width="215" height="56" rx="9" fill="#e2eaf5"/><text x="730.5" y="67">orders_scored</text><path d="M432 88V131" stroke="#386588" stroke-width="3" stroke-dasharray="5 4" marker-end="url(#end)"/><rect x="309" y="137" width="246" height="56" rx="9" fill="#e2eaf5"/><text x="432" y="172">OpenLineage listener</text><path d="M555 165H660" stroke="#386588" stroke-width="3" marker-end="url(#end)"/><text x="611" y="151" font-size="16">START</text><rect x="667" y="137" width="171" height="56" rx="9" fill="#c6f1e4"/><text x="752.5" y="172">Collector</text><text x="133" y="172" fill="#386588">Lineage delivery</text>
+</g>
+</svg>
