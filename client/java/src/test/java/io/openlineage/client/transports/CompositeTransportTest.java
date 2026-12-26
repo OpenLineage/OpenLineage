@@ -175,6 +175,48 @@ class CompositeTransportTest {
   }
 
   @Test
+  void testEmitPartialFailureContinueOnFailureTrueWithoutThreadPool() {
+    try (MockedStatic<TransportResolver> mockedStatic = mockTransportResolver()) {
+      CompositeConfig sequentialConfig =
+          CompositeConfig.createFromTransportConfigs(compositeConfig.getTransports(), true, false);
+      CompositeTransport compositeTransport = new CompositeTransport(sequentialConfig);
+      doThrow(new RuntimeException("FakeTransportA failed"))
+          .when(fakeTransportA)
+          .emit(any(OpenLineage.RunEvent.class));
+
+      OpenLineage.RunEvent event = runEvent();
+
+      assertDoesNotThrow(() -> compositeTransport.emit(event));
+
+      assertTrue(fakeTransportB.isEmitted()); // FakeTransportB should still emit
+      verify(fakeTransportA, times(1)).emit(event);
+      verify(fakeTransportB, times(1)).emit(event);
+    }
+  }
+
+  @Test
+  void testEmitAllFailureContinueOnFailureTrueWithoutThreadPool() {
+    try (MockedStatic<TransportResolver> mockedStatic = mockTransportResolver()) {
+      CompositeConfig sequentialConfig =
+          CompositeConfig.createFromTransportConfigs(compositeConfig.getTransports(), true, false);
+      CompositeTransport compositeTransport = new CompositeTransport(sequentialConfig);
+      doThrow(new RuntimeException("FakeTransportA failed"))
+          .when(fakeTransportA)
+          .emit(any(OpenLineage.RunEvent.class));
+      doThrow(new RuntimeException("FakeTransportB failed"))
+          .when(fakeTransportB)
+          .emit(any(OpenLineage.RunEvent.class));
+
+      OpenLineage.RunEvent event = runEvent();
+
+      assertDoesNotThrow(() -> compositeTransport.emit(event));
+
+      verify(fakeTransportA, times(1)).emit(event);
+      verify(fakeTransportB, times(1)).emit(event);
+    }
+  }
+
+  @Test
   void testEmitPartialFailureContinueOnFailureFalse() {
     try (MockedStatic<TransportResolver> mockedStatic = mockTransportResolver()) {
       CompositeConfig configWithFailFast =
