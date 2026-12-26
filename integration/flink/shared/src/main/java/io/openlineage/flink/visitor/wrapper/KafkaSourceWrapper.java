@@ -8,6 +8,7 @@ package io.openlineage.flink.visitor.wrapper;
 import io.openlineage.client.OpenLineage.SchemaDatasetFacet;
 import io.openlineage.flink.api.OpenLineageContext;
 import io.openlineage.flink.utils.AvroSchemaUtils;
+import io.openlineage.flink.utils.ClassUtils;
 import io.openlineage.flink.utils.ProtobufUtils;
 import java.lang.reflect.Field;
 import java.util.Collections;
@@ -151,14 +152,11 @@ public class KafkaSourceWrapper {
   }
 
   private Optional<SchemaDatasetFacet> convert(DeserializationSchema schema) {
-    if (schema instanceof AvroDeserializationSchema) {
-      AvroDeserializationSchema avroDeserializationSchema = (AvroDeserializationSchema) schema;
-      return convert(avroDeserializationSchema.getProducedType());
-    } else if (schema instanceof AvroRowDataDeserializationSchema) {
-      AvroRowDataDeserializationSchema rowDataDeserializationSchema =
-          (AvroRowDataDeserializationSchema) schema;
+    if (ClassUtils.hasFlinkAvroClasses()
+        && (schema instanceof AvroDeserializationSchema
+            || schema instanceof AvroRowDataDeserializationSchema)) {
       log.debug("Extracting Avro schema {}", schema);
-      return convert(rowDataDeserializationSchema.getProducedType());
+      return convert(schema.getProducedType());
     } else if (ProtobufUtils.isProtobufDeserializationSchema(schema)) {
       log.debug("Extracting Protobuf schema {}", schema);
       return ProtobufUtils.convert(context.getOpenLineage(), schema);
