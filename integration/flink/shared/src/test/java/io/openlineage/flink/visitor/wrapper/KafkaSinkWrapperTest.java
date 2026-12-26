@@ -29,6 +29,7 @@ import org.apache.avro.Schema;
 import org.apache.avro.SchemaBuilder;
 import org.apache.avro.generic.GenericDatumWriter;
 import org.apache.flink.api.common.serialization.SerializationSchema;
+import org.apache.flink.api.common.serialization.SimpleStringSchema;
 import org.apache.flink.connector.kafka.sink.KafkaRecordSerializationSchema;
 import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.formats.avro.AvroSerializationSchema;
@@ -96,6 +97,38 @@ class KafkaSinkWrapperTest {
 
       assertEquals("topic", wrapper.getKafkaTopic());
     }
+  }
+
+  @Test
+  @SneakyThrows
+  void testGetKafkaTopicWithDirectSelector() {
+    Function<String, String> selector = ignored -> "orders_scored";
+    try (MockedStatic<WrapperUtils> mockedStatic = mockStatic(WrapperUtils.class)) {
+      when(WrapperUtils.getFieldValue(
+              serializationSchema.getClass(), serializationSchema, "topicSelector"))
+          .thenReturn(Optional.of(selector));
+      when(WrapperUtils.getFieldValue(selector.getClass(), selector, "topicSelector"))
+          .thenReturn(Optional.empty());
+
+      assertEquals("orders_scored", wrapper.getKafkaTopic());
+    }
+  }
+
+  @Test
+  @SneakyThrows
+  void testGetKafkaTopicWithFixedTopicSerializer() {
+    KafkaRecordSerializationSchema<String> serializer =
+        KafkaRecordSerializationSchema.builder()
+            .setTopic("orders_scored")
+            .setValueSerializationSchema(new SimpleStringSchema())
+            .build();
+    KafkaSink<String> sink =
+        KafkaSink.<String>builder()
+            .setBootstrapServers("localhost:9092")
+            .setRecordSerializer(serializer)
+            .build();
+
+    assertEquals("orders_scored", KafkaSinkWrapper.of(sink, openLineageContext).getKafkaTopic());
   }
 
   @Test
