@@ -68,6 +68,20 @@ def test_snowflake_sqlite_account_urls(source, target):
         ("myorg-account", "myorg-account"),  # Organization-account format
         ("my-organization-1234", "my-organization-1234"),  # Organization-account with multiple hyphens
         ("org123-account456", "org123-account456"),  # Organization-account format
+        # Account locator with hyphen - region/cloud must be kept
+        ("acctlocator-withahyphen.us-west-2.aws", "acctlocator-withahyphen.us-west-2.aws"),
+        ("acctlocator-withahyphen.us-west-2", "acctlocator-withahyphen.us-west-2.aws"),
+        # Privatelink host names - the privatelink marker is not part of the namespace
+        ("myorg-myaccount.privatelink.snowflakecomputing.com", "myorg-myaccount"),
+        ("xy12345.us-east-1.privatelink", "xy12345.us-east-1.aws"),
+        (
+            "acctlocator-withahyphen.us-west-2.privatelink.snowflakecomputing.com",
+            "acctlocator-withahyphen.us-west-2.aws",
+        ),
+        # Full host name - snowflakecomputing.com domain is stripped
+        ("xy12345.us-east-1.aws.snowflakecomputing.com", "xy12345.us-east-1.aws"),
+        ("xy12345.snowflakecomputing.com", "xy12345.us-west-1.aws"),
+        ("myorg-myaccount.snowflakecomputing.com", "myorg-myaccount"),
     ],
 )
 def test_fix_account_name(name, expected):

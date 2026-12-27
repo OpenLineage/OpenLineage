@@ -19,7 +19,13 @@ def fix_account_name(name: str) -> str:
          - xy12345.us-east-1 → xy12345.us-east-1.aws (aws default)
          - xy12345.us-east-2.aws → xy12345.us-east-2.aws
          - xy12345.east-us-2.azure → xy12345.east-us-2.azure
+       Account locators can contain hyphens. A trailing
+       .snowflakecomputing.com domain and .privatelink marker are stripped.
     """
+    # Remove snowflakecomputing.com domain if present, and the
+    # privatelink marker that can precede it
+    name = name.removesuffix(".snowflakecomputing.com").removesuffix(".privatelink")
+
     # Split by dots to analyze the structure
     parts = name.split(".")
 
@@ -27,8 +33,10 @@ def fix_account_name(name: str) -> str:
     account_part = parts[0]
 
     # Check if it's organization-account format (contains hyphen)
-    # Organization-account format never has region/cloud info
-    if "-" in account_part:
+    # Organization-account format never has region/cloud info, so a
+    # hyphenated name with dots is a legacy account locator, which can
+    # also contain hyphens
+    if "-" in account_part and len(parts) == 1:
         # Organization-account format - return as-is
         return account_part
 
