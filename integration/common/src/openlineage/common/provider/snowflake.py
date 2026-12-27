@@ -23,8 +23,11 @@ def fix_account_name(name: str) -> str:
        .snowflakecomputing.com domain and .privatelink marker are stripped.
     """
     # Remove snowflakecomputing.com domain if present, and the
-    # privatelink marker that can precede it
-    name = name.removesuffix(".snowflakecomputing.com").removesuffix(".privatelink")
+    # privatelink marker that can precede it. Host names are
+    # case-insensitive, so match the suffixes case-insensitively.
+    for suffix in (".snowflakecomputing.com", ".privatelink"):
+        if name.lower().endswith(suffix):
+            name = name[: -len(suffix)]
 
     # Split by dots to analyze the structure
     parts = name.split(".")

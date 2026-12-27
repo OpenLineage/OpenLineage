@@ -82,6 +82,11 @@ def test_snowflake_sqlite_account_urls(source, target):
         ("xy12345.us-east-1.aws.snowflakecomputing.com", "xy12345.us-east-1.aws"),
         ("xy12345.snowflakecomputing.com", "xy12345.us-west-1.aws"),
         ("myorg-myaccount.snowflakecomputing.com", "myorg-myaccount"),
+        # Host names are case-insensitive - suffixes match in any case
+        ("myorg-account.SNOWFLAKECOMPUTING.COM", "myorg-account"),
+        ("xy12345.SnowflakeComputing.Com", "xy12345.us-west-1.aws"),
+        ("myorg-myaccount.Privatelink.SNOWFLAKECOMPUTING.COM", "myorg-myaccount"),
+        ("xy12345.us-east-1.PRIVATELINK", "xy12345.us-east-1.aws"),
     ],
 )
 def test_fix_account_name(name, expected):
