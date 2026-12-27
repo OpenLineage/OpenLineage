@@ -1,5 +1,5 @@
 [build-system]
-requires = ["uv_build>=0.9.4,<0.14.0"]
+requires = ["uv_build>=0.9.4,<0.15.0"]
 build-backend = "uv_build"
 
 [project]
@@ -26,7 +26,7 @@ dev = [
     "python-dateutil",
     "requests>=2.25.0",
     "docker>=6.0.0",
-    "ty==1.0.0",
+    "ty==1.5.0",
 ]
 
 [project.scripts]
