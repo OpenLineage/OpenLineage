@@ -222,6 +222,7 @@ public final class HttpTransport extends Transport {
             PoolConcurrencyPolicy.STRICT,
             PoolReusePolicy.LIFO,
             timeout,
+            null, // no ConnPoolListener
             ManagedHttpClientConnectionFactory.INSTANCE);
     connectionManager.setDefaultSocketConfig(SocketConfig.custom().setSoTimeout(timeout).build());
     connectionManager.setDefaultConnectionConfig(
