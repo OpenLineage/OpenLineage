@@ -2,6 +2,11 @@
 
 ## [Unreleased](https://github.com/OpenLineage/OpenLineage/compare/1.56.0...HEAD)
 
+### Changed
+
+* **dbt: Report the status of data tests, and ABORT for skipped tests** [`#5214`](https://github.com/OpenLineage/OpenLineage/pull/5214) [@kacpermuda](https://github.com/kacpermuda)
+  *Assertions carry `status`: `pass`, `fail` (including warn-severity failures), `error` (the test query failed) or `skip` (not executed, e.g. after an upstream failure in `dbt build`); the `test` facet uses the same values. Before, skipped and errored tests were reported as failed. A skipped singular test's run ends with ABORT, as does a `<model>.test` job whose tests were all skipped, and skipped tests no longer make a `<model>.test` job FAIL. Applies to `dbt-ol`, dbt Cloud and Cosmos, and to live mode; consumers reading the artifact processor's `DbtEvents` should also read the new `aborts`. An errored or skipped test has no `actual` / `expected`; live mode used to report `0` for both, which read as a clean check. `severity` is the one dbt applied to the result, and `expected` the condition that applied, so a `<model>.test` job fails exactly when dbt fails the build. **Breaking:** a `severity: error` test whose failures meet `warn_if` but not `error_if` now reports `severity: warn` and the `warn_if` condition, and its `<model>.test` job completes instead of failing; a `severity: warn` test failed by `--warn-error` now reports `severity: error`, and its `<model>.test` job fails instead of completing.*
+
 ## [1.56.0](https://github.com/OpenLineage/OpenLineage/compare/1.55.0...1.56.0)
 
 ### Added
