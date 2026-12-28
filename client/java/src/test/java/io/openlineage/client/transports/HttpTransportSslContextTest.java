@@ -14,6 +14,7 @@ import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineageClientException;
 import java.net.URI;
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLHandshakeException;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.AfterAll;
@@ -40,9 +41,6 @@ class HttpTransportSslContextTest {
   HttpConfig httpConfig = new HttpConfig();
   OpenLineage.RunEvent event =
       new OpenLineage(URI.create("http://test.producer")).newRunEventBuilder().build();
-
-  private static final String TLS_HANDSHAKE_FAILURE =
-      "TLS handshake failure while a client attempted to connect to";
 
   @BeforeAll
   @SneakyThrows
@@ -90,9 +88,8 @@ class HttpTransportSslContextTest {
 
   /**
    * This test is to ensure that the testing environment is set up correctly. Within the test we
-   * instantiate Http Transport without SSL context, call MockServer and verify an exception is
-   * thrown on the client side together with mock server logs containing a message about TLS
-   * handshake failure.
+   * instantiate Http Transport without SSL context, call MockServer and verify that the client
+   * fails the TLS handshake.
    */
   @Test
   void smokeTestTestingEnvironment() {
@@ -101,27 +98,10 @@ class HttpTransportSslContextTest {
 
     HttpTransport httpTransport = new HttpTransport(httpConfig);
 
-    // make sure client exception is thrown
-    assertThrows(OpenLineageClientException.class, () -> httpTransport.emit(event));
-
-    // MockServer log retrieval can lag behind the client exception; poll briefly.
-    assertThat(retrieveLogMessagesWithRetry(request(API_V1_LINEAGE)))
-        .isNotNull()
-        .contains(TLS_HANDSHAKE_FAILURE);
-  }
-
-  @SneakyThrows
-  private String retrieveLogMessagesWithRetry(HttpRequest request) {
-    long deadlineNanos = System.nanoTime() + 5_000_000_000L;
-    String messages;
-    do {
-      messages = mockServer.retrieveLogMessages(request);
-      if (messages != null) {
-        return messages;
-      }
-      Thread.sleep(50);
-    } while (System.nanoTime() < deadlineNanos);
-    return messages;
+    // assert on the client side: MockServer does not reliably log the failed handshake
+    OpenLineageClientException exception =
+        assertThrows(OpenLineageClientException.class, () -> httpTransport.emit(event));
+    assertThat(exception).hasCauseInstanceOf(SSLHandshakeException.class);
   }
 
   @Test
