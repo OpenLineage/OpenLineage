@@ -8,9 +8,11 @@ output. Both resolve nodes, inputs and test assertions from the manifest in the 
 
 import os
 from collections import defaultdict
+from collections.abc import Generator
 from functools import cached_property, wraps
+from typing import TYPE_CHECKING, cast
 
-from openlineage.client.event_v2 import Dataset, InputDataset, OutputDataset, RunState
+from openlineage.client.event_v2 import InputDataset, OutputDataset, RunEvent, RunState
 from openlineage.client.facet_v2 import (
     data_quality_assertions_dataset as dq,
 )
@@ -29,11 +31,9 @@ from openlineage.common.provider.dbt.local import DbtLocalArtifactProcessor
 from openlineage.common.provider.dbt.processor import (
     Adapter,
     ModelNode,
+    build_dbt_assertion,
+    build_dbt_test_execution,
     dbt_test_content,
-    dbt_test_params,
-    dbt_test_severity,
-    dbt_test_type,
-    expected_from_test_config,
 )
 from openlineage.common.provider.dbt.utils import (
     __version__ as openlineage_version,
@@ -43,6 +43,9 @@ from openlineage.common.provider.dbt.utils import (
     get_parent_run_metadata,
 )
 from openlineage.common.utils import get_from_nullable_chain
+
+if TYPE_CHECKING:
+    from openlineage.client.facet_v2 import DatasetFacet
 
 
 def handle_keyerror(func):
@@ -79,6 +82,11 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
     """
 
     should_raise_on_unsupported_command = True
+
+    # Live processors yield events while dbt runs instead of returning DbtEvents after it ends,
+    # so this override is intentionally incompatible with DbtArtifactProcessor.parse.
+    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore  # see comment above
+        raise NotImplementedError
 
     def __init__(
         self,
@@ -205,7 +213,7 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         return self.compiled_manifest
 
     @handle_keyerror
-    def _get_attached_datasets(self, test_node_id: str) -> list[Dataset]:
+    def _get_attached_datasets(self, test_node_id: str) -> list[InputDataset]:
         """The datasets a data test checks, picked by ``_tested_node_ids``."""
         tested_node_ids = self._tested_node_ids(
             test_node_id, self._manifest_entry(test_node_id), self.compiled_manifest.get("parent_map") or {}
@@ -220,84 +228,81 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
     def _get_assertion(
         self,
         node_id: str,
-        success: bool,
+        *,
+        dbt_status: str | None,
         num_failures: int | None = None,
         compiled_sql: str | None = None,
+        message: str | None = None,
     ) -> dq.Assertion | None:
         """The assertion of a data test; ``compiled_sql`` is the SQL it ran, when captured during the run."""
         manifest_test_node = self.compiled_manifest["nodes"][node_id]
-        config = manifest_test_node.get("config") or {}
-        severity = dbt_test_severity(manifest_test_node)
-
-        actual = str(num_failures) if num_failures is not None else None
-        expected = expected_from_test_config(config, severity) if num_failures is not None else None
-
-        assertion = dq.Assertion(
-            assertion=dbt_test_type(manifest_test_node),
-            # The unique_id stands in for a name, as in the test facet, so both facets join on it.
-            name=manifest_test_node.get("name") or node_id,
-            success=success,
-            column=get_from_nullable_chain(manifest_test_node, ["test_metadata", "kwargs", "column_name"])
-            or manifest_test_node.get("column_name"),
-            severity=severity,
-            actual=actual,
-            expected=expected,
-            description=manifest_test_node.get("description") or None,
+        return build_dbt_assertion(
+            manifest_test_node,
+            name_fallback=node_id,
+            dbt_status=dbt_status,
+            failures=num_failures,
             content=compiled_sql or dbt_test_content(manifest_test_node),
+            message=message,
         )
-        if assertion.content:
-            assertion.contentType = "sql"
-        if params := dbt_test_params(manifest_test_node):
-            assertion.params = params
-        return assertion
 
     def _test_datasets_with_assertion(
-        self, test_node_id: str, success: bool, num_failures: int | None, compiled_sql: str | None = None
+        self,
+        test_node_id: str,
+        *,
+        dbt_status: str | None,
+        num_failures: int | None = None,
+        compiled_sql: str | None = None,
+        message: str | None = None,
     ) -> list[InputDataset] | None:
         """The datasets a data test checks, each with the test's assertion; None when it has no assertion."""
-        assertion = self._get_assertion(test_node_id, success, num_failures, compiled_sql)
+        assertion = self._get_assertion(
+            test_node_id,
+            dbt_status=dbt_status,
+            num_failures=num_failures,
+            compiled_sql=compiled_sql,
+            message=message,
+        )
         if assertion is None:
             return None
-        assertion_facet = dq.DataQualityAssertionsDatasetFacet(assertions=[assertion])
+        # The facet is generated as an input facet, but dbt emits it in the dataset's facets (see #4845)
+        assertion_facet = cast("DatasetFacet", dq.DataQualityAssertionsDatasetFacet(assertions=[assertion]))
         return [
-            Dataset(  # type: ignore[misc]
+            InputDataset(
                 name=attached.name,
                 namespace=attached.namespace,
-                facets={**attached.facets, "dataQualityAssertions": assertion_facet},  # type: ignore[dict-item]
+                facets={**(attached.facets or {}), "dataQualityAssertions": assertion_facet},
+                inputFacets=None,
             )
+            # handle_keyerror returns None when the node is missing from the manifest
             for attached in self._get_attached_datasets(test_node_id) or []
         ]
 
     def _singular_test_facet(
-        self, test_node_id: str, success: bool, num_failures: int | None, compiled_sql: str | None = None
+        self,
+        test_node_id: str,
+        *,
+        dbt_status: str | None,
+        num_failures: int | None = None,
+        compiled_sql: str | None = None,
+        message: str | None = None,
     ) -> test_run.TestRunFacet | None:
         """The test facet of a singular test (a plain SQL file).
 
         Generic tests (not_null, unique, etc.) have test_metadata and are covered by the dataQualityAssertions
-        facet on the dataset they check. ``compiled_sql`` is the SQL the test ran, when captured during the
-        run.
+        facet on the dataset they check.
         """
         test_node = self._node_metadata(test_node_id)
         # Without its manifest entry a generic test can't be told from a singular one.
         if not test_node or test_node.get("test_metadata") is not None:
             return None
-        config = test_node.get("config") or {}
-        severity = dbt_test_severity(test_node)
-        test_execution = test_run.TestExecution(
-            # A singular test's unique_id is the job name of its run and is in the dbt_node job facet.
-            name=test_node.get("name") or test_node_id,
-            status="pass" if success else "fail",
-            severity=severity,
-            type=dbt_test_type(test_node),
+        test_execution = build_dbt_test_execution(
+            test_node,
+            name_fallback=test_node_id,
+            dbt_status=dbt_status,
+            failures=num_failures,
             content=compiled_sql or dbt_test_content(test_node),
+            message=message,
         )
-        if test_execution.content:
-            test_execution.contentType = "sql"
-        if description := test_node.get("description"):
-            test_execution.description = description
-        if num_failures is not None:
-            test_execution.actual = str(num_failures)
-            test_execution.expected = expected_from_test_config(config, severity)
         return test_run.TestRunFacet(tests=[test_execution])
 
     def _setup_dbt_run_metadata(self, start_event):
@@ -449,18 +454,22 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
         lineage from ``compiled_sql``, or else from the compiled code in its output node's manifest entry.
         """
         succeeded = event_type == RunState.COMPLETE
-        inputs = []
+        inputs: list[InputDataset] = []
         model_inputs = self._node_inputs(node_id)
         for model_input in model_inputs:
             input_dataset = self.node_to_dataset(node=model_input, has_facets=True)
             if succeeded:
-                input_dataset.facets.update(  # type: ignore[union-attr]
+                if input_dataset.facets is None:
+                    input_dataset.facets = {}
+                input_dataset.facets.update(
                     self._exposures_facets(model_input.metadata_node.get("unique_id"))
                 )
             inputs.append(input_dataset)
         if output_node is None:
-            return inputs, []  # type: ignore[return-value]
+            return inputs, []
         output_dataset = self.node_to_output_dataset(node=output_node, has_facets=True)
+        if output_dataset.facets is None:
+            output_dataset.facets = {}
         if node_id.startswith(("model.", "snapshot.")):
             if event_type in (RunState.COMPLETE, RunState.FAIL):
                 compiled_sql = (
@@ -473,10 +482,10 @@ class DbtLiveProcessor(DbtLocalArtifactProcessor):
                         output_dataset.namespace, compiled_sql, model_inputs
                     )
                 ):
-                    output_dataset.facets["columnLineage"] = column_lineage  # type: ignore[index]
+                    output_dataset.facets["columnLineage"] = column_lineage
             if succeeded:
-                output_dataset.facets.update(self._exposures_facets(node_id))  # type: ignore[union-attr]
-        return inputs, [output_dataset]  # type: ignore[return-value]
+                output_dataset.facets.update(self._exposures_facets(node_id))
+        return inputs, [output_dataset]
 
     def _get_model_inputs(self, node_id) -> list[ModelNode]:
         """

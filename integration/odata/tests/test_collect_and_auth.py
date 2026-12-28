@@ -1,7 +1,7 @@
 # Copyright 2018-2026 contributors to the OpenLineage project
 # SPDX-License-Identifier: Apache-2.0
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 
@@ -18,7 +18,7 @@ DS = Dataset(
     asset_id="sap.s.V",
     name="V",
     relational_data_url="https://h/consumption/relational/S/sap.s.V/",
-    deployment_date=datetime(2025, 8, 29, tzinfo=timezone.utc),
+    deployment_date=datetime(2025, 8, 29, tzinfo=UTC),
 )
 
 

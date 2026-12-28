@@ -1,0 +1,94 @@
+{
+  "metadata": {
+    "dbt_schema_version": "https://schemas.getdbt.com/dbt/sources/v3.json",
+    "dbt_version": "1.12.7",
+    "generated_at": "2026-12-01T07:00:28.712746Z",
+    "invocation_id": "54c488e5-69c2-4aaa-a3b5-8c9220515e66",
+    "invocation_started_at": "2026-12-01T07:00:26.970313Z",
+    "env": {}
+  },
+  "results": [
+    {
+      "unique_id": "source.otel_jaffle.raw.orders_error",
+      "max_loaded_at": "2026-11-29T07:00:28.690570+00:00",
+      "snapshotted_at": "2026-12-01T07:00:28.690570+00:00",
+      "max_loaded_at_time_ago_in_s": 172800.0,
+      "status": "error",
+      "criteria": {
+        "warn_after": { "count": 1, "period": "hour" },
+        "error_after": { "count": 1, "period": "day" },
+        "filter": null
+      },
+      "adapter_response": { "_message": "OK" },
+      "timing": [
+        {
+          "name": "compile",
+          "started_at": "2026-12-01T07:00:28.686513Z",
+          "completed_at": "2026-12-01T07:00:28.686516Z"
+        },
+        {
+          "name": "execute",
+          "started_at": "2026-12-01T07:00:28.686706Z",
+          "completed_at": "2026-12-01T07:00:28.696249Z"
+        }
+      ],
+      "thread_id": "Thread-1 (worker)",
+      "execution_time": 0.010209083557128906
+    },
+    {
+      "unique_id": "source.otel_jaffle.raw.orders_fresh",
+      "max_loaded_at": "2026-12-01T07:00:28.701531+00:00",
+      "snapshotted_at": "2026-12-01T07:00:28.701531+00:00",
+      "max_loaded_at_time_ago_in_s": 0.0,
+      "status": "pass",
+      "criteria": {
+        "warn_after": { "count": 1, "period": "hour" },
+        "error_after": { "count": 1, "period": "day" },
+        "filter": null
+      },
+      "adapter_response": { "_message": "OK" },
+      "timing": [
+        {
+          "name": "compile",
+          "started_at": "2026-12-01T07:00:28.698396Z",
+          "completed_at": "2026-12-01T07:00:28.698398Z"
+        },
+        {
+          "name": "execute",
+          "started_at": "2026-12-01T07:00:28.698605Z",
+          "completed_at": "2026-12-01T07:00:28.702677Z"
+        }
+      ],
+      "thread_id": "Thread-1 (worker)",
+      "execution_time": 0.004739999771118164
+    },
+    {
+      "unique_id": "source.otel_jaffle.raw.orders_warn",
+      "max_loaded_at": "2026-12-01T05:00:28.707591+00:00",
+      "snapshotted_at": "2026-12-01T07:00:28.707591+00:00",
+      "max_loaded_at_time_ago_in_s": 7200.0,
+      "status": "warn",
+      "criteria": {
+        "warn_after": { "count": 1, "period": "hour" },
+        "error_after": { "count": 1, "period": "day" },
+        "filter": null
+      },
+      "adapter_response": { "_message": "OK" },
+      "timing": [
+        {
+          "name": "compile",
+          "started_at": "2026-12-01T07:00:28.704254Z",
+          "completed_at": "2026-12-01T07:00:28.704255Z"
+        },
+        {
+          "name": "execute",
+          "started_at": "2026-12-01T07:00:28.704444Z",
+          "completed_at": "2026-12-01T07:00:28.708724Z"
+        }
+      ],
+      "thread_id": "Thread-1 (worker)",
+      "execution_time": 0.004968166351318359
+    }
+  ],
+  "elapsed_time": 0.2464299201965332
+}

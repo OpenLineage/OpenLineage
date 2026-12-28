@@ -36,7 +36,7 @@ $ task clients:python:test        # Test a specific package
 # Run linting and type checking
 $ task python:lint                # Check formatting and lint (ruff)
 $ task python:format              # Auto-fix formatting issues (ruff)
-$ task python:typecheck           # Run mypy across all Python packages
+$ task python:typecheck           # Run ty across all Python packages
 
 # Clean all virtual environments
 $ task python:clean

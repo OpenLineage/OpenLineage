@@ -33,7 +33,7 @@ fi
 rm -rf build/libs/*
 cd "$ROOT"/..
 cargo clean
-cargo build -p openlineage_sql_java
+cargo build --release -p openlineage_sql_java
 
 shopt -s extglob
-mv target/debug/libopenlineage_sql_java*(*.so|*.dylib) target/debug/"$NATIVE_LIB_NAME"
+mv target/release/libopenlineage_sql_java*(*.so|*.dylib) target/release/"$NATIVE_LIB_NAME"

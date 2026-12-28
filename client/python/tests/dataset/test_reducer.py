@@ -708,7 +708,8 @@ class TestReduceOutputs:
         # originals must be untouched
         assert input_field_a.name == "/data/table/day=1"
         assert input_field_b.name == "/data/other/key=x"
-        assert ds.facets["columnLineage"] is cll  # type: ignore[index]
+        assert ds.facets is not None
+        assert ds.facets["columnLineage"] is cll
 
     @staticmethod
     def assert_does_not_have_output_subset(output_dataset):
