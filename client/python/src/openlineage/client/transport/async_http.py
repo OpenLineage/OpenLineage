@@ -11,7 +11,6 @@ import threading
 import time
 from collections import deque
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urljoin
 
 import attr
 import httpx2
@@ -19,7 +18,7 @@ from openlineage.client.event_v2 import RunEvent as RunEventV2
 from openlineage.client.run import RunEvent
 from openlineage.client.serde import Serde
 from openlineage.client.transport.http import HttpCompression, TokenProvider, create_token_provider
-from openlineage.client.transport.http_common import DEFAULT_RETRY_CONFIG
+from openlineage.client.transport.http_common import DEFAULT_RETRY_CONFIG, append_endpoint
 from openlineage.client.transport.transport import Config, Transport
 from openlineage.client.utils import config_values_to_str, get_only_specified_fields
 
@@ -189,7 +188,7 @@ class AsyncHttpTransport(Transport):
         log.debug(
             "Constructing OpenLineage async transport that will send events "
             "to HTTP endpoint `%s` using the following config: %s",
-            urljoin(url, config.endpoint),
+            append_endpoint(url, config.endpoint),
             config,
         )
         try:
@@ -404,7 +403,7 @@ class AsyncHttpTransport(Transport):
                     break
                 try:
                     resp = await client.post(
-                        url=urljoin(self.config.url, self.config.endpoint),
+                        url=append_endpoint(self.config.url, self.config.endpoint),
                         content=request.body,
                         headers=request.headers,
                     )
