@@ -479,23 +479,25 @@ class TestGCPLineageTransportAsyncRules:
         assert transport._should_use_async_transport(event_with_facet) is True
 
     @pytest.mark.parametrize(
-        ("rules", "use_async"),
+        ("rules", "job_type", "use_async"),
         [
-            ({"*": {"*": True}, "dbt": {"*": False}}, False),
-            ({"dbt": {"*": False}, "*": {"*": True}}, False),
-            ({"*": {"model": True}, "dbt": {"*": False}}, False),
-            ({"dbt": {"*": True, "model": False}}, False),
-            ({"dbt": {"model": False, "*": True}}, False),
-            ({"*": {"*": False}, "dbt": {"model": True}}, True),
-            ({"*": {"model": False}, "dbt": {"*": True}}, True),
-            ({"DBT": {"*": False}, "dbt": {"model": True}}, True),
+            ({"*": {"*": True}, "dbt": {"*": False}}, "model", False),
+            ({"dbt": {"*": False}, "*": {"*": True}}, "model", False),
+            ({"*": {"model": True}, "dbt": {"*": False}}, "model", False),
+            ({"dbt": {"*": True, "model": False}}, "model", False),
+            ({"dbt": {"model": False, "*": True}}, "model", False),
+            ({"*": {"*": False}, "dbt": {"model": True}}, "model", True),
+            ({"*": {"model": False}, "dbt": {"*": True}}, "model", True),
+            ({"DBT": {"*": False}, "dbt": {"model": True}}, "model", True),
+            ({"dbt": {"": True}}, "", True),
+            ({"dbt": {"": False, "*": True}}, "", False),
         ],
     )
-    def test_specific_async_rules_win_over_wildcards(self, rules, use_async):
+    def test_specific_async_rules_win_over_wildcards(self, rules, job_type, use_async):
         config = GCPLineageConfig.from_dict({"project_id": "test-project", "async_transport_rules": rules})
         transport = GCPLineageTransport(config)
 
-        assert transport._should_use_async_transport(self._create_event("dbt", "model")) is use_async
+        assert transport._should_use_async_transport(self._create_event("dbt", job_type)) is use_async
 
 
 class TestGCPLineageTransportIntegration:

@@ -1055,25 +1055,29 @@ class TestDatadogTransportAsyncRules:
         mock_async_instance.reset_mock()
 
     @pytest.mark.parametrize(
-        ("rules", "use_async"),
+        ("rules", "job_type", "use_async"),
         [
-            ({"*": {"*": True}, "dbt": {"*": False}}, False),
-            ({"dbt": {"*": False}, "*": {"*": True}}, False),
-            ({"*": {"model": True}, "dbt": {"*": False}}, False),
-            ({"dbt": {"*": True, "model": False}}, False),
-            ({"dbt": {"model": False, "*": True}}, False),
-            ({"*": {"*": False}, "dbt": {"model": True}}, True),
-            ({"*": {"model": False}, "dbt": {"*": True}}, True),
-            ({"DBT": {"*": False}, "dbt": {"model": True}}, True),
+            ({"*": {"*": True}, "dbt": {"*": False}}, "model", False),
+            ({"dbt": {"*": False}, "*": {"*": True}}, "model", False),
+            ({"*": {"model": True}, "dbt": {"*": False}}, "model", False),
+            ({"dbt": {"*": True, "model": False}}, "model", False),
+            ({"dbt": {"model": False, "*": True}}, "model", False),
+            ({"*": {"*": False}, "dbt": {"model": True}}, "model", True),
+            ({"*": {"model": False}, "dbt": {"*": True}}, "model", True),
+            ({"DBT": {"*": False}, "dbt": {"model": True}}, "model", True),
+            ({"dbt": {"": True}}, "", True),
+            ({"dbt": {"": False, "*": True}}, "", False),
         ],
     )
     @patch("openlineage.client.transport.datadog.HttpTransport")
     @patch("openlineage.client.transport.datadog.AsyncHttpTransport")
-    def test_specific_async_rules_win_over_wildcards(self, mock_async_http, mock_http, rules, use_async):
+    def test_specific_async_rules_win_over_wildcards(
+        self, mock_async_http, mock_http, rules, job_type, use_async
+    ):
         config = DatadogConfig.from_dict({"apiKey": "test-key", "async_transport_rules": rules})
         transport = DatadogTransport(config)
 
-        assert transport._should_use_async_transport(self._create_event("dbt", "model")) is use_async
+        assert transport._should_use_async_transport(self._create_event("dbt", job_type)) is use_async
 
 
 class TestDatadogTransportIntegration:

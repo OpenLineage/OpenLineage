@@ -200,8 +200,6 @@ class GCPLineageTransport(Transport):
         # explicit false for one integration is not overridden by a wildcard.
         candidates = [(integration, job_type), (integration, "*"), ("*", job_type), ("*", "*")]
         for rule_integration, rule_job_type in candidates:
-            if not rule_job_type:
-                continue
             job_type_rules = rules.get(rule_integration, {})
             if rule_job_type in job_type_rules:
                 return job_type_rules[rule_job_type]
