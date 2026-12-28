@@ -180,12 +180,13 @@ class DatasetReducer:
         if not dataset.facets:
             return dataset
 
-        cll = dataset.facets.get("columnLineage")
+        facets = dataset.facets
+        cll = facets.get("columnLineage")
         if not isinstance(cll, column_lineage_dataset.ColumnLineageDatasetFacet):
             return dataset
 
         dataset = copy.copy(dataset)
-        dataset.facets = dict(dataset.facets)  # type: ignore
+        dataset.facets = dict(facets)
         cll = copy.copy(cll)
 
         if cll.fields:

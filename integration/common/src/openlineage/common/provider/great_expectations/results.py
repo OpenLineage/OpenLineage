@@ -69,7 +69,7 @@ class FileSizeExpectationsParser(ExpectationsParser):
     facet_key = "bytes"
 
     @staticmethod
-    def parse_expectation_result(expectation_result: dict) -> ExpectationsParserResult:  # type: ignore  # noqa
+    def parse_expectation_result(expectation_result: ExpectationValidationResult) -> ExpectationsParserResult:  # noqa
         return ExpectationsParserResult(
             FileSizeExpectationsParser.facet_key,
             get_from_nullable_chain(expectation_result, ["result", "observed_value"]),
@@ -174,7 +174,9 @@ class ValuesQuantileExpectationParser(ColumnExpectationsParser):
         return {str(k): v for k, v in zip(observations["quantiles"], observations["values"])}
 
     @classmethod
-    def parse_expectation_result(cls, expectation_result: dict) -> ExpectationsParserResult:  # type: ignore
+    def parse_expectation_result(
+        cls, expectation_result: ExpectationValidationResult
+    ) -> ExpectationsParserResult:
         observed_values = get_from_nullable_chain(expectation_result, ["result", "observed_value"])
         return ExpectationsParserResult(
             "quantiles",

@@ -7,8 +7,9 @@ from urllib.parse import urlparse
 from openlineage.client.event_v2 import Dataset as OpenLineageDataset
 from openlineage.client.event_v2 import InputDataset, OutputDataset
 from openlineage.client.facet_v2 import (
-    BaseFacet,
     DatasetFacet,
+    InputDatasetFacet,
+    OutputDatasetFacet,
     datasource_dataset,
     documentation_dataset,
     schema_dataset,
@@ -96,9 +97,9 @@ class Dataset(RedactMixin):
         name: str,
         fields: list[Field] | None = None,
         description: str | None = None,
-        custom_facets: dict[str, BaseFacet] | None = None,
-        input_facets: dict[str, BaseFacet] | None = None,
-        output_facets: dict[str, BaseFacet] | None = None,
+        custom_facets: dict[str, DatasetFacet] | None = None,
+        input_facets: dict[str, InputDatasetFacet] | None = None,
+        output_facets: dict[str, OutputDatasetFacet] | None = None,
     ):
         if fields is None:
             fields = []
@@ -140,7 +141,7 @@ class Dataset(RedactMixin):
         data_location: str | None = None,
     ):
         parsed_path = urlparse(data_location)
-        custom_facets = (
+        custom_facets: dict[str, DatasetFacet] | None = (
             {
                 "symlinks": symlinks_dataset.SymlinksDatasetFacet(
                     identifiers=[
@@ -168,7 +169,7 @@ class Dataset(RedactMixin):
                 Field.from_column(column)
                 for column in sorted(table_schema.columns, key=lambda x: x.ordinal_position or 0)
             ],
-            custom_facets=custom_facets,  # type: ignore
+            custom_facets=custom_facets,
         )
 
     @staticmethod
@@ -220,21 +221,21 @@ class Dataset(RedactMixin):
             )
 
         if self.custom_facets:
-            facets.update(self.custom_facets)  # type: ignore
+            facets.update(self.custom_facets)
 
         if len(self.input_facets):
             return InputDataset(
                 namespace=self.source.name,
                 name=self.name,
                 facets=facets,
-                inputFacets=self.input_facets,  # type: ignore
+                inputFacets=self.input_facets,
             )
         if len(self.output_facets):
             return OutputDataset(
                 namespace=self.source.name,
                 name=self.name,
                 facets=facets,
-                outputFacets=self.output_facets,  # type: ignore
+                outputFacets=self.output_facets,
             )
 
         return OpenLineageDataset(namespace=self.source.name, name=self.name, facets=facets)

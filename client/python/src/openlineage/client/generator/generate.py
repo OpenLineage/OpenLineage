@@ -11,7 +11,7 @@ from typing import Any
 import click
 import jinja2
 import yaml
-from base import (  # type: ignore
+from base import (  # type: ignore  # run as a script, `base` is the module next to this file
     SCHEMA_URLS,
     camel_to_snake,
     deep_merge_dicts,

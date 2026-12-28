@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -1398,6 +1399,40 @@ def test_client_updates_existing_job_tags_facet(transport, run_event_multi):
         assert event_tags == expected_tags
 
 
+def test_client_leaves_job_tags_facet_of_other_type_untouched(transport, run_event_multi):
+    # run_event_multi is module-scoped: change a copy so the facet does not leak into other tests
+    event = copy.deepcopy(run_event_multi)
+    other_facet = tags_run.TagsRunFacet(tags=[tags_run.TagsRunFacetFields("foo", "bar", "USER")])
+    event.job.facets["tags"] = other_facet
+
+    with (
+        patch.dict(os.environ, {"OPENLINEAGE__TAGS__JOB__ENVIRONMENT": "PRODUCTION"}),
+        patch("openlineage.client.client.log") as mock_log,
+    ):
+        client = OpenLineageClient(transport=transport)
+        client.emit(event)
+
+    assert transport.event.job.facets["tags"] is other_facet
+    assert other_facet.tags == [tags_run.TagsRunFacetFields("foo", "bar", "USER")]
+    assert any("is not a TagsJobFacet" in call.args[0] for call in mock_log.warning.call_args_list)
+
+
+def test_client_leaves_run_tags_facet_of_other_type_untouched(transport, run_event_multi):
+    # run_event_multi is module-scoped: change a copy so the facet does not leak into other tests
+    event = copy.deepcopy(run_event_multi)
+    # default run tags (e.g. openlineage_client_version) are always added, so no tag config is needed
+    other_facet = tags_job.TagsJobFacet(tags=[tags_job.TagsJobFacetFields("foo", "bar", "USER")])
+    event.run.facets["tags"] = other_facet
+
+    with patch("openlineage.client.client.log") as mock_log:
+        client = OpenLineageClient(transport=transport)
+        client.emit(event)
+
+    assert transport.event.run.facets["tags"] is other_facet
+    assert other_facet.tags == [tags_job.TagsJobFacetFields("foo", "bar", "USER")]
+    assert any("is not a TagsRunFacet" in call.args[0] for call in mock_log.warning.call_args_list)
+
+
 def test_client_creates_new_run_tags_facet(transport, run_event_multi):
     tag_environment_variables = {
         "OPENLINEAGE__TAGS__RUN__ENVIRONMENT": "PRODUCTION",
@@ -1484,7 +1519,7 @@ def test_client_keeps_key_case_for_existing_tags(transport, run_event_multi):
 
 def test_client_keeps_key_case_for_existing_tags_with_uppercase_user_key(transport, run_event_multi):
     """
-    Tags set through config keep their case, so a user key can reach _update_tag_facet
+    Tags set through config keep their case, so a user key can reach _merge_tags
     uppercased. Matching against the facet must stay case-insensitive in that direction
     too, otherwise the integration tag is neither dropped nor overridden and both end up
     on the event.

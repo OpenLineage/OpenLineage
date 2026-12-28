@@ -244,9 +244,9 @@ jobs:
       - persist_to_workspace:
           root: ~/
           paths:
-            - openlineage/integration/sql/target/debug/*.so
+            - openlineage/integration/sql/target/release/*.so
       - store_artifacts:
-          path: ./target/debug/
+          path: ./target/release/
           destination: sql-linux-artifacts
 
   compile-integration-sql-java-macos:
@@ -264,9 +264,9 @@ jobs:
       - persist_to_workspace:
           root: ~/
           paths:
-            - openlineage/integration/sql/target/debug/*.dylib
+            - openlineage/integration/sql/target/release/*.dylib
       - store_artifacts:
-          path: ../target/debug/*.dylib
+          path: ../target/release/*.dylib
           destination: sql-macos-artifacts
 
   build-integration-sql-java:
