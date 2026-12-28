@@ -29,6 +29,7 @@ class Job(RedactMixin):
     Selected subset of facets of the parent job (not the current job), forwarded here for convenience.
     See the parent job's own event for full information.
     """
+    _skip_redact: ClassVar[list[str]] = ["namespace", "name"]
 
 
 @attr.define
@@ -41,7 +42,6 @@ class ParentRunFacet(RunFacet):
     run: Run
     job: Job
     root: Root | None = attr.field(default=None)
-    _additional_skip_redact: ClassVar[list[str]] = ["job", "run"]
 
     @staticmethod
     def _get_schema() -> str:
@@ -63,7 +63,6 @@ class ParentRunFacet(RunFacet):
 class Root(RedactMixin):
     run: RootRun
     job: RootJob
-    _skip_redact: ClassVar[list[str]] = ["run", "job"]
 
 
 @attr.define
@@ -125,6 +124,7 @@ class Run(RedactMixin):
     Selected subset of facets of the parent run (not the current run), forwarded here for convenience.
     See the parent run's own event for full information.
     """
+    _skip_redact: ClassVar[list[str]] = ["runId"]
 
     @runId.validator
     def runid_check(self, attribute: str, value: str) -> None:  # noqa: ARG002

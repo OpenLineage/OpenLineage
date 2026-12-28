@@ -242,15 +242,15 @@
     - class_name: ParentJobFacet
       redact_fields: []
 - module: parent_run
+  # Job/Run are inline nested classes and do not receive extra_template_data during
+  # generation; the generator template falls back to these leaf fields for them.
   classes:
     - class_name: Job
       redact_fields:
         - namespace
         - name
     - class_name: ParentRunFacet
-      redact_fields:
-        - job
-        - run
+      redact_fields: []
     - class_name: Run
       redact_fields:
         - runId
@@ -262,9 +262,7 @@
         - namespace
         - name
     - class_name: Root
-      redact_fields:
-        - run
-        - job
+      redact_fields: []
 - module: processing_engine_run
   classes:
     - class_name: ProcessingEngineRunFacet

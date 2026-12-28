@@ -141,6 +141,14 @@ class {{ class_name }}:
 {%- endif -%}
 {#- try to match redfact fields per module_name -#}
 {%- set redact_fields = redactions | selectattr("module_name", "equalto", module.name) | first -%}
+{#- Inline nested Job/Run classes (ParentRunFacet) do not receive extra_template_data,
+    so their redact_fields.yml entries never arrive; fall back to the identifying leaf
+    fields declared there, matching the base Job/Run classes. -#}
+{%- if not redact_fields and module.name == 'parent_run' and class_name == 'Job' -%}
+{%- set redact_fields = {"fields": ["namespace", "name"]} -%}
+{%- elif not redact_fields and module.name == 'parent_run' and class_name == 'Run' -%}
+{%- set redact_fields = {"fields": ["runId"]} -%}
+{%- endif -%}
 {%- if redact_fields and redact_fields["fields"] -%}
     {%- if base_class == 'RedactMixin' %}
     _skip_redact
