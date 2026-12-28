@@ -70,6 +70,16 @@ class TestAsyncHttpConfig:
         assert config.max_queue_size == 2000
         assert config.max_concurrent_requests == 25
 
+    def test_async_http_auth_api_key_without_type_is_not_dropped(self):
+        config = AsyncHttpConfig.from_dict(
+            {
+                "type": "async_http",
+                "url": "http://backend:5000",
+                "auth": {"apiKey": "1500100900"},
+            },
+        )
+        assert config.auth.get_bearer() == "Bearer 1500100900"
+
     def test_async_http_retry_config_merges_with_defaults(self):
         """Test that partial retry config is merged with defaults, not replaced"""
         config = AsyncHttpConfig.from_dict(
