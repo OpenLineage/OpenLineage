@@ -767,7 +767,8 @@ First-level keys match against the `integration` field in `JobTypeJobFacet` Seco
 Value `true` uses async transport, `false` or lack of value uses synchronous HTTP transport.
 Use `"*"` to match all integrations or job types. All matching is case-insensitive.
 
-When the mapping for some `integration` - `jobType` pair aren't provided, it will use synchronous HTTPTransport. 
+When the mapping for some `integration` - `jobType` pair aren't provided, it will use synchronous HTTPTransport.
+When several rules match, the most specific one wins, regardless of declaration order: exact integration and job type first, then exact integration with `"*"` job type, then `"*"` integration with exact job type, then the double wildcard. So `"*": {"*": true}` with `dbt: {"*": false}` sends everything async except dbt events.
 If you want to send all events via async transport, use double wildcard configuration. It will force async transport even if the `JobTypeJobFacet` is not present.
 
 ```yaml
@@ -926,6 +927,7 @@ Value `true` uses async transport, `false` or missing value uses synchronous tra
 Use `"*"` to match all integrations or job types. All matching is case-insensitive.
 
 When no mapping is provided for an `integration` - `jobType` pair, it uses synchronous transport.
+When several rules match, the most specific one wins, regardless of declaration order: exact integration and job type first, then exact integration with `"*"` job type, then `"*"` integration with exact job type, then the double wildcard. So `"*": {"*": true}` with `dbt: {"*": false}` sends everything async except dbt events. The double wildcard also applies when the `JobTypeJobFacet` is not present.
 To send all events via async transport, use double wildcard configuration:
 
 ```yaml

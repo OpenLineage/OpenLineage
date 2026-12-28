@@ -157,31 +157,38 @@ class DatadogTransport(Transport):
         Returns True if the event matches the configured rules for async transport.
         """
 
-        # Check for double wildcard first - if present, use async for all events
-        wildcard_rules = self.config.async_transport_rules.get("*", {})
-        if wildcard_rules.get("*"):
-            return True
+        rules: dict[str, dict[str, bool]] = {}
+        for rule_integration, job_type_rules in self.config.async_transport_rules.items():
+            normalized = rules.setdefault(rule_integration.lower(), {})
+            for rule_job_type, use_async in (job_type_rules or {}).items():
+                normalized.setdefault(rule_job_type.lower(), use_async)
+
+        double_wildcard = rules.get("*", {}).get("*", False)
 
         if not isinstance(event, (RunEvent, JobEvent, event_v2.RunEvent, event_v2.JobEvent)):
-            return False
+            return double_wildcard
 
         job_facets = event.job.facets
         if not job_facets:
-            return False
+            return double_wildcard
 
         job_type_facet = job_facets.get("jobType")
         if not job_type_facet:
-            return False
+            return double_wildcard
 
         integration = (getattr(job_type_facet, "integration", "") or "").lower()
         job_type = (getattr(job_type_facet, "jobType", "") or "").lower()
 
         if not integration:
-            return False
+            return double_wildcard
 
-        for rule_integration, job_type_rules in self.config.async_transport_rules.items():
-            if rule_integration == "*" or rule_integration.lower() == integration:
-                for rule_job_type, use_async in job_type_rules.items():
-                    if rule_job_type == "*" or rule_job_type.lower() == job_type:
-                        return use_async
+        # Most specific rule wins, regardless of declaration order, so an
+        # explicit false for one integration is not overridden by a wildcard.
+        candidates = [(integration, job_type), (integration, "*"), ("*", job_type), ("*", "*")]
+        for rule_integration, rule_job_type in candidates:
+            if not rule_job_type:
+                continue
+            job_type_rules = rules.get(rule_integration, {})
+            if rule_job_type in job_type_rules:
+                return job_type_rules[rule_job_type]
         return False

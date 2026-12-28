@@ -1054,6 +1054,27 @@ class TestDatadogTransportAsyncRules:
         mock_http_instance.reset_mock()
         mock_async_instance.reset_mock()
 
+    @pytest.mark.parametrize(
+        ("rules", "use_async"),
+        [
+            ({"*": {"*": True}, "dbt": {"*": False}}, False),
+            ({"dbt": {"*": False}, "*": {"*": True}}, False),
+            ({"*": {"model": True}, "dbt": {"*": False}}, False),
+            ({"dbt": {"*": True, "model": False}}, False),
+            ({"dbt": {"model": False, "*": True}}, False),
+            ({"*": {"*": False}, "dbt": {"model": True}}, True),
+            ({"*": {"model": False}, "dbt": {"*": True}}, True),
+            ({"DBT": {"*": False}, "dbt": {"model": True}}, True),
+        ],
+    )
+    @patch("openlineage.client.transport.datadog.HttpTransport")
+    @patch("openlineage.client.transport.datadog.AsyncHttpTransport")
+    def test_specific_async_rules_win_over_wildcards(self, mock_async_http, mock_http, rules, use_async):
+        config = DatadogConfig.from_dict({"apiKey": "test-key", "async_transport_rules": rules})
+        transport = DatadogTransport(config)
+
+        assert transport._should_use_async_transport(self._create_event("dbt", "model")) is use_async
+
 
 class TestDatadogTransportIntegration:
     """Integration-style tests without mocking the underlying transports."""
