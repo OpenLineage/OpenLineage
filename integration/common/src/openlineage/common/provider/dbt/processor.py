@@ -1189,7 +1189,7 @@ class DbtArtifactProcessor:
 
         Catalog values arrive as floats (``1.0``) or strings, adapter responses as ints.
         Negative values are sentinels for unknown (e.g. ``rows_affected: -1``),
-        and unparseable values are dropped rather than failing event processing.
+        and unparsable values are dropped rather than failing event processing.
         """
         if value is None or isinstance(value, bool):
             return None

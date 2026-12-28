@@ -2503,6 +2503,12 @@ class TestOutputStatistics:
                 id="zero-rows-kept-next-to-known-size",
             ),
             pytest.param(
+                {"num_bytes": {"value": 16.0}},
+                None,
+                (None, 16),
+                id="byte-only-catalog-size-kept",
+            ),
+            pytest.param(
                 {"num_rows": {"value": 0.0}, "num_bytes": {"value": 16.0}},
                 {"rows_affected": 5},
                 (0, 16),
@@ -2519,6 +2525,12 @@ class TestOutputStatistics:
                 {"rows_affected": 5},
                 (5, None),
                 id="adapter-response-fills-unknown",
+            ),
+            pytest.param(
+                {},
+                {"bytes_processed": 99},
+                (None, 99),
+                id="adapter-response-bytes-fill-unknown-size",
             ),
             pytest.param(
                 {"num_rows": {"value": None}, "num_bytes": {"value": "16.0"}},
