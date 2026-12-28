@@ -282,6 +282,35 @@ class SparkOpenLineageExtensionVisitorWrapperTest {
   }
 
   @Test
+  void testLoadProvidersSkipsClassloaderWithOwnCopyOfInterface(@TempDir Path dir) throws Exception {
+    String providerName = "com.example.connector.ConnectorExtensionProvider";
+    compileProvider(dir, providerName, "com.example.connector");
+    Path services = dir.resolve(SERVICES_FILE);
+    Files.createDirectories(services.getParent());
+    Files.write(services, Collections.singletonList(providerName));
+    URL connectorJar = dir.toUri().toURL();
+
+    // like Hive's isolated client loader, which gets its own copy of the extension interface and
+    // of the connector passed with --jars, and comes before the classloader of --jars
+    try (URLClassLoader isolated =
+            new URLClassLoader(
+                new URL[] {location(OpenLineageExtensionProvider.class), connectorJar}, null);
+        URLClassLoader jarsLoader =
+            new URLClassLoader(new URL[] {connectorJar}, getClass().getClassLoader())) {
+      List<OpenLineageExtensionProvider> providers =
+          SparkOpenLineageExtensionVisitorWrapper.loadProviders(
+              Arrays.asList(isolated, jarsLoader));
+
+      assertThat(providers)
+          .anySatisfy(
+              p -> {
+                assertThat(p.getClass().getName()).isEqualTo(providerName);
+                assertThat(p.getClass().getClassLoader()).isSameAs(jarsLoader);
+              });
+    }
+  }
+
+  @Test
   void testLoadProvidersSkipsProviderWhichFailsToLoad(@TempDir Path dir) throws Exception {
     Path services = dir.resolve(SERVICES_FILE);
     Files.createDirectories(services.getParent());
@@ -464,30 +493,9 @@ class SparkOpenLineageExtensionVisitorWrapperTest {
 
   @Test
   void testLoadVisitorFallsBackToOwnClassloader(@TempDir Path dir) throws Exception {
-    JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-    assumeTrue(compiler != null, "requires a JDK");
     // an unshaded connector, whose visitor comes from spark-extension-interfaces
-    Path provider =
-        writeSource(
-            dir,
-            "com/example/unshaded/UnshadedExtensionProvider.java",
-            "package com.example.unshaded;\n"
-                + "public class UnshadedExtensionProvider implements "
-                + OpenLineageExtensionProvider.class.getName()
-                + " {\n"
-                + "  public String shadedPackage() { return \"io.openlineage.spark.shade\"; }\n"
-                + "}\n");
-    int result =
-        compiler.run(
-            null,
-            null,
-            null,
-            "-classpath",
-            Paths.get(location(OpenLineageExtensionProvider.class).toURI()).toString(),
-            "-d",
-            dir.toString(),
-            provider.toString());
-    assertThat(result).isZero();
+    compileProvider(
+        dir, "com.example.unshaded.UnshadedExtensionProvider", "io.openlineage.spark.shade");
 
     // the connector is in a parent classloader, which cannot see spark-extension-interfaces added
     // to the classloader of the agent
@@ -519,6 +527,36 @@ class SparkOpenLineageExtensionVisitorWrapperTest {
   }
 
   @Test
+  void testLoadVisitorFallsBackToOwnClassloaderWhenVisitorFailsToLink(@TempDir Path dir)
+      throws Exception {
+    compileProvider(
+        dir, "com.example.unshaded.UnshadedExtensionProvider", "io.openlineage.spark.shade");
+    String visitorClassName = SparkOpenLineageExtensionVisitor.class.getName();
+
+    // the connector's classloader finds the visitor, but cannot link it
+    try (URLClassLoader connectorLoader =
+        new URLClassLoader(new URL[] {dir.toUri().toURL()}, getClass().getClassLoader()) {
+          @Override
+          protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (visitorClassName.equals(name)) {
+              throw new NoClassDefFoundError("com/example/unshaded/Missing");
+            }
+            return super.loadClass(name, resolve);
+          }
+        }) {
+      OpenLineageExtensionProvider unshadedProvider =
+          (OpenLineageExtensionProvider)
+              connectorLoader
+                  .loadClass("com.example.unshaded.UnshadedExtensionProvider")
+                  .newInstance();
+
+      assertThat(SparkOpenLineageExtensionVisitorWrapper.loadVisitor(unshadedProvider))
+          .hasValueSatisfying(
+              v -> assertThat(v).isInstanceOf(SparkOpenLineageExtensionVisitor.class));
+    }
+  }
+
+  @Test
   void testLoadVisitorSkipsProviderWithMissingVisitor() {
     assertThat(SparkOpenLineageExtensionVisitorWrapper.loadVisitor(new MissingVisitorProvider()))
         .isEmpty();
@@ -529,6 +567,40 @@ class SparkOpenLineageExtensionVisitorWrapperTest {
     public String shadedPackage() {
       return "com.example.missing";
     }
+  }
+
+  private static void compileProvider(Path dir, String className, String shadedPackage)
+      throws Exception {
+    JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+    assumeTrue(compiler != null, "requires a JDK");
+    int lastDot = className.lastIndexOf('.');
+    Path provider =
+        writeSource(
+            dir,
+            className.replace('.', '/') + ".java",
+            "package "
+                + className.substring(0, lastDot)
+                + ";\n"
+                + "public class "
+                + className.substring(lastDot + 1)
+                + " implements "
+                + OpenLineageExtensionProvider.class.getName()
+                + " {\n"
+                + "  public String shadedPackage() { return \""
+                + shadedPackage
+                + "\"; }\n"
+                + "}\n");
+    int result =
+        compiler.run(
+            null,
+            null,
+            null,
+            "-classpath",
+            Paths.get(location(OpenLineageExtensionProvider.class).toURI()).toString(),
+            "-d",
+            dir.toString(),
+            provider.toString());
+    assertThat(result).isZero();
   }
 
   private static Path writeSource(Path dir, String path, String source) throws Exception {

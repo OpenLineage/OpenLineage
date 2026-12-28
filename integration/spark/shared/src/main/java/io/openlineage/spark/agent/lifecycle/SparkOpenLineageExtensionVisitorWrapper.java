@@ -230,7 +230,7 @@ public final class SparkOpenLineageExtensionVisitorWrapper {
     return Optional.empty();
   }
 
-  private static List<Object> init(String testExtensionProvider) throws IOException {
+  private static List<Object> init(String testExtensionProvider) {
     List<Object> objects = new ArrayList<>();
     // The following sequence of operations must be preserved as is.
     // We cannot use ResourceFinder or ServiceLoader to determine if there are any
@@ -262,18 +262,27 @@ public final class SparkOpenLineageExtensionVisitorWrapper {
    *
    * <p>The classloader of this class is tried first, so a provider it can see always implements its
    * {@link OpenLineageExtensionProvider}. Another classloader may hold its own copy of the
-   * interface (for example Hive's isolated metastore client loader), and a provider defined there
-   * would not be a subtype of it. Such providers are skipped instead of failing all of them.
+   * interface (for example Hive's isolated metastore client loader). A provider defined there is
+   * never a subtype of it, and looking the provider up there would hide a copy of it which another
+   * classloader can load, so such classloaders are not used. Providers which fail to load are
+   * skipped instead of failing all of them.
    */
   static List<OpenLineageExtensionProvider> loadProviders(
-      Collection<ClassLoader> contextClassloaders) throws IOException {
+      Collection<ClassLoader> contextClassloaders) {
+    // Mutates the state of available classloader(s). OpenLineageExtensionProvider is referenced
+    // only after this, so it is resolved after the class may have been defined in a parent
+    // classloader.
+    loadProviderToAvailableClassloaders(new ArrayList<>(contextClassloaders));
+
     Set<ClassLoader> orderedClassloaders = new LinkedHashSet<>();
+    orderedClassloaders.add(SparkOpenLineageExtensionVisitorWrapper.class.getClassLoader());
     orderedClassloaders.add(OpenLineageExtensionProvider.class.getClassLoader());
     orderedClassloaders.addAll(contextClassloaders);
-    List<ClassLoader> availableClassloaders = new ArrayList<>(orderedClassloaders);
-
-    // Mutates the state of available classloader(s)
-    loadProviderToAvailableClassloaders(availableClassloaders);
+    List<ClassLoader> availableClassloaders =
+        orderedClassloaders.stream()
+            .filter(Objects::nonNull)
+            .filter(SparkOpenLineageExtensionVisitorWrapper::sharesProviderInterface)
+            .collect(Collectors.toList());
     ExtensionClassloader classLoader = new ExtensionClassloader(availableClassloaders);
 
     Iterator<OpenLineageExtensionProvider> iterator =
@@ -300,8 +309,22 @@ public final class SparkOpenLineageExtensionVisitorWrapper {
     return providers;
   }
 
-  private static void loadProviderToAvailableClassloaders(List<ClassLoader> classloaders)
-      throws IOException {
+  /**
+   * Returns false for a classloader which resolves {@link OpenLineageExtensionProvider} to a
+   * different copy of it, since no provider it defines can be used.
+   */
+  private static boolean sharesProviderInterface(ClassLoader classloader) {
+    try {
+      return OpenLineageExtensionProvider.class.equals(
+          classloader.loadClass(providerCanonicalName));
+    } catch (ClassNotFoundException | LinkageError | RuntimeException e) {
+      // it cannot define providers, but it may still list services files of providers which
+      // another classloader defines
+      return true;
+    }
+  }
+
+  private static void loadProviderToAvailableClassloaders(List<ClassLoader> classloaders) {
     List<ClassLoader> filteredClassloaders =
         classloaders.stream()
             // Skip the class loader associated with SparkOpenLineageExtensionVisitorWrapper
@@ -406,17 +429,18 @@ public final class SparkOpenLineageExtensionVisitorWrapper {
     ClassLoader providerClassloader = provider.getClass().getClassLoader();
     try {
       return Class.forName(visitorClassName, true, providerClassloader);
-    } catch (ClassNotFoundException e) {
+    } catch (ClassNotFoundException | NoClassDefFoundError e) {
       ClassLoader ownClassloader = SparkOpenLineageExtensionVisitorWrapper.class.getClassLoader();
-      if (ownClassloader.equals(providerClassloader)) {
+      if (Objects.equals(ownClassloader, providerClassloader)) {
         throw e;
       }
       // the visitor may be visible only to this class, for example when an unshaded connector is
       // in a parent classloader and spark-extension-interfaces is added to the classloader of the
-      // agent
+      // agent. The provider's classloader may also find the visitor but fail to link a class which
+      // only the classloader of this class can see
       try {
         return Class.forName(visitorClassName, true, ownClassloader);
-      } catch (ClassNotFoundException fallbackFailure) {
+      } catch (ClassNotFoundException | NoClassDefFoundError fallbackFailure) {
         fallbackFailure.addSuppressed(e);
         throw fallbackFailure;
       }

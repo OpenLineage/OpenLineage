@@ -4,14 +4,17 @@
 */
 package io.openlineage.spark.agent.util;
 
-import com.google.common.collect.Iterators;
 import java.io.IOException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 
@@ -21,7 +24,7 @@ public class ExtensionClassloader extends ClassLoader {
   private final Set<ClassLoader> classLoaders = new LinkedHashSet<>();
 
   public ExtensionClassloader(Collection<ClassLoader> aclassLoaders) {
-    classLoaders.addAll(aclassLoaders);
+    aclassLoaders.stream().filter(Objects::nonNull).forEach(classLoaders::add);
   }
 
   @Override
@@ -33,8 +36,8 @@ public class ExtensionClassloader extends ClassLoader {
         Class<?> aClass = cl.loadClass(name);
         log.trace("Classloader {} successfully loaded a class: {}", cl, aClass);
         return aClass;
-      } catch (NoClassDefFoundError | Exception e) {
-        // expected whenever a later classloader can see the class
+      } catch (LinkageError | Exception e) {
+        // expected whenever a later classloader can see the class, or has a copy of it which links
         log.debug("Classloader {} failed to load {} class", cl, name);
         failures.add(e);
       }
@@ -46,20 +49,26 @@ public class ExtensionClassloader extends ClassLoader {
     throw notFound;
   }
 
+  /**
+   * Returns the resources of all classloaders, each one once. A classloader usually returns the
+   * resources of its parent too, and the parent may be in the list as well.
+   */
   @Override
-  public Enumeration<URL> getResources(String name) throws IOException {
-    List<Enumeration<URL>> enumerations = new ArrayList<>();
-
+  public Enumeration<URL> getResources(String name) {
+    // keyed by the external form, since URL.equals may resolve host names
+    Map<String, URL> resources = new LinkedHashMap<>();
     for (ClassLoader classLoader : classLoaders) {
       // skip only the failing classloader, so the others can still provide their resources
       try {
-        enumerations.add(classLoader.getResources(name));
-      } catch (IOException e) {
+        Enumeration<URL> urls = classLoader.getResources(name);
+        while (urls != null && urls.hasMoreElements()) {
+          URL url = urls.nextElement();
+          resources.putIfAbsent(url.toExternalForm(), url);
+        }
+      } catch (IOException | RuntimeException e) {
         log.warn("Skipping classloader {} which failed to list {} resources", classLoader, name, e);
       }
     }
-
-    return Iterators.asEnumeration(
-        Iterators.concat(enumerations.stream().map(Iterators::forEnumeration).iterator()));
+    return Collections.enumeration(resources.values());
   }
 }

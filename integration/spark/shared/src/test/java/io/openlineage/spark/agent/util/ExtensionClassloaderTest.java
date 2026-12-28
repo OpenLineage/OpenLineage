@@ -29,6 +29,23 @@ class ExtensionClassloaderTest {
   }
 
   @Test
+  void testLoadClassFallsThroughLinkageError() throws Exception {
+    // like a copy of the class compiled for a newer JDK
+    ClassLoader incompatible =
+        new ClassLoader(null) {
+          @Override
+          protected Class<?> loadClass(String name, boolean resolve) {
+            throw new UnsupportedClassVersionError(name);
+          }
+        };
+    ExtensionClassloader classloader =
+        new ExtensionClassloader(Arrays.asList(incompatible, getClass().getClassLoader()));
+
+    assertThat(classloader.loadClass(ExtensionClassloaderTest.class.getName()))
+        .isSameAs(ExtensionClassloaderTest.class);
+  }
+
+  @Test
   void testLoadClassReportsEveryClassloaderFailure() throws Exception {
     try (URLClassLoader first = new URLClassLoader(new URL[0], null);
         URLClassLoader second = new URLClassLoader(new URL[0], null)) {
@@ -44,17 +61,46 @@ class ExtensionClassloaderTest {
   void testGetResourcesSkipsClassloaderWhichFails() throws Exception {
     String resource = ExtensionClassloaderTest.class.getName().replace('.', '/') + ".class";
     try (URLClassLoader failing =
-        new URLClassLoader(new URL[0], null) {
-          @Override
-          public Enumeration<URL> getResources(String name) throws IOException {
-            throw new IOException("cannot list " + name);
-          }
-        }) {
+            new URLClassLoader(new URL[0], null) {
+              @Override
+              public Enumeration<URL> getResources(String name) throws IOException {
+                throw new IOException("cannot list " + name);
+              }
+            };
+        URLClassLoader closed =
+            new URLClassLoader(new URL[0], null) {
+              @Override
+              public Enumeration<URL> getResources(String name) {
+                throw new IllegalStateException("closed");
+              }
+            };
+        URLClassLoader broken =
+            new URLClassLoader(new URL[0], null) {
+              @Override
+              public Enumeration<URL> getResources(String name) {
+                return null;
+              }
+            }) {
       ExtensionClassloader classloader =
-          new ExtensionClassloader(Arrays.asList(failing, getClass().getClassLoader()));
+          new ExtensionClassloader(
+              Arrays.asList(failing, closed, broken, null, getClass().getClassLoader()));
 
       assertThat(Collections.list(classloader.getResources(resource)))
           .containsExactly(getClass().getClassLoader().getResource(resource));
+    }
+  }
+
+  @Test
+  void testGetResourcesReturnsResourceOfSharedParentOnce() throws Exception {
+    String resource = ExtensionClassloaderTest.class.getName().replace('.', '/') + ".class";
+    ClassLoader parent = getClass().getClassLoader();
+    try (URLClassLoader first = new URLClassLoader(new URL[0], parent);
+        URLClassLoader second = new URLClassLoader(new URL[0], parent)) {
+      ExtensionClassloader classloader =
+          new ExtensionClassloader(Arrays.asList(parent, first, second));
+
+      assertThat(Collections.list(classloader.getResources(resource)))
+          .containsExactly(parent.getResource(resource));
     }
   }
 }
