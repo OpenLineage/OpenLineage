@@ -745,21 +745,21 @@ class DbtArtifactProcessor:
                     ),
                     programmingLanguage="sql",
                 )
-            start = RunEvent(
-                eventType=RunState.START,
-                eventTime=started_at,
-                run=self.get_run(run_id=run_id, run_facets=start_facets),
-                job=job,
-                producer=self.producer,
-                inputs=[source_dataset],
+            start = self._event(
+                RunState.START,
+                started_at,
+                self.get_run(run_id=run_id, run_facets=start_facets),
+                job,
+                [source_dataset],
+                [],
             )
-            end = RunEvent(
-                eventType=RunState.COMPLETE if succeeded else RunState.FAIL,
-                eventTime=completed_at,
-                run=self.get_run(run_id=run_id, query_id=self.get_query_id(result), run_facets=end_facets),
-                job=job,
-                producer=self.producer,
-                inputs=[source_dataset],
+            end = self._event(
+                RunState.COMPLETE if succeeded else RunState.FAIL,
+                completed_at,
+                self.get_run(run_id=run_id, query_id=self.get_query_id(result), run_facets=end_facets),
+                job,
+                [source_dataset],
+                [],
             )
             events.add(DbtRunResult(start, complete=end) if succeeded else DbtRunResult(start, fail=end))
         return events
@@ -849,7 +849,7 @@ class DbtArtifactProcessor:
                 status = "error"
             else:
                 status = "success"
-            # Only tests that failed and are not warn severity count, and dbt's warn results are left out.
+            # Same rule as the status above: only tests that failed the run as dbt decides it count.
             # Each message gets its test name in front, as one model can have several failing tests.
             error_message = "\n".join(failed_test_messages.get(unique_id, [])) or None
             events.add(
@@ -1017,23 +1017,28 @@ class DbtArtifactProcessor:
         return parents[-1:]
 
     def _failed_test_messages(self, context: DbtRunContext, nodes: dict) -> dict[str, list[str]]:
-        """dbt's message for each failed, non-warn data test, by the id of the resource it checks.
+        """dbt's message for each data test that failed the run, by the id of the resource it checks.
 
         The message is "<test name>: <dbt message>", for example
         "not_null_orders_id: Got 3 results, configured to fail if != 0". dbt's message alone does not say
         which test failed, and the per-model test event covers all the tests of that model.
+
+        A test counts as failed the same way the per-model test status decides it, from the severity dbt
+        applied and not the configured one. So a severity warn test that fails under --warn-error counts,
+        and so does a test whose query errors, while a warn result does not.
         """
         messages: dict[str, list[str]] = collections.defaultdict(list)
         for run in context.run_results["results"]:
             if not run["unique_id"].startswith("test."):
                 continue
             message = run.get("message")
-            # dbt gives "warn" (with a message) to an error-severity test that only crossed warn_if.
-            # It does not fail the run, so it is not a failed test here either.
-            if run["status"] in ("pass", "warn") or not message:
+            if not message:
                 continue
             test_node = nodes[run["unique_id"]]
-            if ((test_node.get("config") or {}).get("severity") or "").lower() == "warn":
+            status = run["status"]
+            if not dbt_test_blocks_pipeline(
+                dbt_test_status(status), dbt_test_applied_severity(test_node, status)
+            ):
                 continue
             tested_node_ids = self._tested_node_ids(
                 run["unique_id"], test_node, context.manifest["parent_map"]

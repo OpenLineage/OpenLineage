@@ -954,6 +954,41 @@ class TestAggregateTestEventStatus:
             "t1: Got 2 results, configured to fail if != 0"
         )
 
+    def test_warn_severity_test_failed_by_warn_error_is_in_message(self, processor):
+        # --warn-error turns a severity warn failure into status fail, and dbt fails the run
+        results = [
+            {
+                "unique_id": "test.project.t0",
+                "status": "fail",
+                "failures": 5,
+                "message": "Got 5 results, configured to fail if != 0",
+                "_severity": "warn",
+            },
+        ]
+        events = self._events(processor, results)
+
+        assert len(events.fails) == 1
+        assert events.fails[0].run.facets["errorMessage"].message == (
+            "t0: Got 5 results, configured to fail if != 0"
+        )
+
+    def test_warn_severity_test_whose_query_errors_is_in_message(self, processor):
+        # a test whose query errors fails the run, even when it is configured as severity warn
+        results = [
+            {
+                "unique_id": "test.project.t0",
+                "status": "error",
+                "message": "Database Error in test t0 (models/schema.yml)",
+                "_severity": "warn",
+            },
+        ]
+        events = self._events(processor, results)
+
+        assert len(events.fails) == 1
+        assert events.fails[0].run.facets["errorMessage"].message == (
+            "t0: Database Error in test t0 (models/schema.yml)"
+        )
+
     def test_no_message_means_no_error_message_facet(self, processor):
         results = [{"unique_id": "test.project.t0", "status": "fail", "message": None, "_severity": "error"}]
         events = self._events(processor, results)
