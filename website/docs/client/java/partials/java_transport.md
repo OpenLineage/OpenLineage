@@ -26,10 +26,23 @@ Allows sending events to HTTP endpoint, using [ApacheHTTPClient](https://hc.apac
   - `host` - string, proxy host name or IP address. Required if `proxy` is set.
   - `port` - integer, proxy port. Optional, default: `8080`.
   - `nonProxyHosts` - string, comma-separated list of host patterns that bypass the proxy (e.g. `"localhost,*.internal"`). Optional.
+- `maxRetries` - integer, how many times a failed request is retried. Optional, default: `1`. Set to `0` to disable retries. Added in v1.57.0.
+- `retryIntervalMillis` - integer, base wait (in milliseconds) before the first retry. Optional, default: `1000`. Added in v1.57.0.
+- `retryIntervalMultiplier` - number, factor the wait grows by on each next retry. Optional, default: `2.0`. Added in v1.57.0.
+- `maxRetryIntervalMillis` - integer, upper limit (in milliseconds) for a single wait, including one requested by a `Retry-After` header. Optional, default: `60000`. Added in v1.57.0.
 
 #### Behavior
 
 Events are serialized to JSON, and then are send as HTTP POST request with `Content-Type: application/json`.
+
+Failed requests are retried up to `maxRetries` times. A request is retried when the server responds with `429`, `500`, `502`, `503` or `504`,
+or when it fails with an I/O error such as a refused connection, a reset connection or a timeout. Unknown hosts, TLS errors and an interrupted emitting thread are not retried.
+Retrying can deliver the same event twice; consumers are expected to tolerate duplicates.
+
+The wait before retry `n` is chosen as follows:
+
+- If the response carries a `Retry-After` header with a positive value (seconds or an HTTP date), the wait is that value, limited to `maxRetryIntervalMillis`. A zero or negative `maxRetryIntervalMillis` makes this wait zero.
+- Otherwise (no response, or a missing, invalid, zero or past `Retry-After`), the wait is a random value between `0` and `min(retryIntervalMillis * retryIntervalMultiplier^(n-1), maxRetryIntervalMillis)`. If any of these three settings is zero or negative, this wait is zero.
 
 #### Unix Domain Socket
 
