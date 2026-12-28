@@ -162,6 +162,36 @@ class LineageCompatibilityConverterTest {
 
   @Test
   @SneakyThrows
+  void legacyModeKeepsOnlyFieldLevelEdgesForSubfieldLineage() {
+    String city =
+        withPath(datasetInput("in", "raw", "address"), "{\"type\":\"FIELD\",\"name\":\"city\"}");
+    String zip =
+        withPath(datasetInput("in", "raw", "address"), "{\"type\":\"FIELD\",\"name\":\"zip\"}");
+    RunEvent event =
+        runEvent(
+            "{\"lineage\":{\"_producer\":\"https://lineage-producer.example\","
+                + "\"entries\":[{\"namespace\":\"out\",\"name\":\"orders\",\"type\":\"DATASET\","
+                + "\"fields\":{\"location\":{\"inputs\":["
+                + city
+                + ","
+                + zip
+                + "],\"subfields\":[{\"path\":[{\"type\":\"FIELD\",\"name\":\"city\"}],\"inputs\":["
+                + city
+                + "]}]}}}]}}",
+            "[]",
+            "[{\"namespace\":\"out\",\"name\":\"orders\"}]");
+
+    JsonNode converted =
+        MAPPER.valueToTree(
+            LineageCompatibilityConverter.convert(event, LineageCompatibility.LEGACY));
+
+    assertThat(converted.at("/outputs/0/facets/columnLineage/fields/location/inputFields"))
+        .isEqualTo(MAPPER.readTree("[" + legacyInputField("in", "raw", "address") + "]"));
+    assertThat(converted.at("/job/facets/lineage/entries/0/fields/location/subfields")).hasSize(1);
+  }
+
+  @Test
+  @SneakyThrows
   void legacyModeReturnsSameEventWhenAlreadyInSyncWithColumnLineage() {
     RunEvent dualEmitted =
         runEvent(
@@ -1129,6 +1159,10 @@ class LineageCompatibilityConverterTest {
   private static String transformedDatasetInput(String namespace, String name, String field) {
     return datasetInput(namespace, name, field)
         .replace("}", ",\"transformations\":[{\"type\":\"DIRECT\",\"subtype\":\"IDENTITY\"}]}");
+  }
+
+  private static String withPath(String input, String segment) {
+    return input.replace("}", ",\"path\":[" + segment + "]}");
   }
 
   private static String legacyInput(String modernInput) {

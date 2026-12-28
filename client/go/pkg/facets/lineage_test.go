@@ -78,3 +78,14 @@ func TestLineageJobIdentityFieldsAreValidatedOnUnmarshal(t *testing.T) {
 		t.Fatalf("json.Unmarshal() error = %v, want missing namespace error", err)
 	}
 }
+
+func TestLineageDatasetInputPathRequiresField(t *testing.T) {
+	var input LineageDatasetInput
+	err := json.Unmarshal(
+		[]byte(`{"type":"DATASET","namespace":"db","name":"orders","path":[{"type":"FIELD","name":"city"}]}`),
+		&input,
+	)
+	if err == nil || !strings.Contains(err.Error(), `"field" is required when "path" is set`) {
+		t.Fatalf("json.Unmarshal() error = %v, want missing field error", err)
+	}
+}

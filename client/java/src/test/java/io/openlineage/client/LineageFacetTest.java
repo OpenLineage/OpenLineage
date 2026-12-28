@@ -20,6 +20,8 @@ import io.openlineage.client.OpenLineage.LineageFieldEntry;
 import io.openlineage.client.OpenLineage.LineageInput;
 import io.openlineage.client.OpenLineage.LineageJobEntry;
 import io.openlineage.client.OpenLineage.LineageJobInput;
+import io.openlineage.client.OpenLineage.LineagePathSegment;
+import io.openlineage.client.OpenLineage.LineageSubfieldEntry;
 import io.openlineage.client.OpenLineage.LineageTransformation;
 import java.net.URI;
 import java.util.Arrays;
@@ -161,6 +163,59 @@ class LineageFacetTest {
   }
 
   @Test
+  void fieldEntryRoundTripsPathsAndSubfields() throws JsonProcessingException {
+    LineagePathSegment city =
+        openLineage.newLineagePathSegmentBuilder().type("FIELD").name("city").build();
+    LineageInput source =
+        openLineage
+            .newLineageDatasetInputBuilder()
+            .namespace("postgresql://warehouse")
+            .name("raw.orders")
+            .type(LineageDatasetInput.Type.DATASET)
+            .field("address")
+            .path(Collections.singletonList(city))
+            .build();
+    LineageSubfieldEntry subfield =
+        openLineage
+            .newLineageSubfieldEntryBuilder()
+            .path(Collections.singletonList(city))
+            .inputs(Collections.singletonList(source))
+            .build();
+    LineageFieldEntry fieldEntry =
+        openLineage
+            .newLineageFieldEntryBuilder()
+            .inputs(Collections.singletonList(source))
+            .subfields(Collections.singletonList(subfield))
+            .build();
+
+    LineageFieldEntry roundTripped =
+        mapper.readValue(mapper.writeValueAsString(fieldEntry), LineageFieldEntry.class);
+
+    assertThat(roundTripped).isEqualTo(fieldEntry);
+    assertThat(roundTripped.getSubfields().get(0).getInputs().get(0))
+        .isInstanceOf(LineageDatasetInput.class);
+  }
+
+  @Test
+  void pathAndSubfieldsAreOmittedWhenUnspecified() throws JsonProcessingException {
+    LineageFieldEntry fieldEntry =
+        openLineage
+            .newLineageFieldEntryBuilder()
+            .inputs(
+                Collections.<LineageInput>singletonList(
+                    openLineage
+                        .newLineageDatasetInputBuilder()
+                        .namespace("postgresql://warehouse")
+                        .name("raw.orders")
+                        .type(LineageDatasetInput.Type.DATASET)
+                        .field("address")
+                        .build()))
+            .build();
+
+    assertThat(mapper.writeValueAsString(fieldEntry)).doesNotContain("path", "subfields");
+  }
+
+  @Test
   void jobIdentityRequiresNamespaceAndNameTogether() {
     assertThrows(
         IllegalArgumentException.class,
@@ -177,6 +232,26 @@ class LineageFacetTest {
                 .newLineageJobInputBuilder()
                 .name("upstream_job")
                 .type(LineageJobInput.Type.JOB)
+                .build());
+  }
+
+  @Test
+  void datasetInputPathRequiresField() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            openLineage
+                .newLineageDatasetInputBuilder()
+                .namespace("postgresql://warehouse")
+                .name("raw.orders")
+                .type(LineageDatasetInput.Type.DATASET)
+                .path(
+                    Collections.singletonList(
+                        openLineage
+                            .newLineagePathSegmentBuilder()
+                            .type("FIELD")
+                            .name("city")
+                            .build()))
                 .build());
   }
 }

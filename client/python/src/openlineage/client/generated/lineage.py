@@ -38,7 +38,7 @@ class LineageDatasetEntry(RedactMixin):
 
     @staticmethod
     def _get_schema() -> str:
-        return "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageDatasetEntry"
+        return "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageDatasetEntry"
 
 
 @attr.define
@@ -58,7 +58,7 @@ class LineageDatasetFacet(DatasetFacet):
 
     @staticmethod
     def _get_schema() -> str:
-        return "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageDatasetFacet"
+        return "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageDatasetFacet"
 
 
 @attr.define
@@ -82,11 +82,26 @@ class LineageDatasetInput(RedactMixin):
     transformations: list[LineageTransformation] | None = attr.field(factory=list)
     """Transformations applied to the source data."""
 
+    path: list[LineagePathSegment] | None = attr.field(default=None)
+    """
+    The path inside the source field, from the outermost segment to the innermost. An omitted or empty
+    path means the whole field. When a reference cannot be fully resolved, the path ends before the
+    first unresolved segment.
+    """
     _skip_redact: ClassVar[list[str]] = ["namespace", "name", "type", "field"]
 
     @staticmethod
     def _get_schema() -> str:
-        return "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageDatasetInput"
+        return "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageDatasetInput"
+
+    @path.validator
+    def path_dependent_required_check(self, attribute: Any, value: Any) -> None:  # noqa: ARG002
+        if value is None:
+            return
+        missing = [name for name in ["field"] if getattr(self, name) is None]
+        if missing:
+            msg = f"{', '.join(missing)} required when path is set"
+            raise ValueError(msg)
 
 
 @attr.define
@@ -96,9 +111,15 @@ class LineageFieldEntry(RedactMixin):
     inputs: list[LineageInput]
     """Source entities and/or fields that feed into this target field."""
 
+    subfields: list[LineageSubfieldEntry] | None = attr.field(default=None)
+    """
+    Lineage for paths inside the target field. Every source listed here must also be covered by the
+    field's inputs. Each path may have only one entry.
+    """
+
     @staticmethod
     def _get_schema() -> str:
-        return "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageFieldEntry"
+        return "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageFieldEntry"
 
 
 @attr.define
@@ -127,7 +148,7 @@ class LineageJobEntry(RedactMixin):
 
     @staticmethod
     def _get_schema() -> str:
-        return "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageJobEntry"
+        return "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageJobEntry"
 
     @runId.validator
     def runid_check(self, attribute: str, value: str) -> None:  # noqa: ARG002
@@ -174,7 +195,7 @@ class LineageJobFacet(JobFacet):
 
     @staticmethod
     def _get_schema() -> str:
-        return "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageJobFacet"
+        return "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageJobFacet"
 
 
 @attr.define
@@ -203,7 +224,7 @@ class LineageJobInput(RedactMixin):
 
     @staticmethod
     def _get_schema() -> str:
-        return "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageJobInput"
+        return "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageJobInput"
 
     @runId.validator
     def runid_check(self, attribute: str, value: str) -> None:  # noqa: ARG002
@@ -239,6 +260,43 @@ A source dataset or job in an explicit lineage relationship.
 
 
 @attr.define
+class LineagePathSegment(RedactMixin):
+    """A segment of a path inside a field. Segments are equal when both type and name are equal."""
+
+    type: str  # noqa: A003
+    """
+    The segment type. The defined types are FIELD for a struct member and MAP_KEY for the value stored
+    under a string map key.
+    """
+    name: str
+    """The name of the struct member, or the map key."""
+
+    _skip_redact: ClassVar[list[str]] = ["type", "name"]
+
+    @staticmethod
+    def _get_schema() -> str:
+        return "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineagePathSegment"
+
+
+@attr.define
+class LineageSubfieldEntry(RedactMixin):
+    """Lineage for a single path inside a target field."""
+
+    path: list[LineagePathSegment]
+    """The path inside the target field, from the outermost segment to the innermost."""
+
+    inputs: list[LineageInput]
+    """
+    All source entities and/or fields that feed into this path, including sources that affect the whole
+    field and sources of longer paths under it.
+    """
+
+    @staticmethod
+    def _get_schema() -> str:
+        return "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageSubfieldEntry"
+
+
+@attr.define
 class LineageTransformation(RedactMixin):
     """A transformation applied to source data in a lineage relationship."""
 
@@ -260,4 +318,4 @@ class LineageTransformation(RedactMixin):
 
     @staticmethod
     def _get_schema() -> str:
-        return "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageTransformation"
+        return "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageTransformation"

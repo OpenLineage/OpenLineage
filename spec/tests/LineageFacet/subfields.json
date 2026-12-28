@@ -1,0 +1,153 @@
+{
+  "lineage": {
+    "_producer": "https://example.com/lineage",
+    "_schemaURL": "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageJobFacet",
+    "entries": [
+      {
+        "namespace": "postgresql://warehouse:5432",
+        "name": "public.enriched_orders",
+        "type": "DATASET",
+        "fields": {
+          "discount": {
+            "inputs": [
+              {
+                "namespace": "postgresql://warehouse:5432",
+                "name": "public.orders",
+                "type": "DATASET",
+                "field": "attrs",
+                "path": [
+                  {
+                    "type": "MAP_KEY",
+                    "name": "tier"
+                  }
+                ],
+                "transformations": [
+                  {
+                    "type": "INDIRECT",
+                    "subtype": "CONDITIONAL"
+                  }
+                ]
+              },
+              {
+                "namespace": "postgresql://warehouse:5432",
+                "name": "public.orders",
+                "type": "DATASET",
+                "field": "attrs",
+                "path": [
+                  {
+                    "type": "MAP_KEY",
+                    "name": "discount"
+                  }
+                ],
+                "transformations": [
+                  {
+                    "type": "DIRECT",
+                    "subtype": "TRANSFORMATION"
+                  }
+                ]
+              }
+            ]
+          },
+          "location": {
+            "inputs": [
+              {
+                "namespace": "postgresql://warehouse:5432",
+                "name": "public.orders",
+                "type": "DATASET",
+                "field": "address",
+                "path": [
+                  {
+                    "type": "FIELD",
+                    "name": "city"
+                  }
+                ],
+                "transformations": [
+                  {
+                    "type": "DIRECT",
+                    "subtype": "TRANSFORMATION"
+                  }
+                ]
+              },
+              {
+                "namespace": "postgresql://warehouse:5432",
+                "name": "public.orders",
+                "type": "DATASET",
+                "field": "address",
+                "path": [
+                  {
+                    "type": "FIELD",
+                    "name": "zip"
+                  }
+                ],
+                "transformations": [
+                  {
+                    "type": "DIRECT",
+                    "subtype": "TRANSFORMATION"
+                  }
+                ]
+              }
+            ],
+            "subfields": [
+              {
+                "path": [
+                  {
+                    "type": "FIELD",
+                    "name": "city"
+                  }
+                ],
+                "inputs": [
+                  {
+                    "namespace": "postgresql://warehouse:5432",
+                    "name": "public.orders",
+                    "type": "DATASET",
+                    "field": "address",
+                    "path": [
+                      {
+                        "type": "FIELD",
+                        "name": "city"
+                      }
+                    ],
+                    "transformations": [
+                      {
+                        "type": "DIRECT",
+                        "subtype": "IDENTITY"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "path": [
+                  {
+                    "type": "FIELD",
+                    "name": "zip"
+                  }
+                ],
+                "inputs": [
+                  {
+                    "namespace": "postgresql://warehouse:5432",
+                    "name": "public.orders",
+                    "type": "DATASET",
+                    "field": "address",
+                    "path": [
+                      {
+                        "type": "FIELD",
+                        "name": "zip"
+                      }
+                    ],
+                    "transformations": [
+                      {
+                        "type": "DIRECT",
+                        "subtype": "IDENTITY"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

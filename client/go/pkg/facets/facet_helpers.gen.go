@@ -537,7 +537,7 @@ func NewLineageDatasetFacet(
 ) *LineageDatasetFacet {
 	return &LineageDatasetFacet{
 		Producer:  producer,
-		SchemaURL: "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageDatasetFacet",
+		SchemaURL: "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageDatasetFacet",
 	}
 }
 
@@ -1119,7 +1119,7 @@ func NewLineageJobFacet(
 ) *LineageJobFacet {
 	return &LineageJobFacet{
 		Producer:  producer,
-		SchemaURL: "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageJobFacet",
+		SchemaURL: "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageJobFacet",
 		Entries:   entries,
 	}
 }
