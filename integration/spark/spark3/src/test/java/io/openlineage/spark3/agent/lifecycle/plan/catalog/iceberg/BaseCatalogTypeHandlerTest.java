@@ -406,9 +406,10 @@ class BaseCatalogTypeHandlerTest {
     assertThat(backendLoads).as("END input versions must not hit the catalog").hasValue(0);
 
     append(icebergTable, "second.parquet");
+    List<String> postCommitVersions = endInputVersions(olContext, relation, scan);
     String postCommitVersion = Long.toString(icebergTable.currentSnapshot().snapshotId());
 
-    assertThat(endInputVersions(olContext, relation, scan))
+    assertThat(postCommitVersions)
         .as("a commit through the same table instance shows as the post-commit snapshot")
         .containsOnly(postCommitVersion);
     assertThat(backendLoads).hasValue(0);

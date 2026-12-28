@@ -18,7 +18,6 @@ import io.openlineage.spark.agent.util.DatasetVersionUtils;
 import io.openlineage.spark.api.DatasetFactory;
 import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark3.agent.utils.DataSourceV2RelationDatasetExtractor;
-import io.openlineage.spark3.agent.utils.DatasetVersionDatasetFacetUtils;
 import java.util.List;
 import org.apache.spark.scheduler.SparkListenerJobEnd;
 import org.apache.spark.scheduler.SparkListenerJobStart;
@@ -65,18 +64,15 @@ class DataSourceV2RelationInputDatasetOnEndBuilderTest {
 
     try (MockedStatic planUtils3MockedStatic =
         mockStatic(DataSourceV2RelationDatasetExtractor.class)) {
-      try (MockedStatic facetUtilsMockedStatic =
-          mockStatic(DatasetVersionDatasetFacetUtils.class)) {
-        try (MockedStatic versionUtilsMockedStatic = mockStatic(DatasetVersionUtils.class)) {
-          when(DataSourceV2RelationDatasetExtractor.extractIncludingLoadedVersionFacet(
-                  factory, context, relation))
-              .thenReturn(datasets);
+      try (MockedStatic versionUtilsMockedStatic = mockStatic(DatasetVersionUtils.class)) {
+        when(DataSourceV2RelationDatasetExtractor.extractIncludingLoadedVersionFacet(
+                factory, context, relation))
+            .thenReturn(datasets);
 
-          Assertions.assertEquals(datasets, builder.apply(relation));
+        Assertions.assertEquals(datasets, builder.apply(relation));
 
-          versionUtilsMockedStatic.verify(
-              () -> DatasetVersionUtils.buildVersionFacets(any(), any(), any()), times(0));
-        }
+        versionUtilsMockedStatic.verify(
+            () -> DatasetVersionUtils.buildVersionFacets(any(), any(), any()), times(0));
       }
     }
   }

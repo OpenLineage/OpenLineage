@@ -220,8 +220,9 @@ public class IcebergHandler implements CatalogHandler {
     Optional<Table> loadedTable =
         ctx.getLoadedTable().flatMap(IcebergSparkTables::fromIcebergSparkTable);
     if (loadedTable.isPresent()) {
-      // May refresh the live table the driver commits through, from the listener thread; a failure
-      // is caught by the caller and only drops the version.
+      // May refresh the live table from the listener thread; a failure here is caught and drops
+      // only the version. extract() calls properties() earlier, outside a try, so a refresh
+      // failure usually surfaces there first.
       return loadedTable
           .map(Table::currentSnapshot)
           .map(snapshot -> Long.toString(snapshot.snapshotId()));
