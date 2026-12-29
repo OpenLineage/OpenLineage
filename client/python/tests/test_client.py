@@ -545,6 +545,54 @@ def test_collect_environment_variables():
     assert env_vars == {"ENV_VAR_1": "value1", "ENV_VAR_2": "value2"}
 
 
+@patch.dict(
+    os.environ,
+    {"MY_SECRET_VAR": "intended", "MY": "a", "SECRET": "b", "VAR": "c", "_": "d"},
+)
+def test_environment_variables_string_collects_exact_name_only():
+    # a plain string must not turn the membership test into substring matching
+    client = OpenLineageClient()
+    client._config = OpenLineageConfig(  # noqa: SLF001
+        facets=FacetsConfig(environment_variables="MY_SECRET_VAR")  # type: ignore[arg-type]
+    )
+    assert client.config.facets.environment_variables == ["MY_SECRET_VAR"]
+    assert client._collect_environment_variables() == {"MY_SECRET_VAR": "intended"}  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("VAR1;VAR2", ["VAR1", "VAR2"]),
+        (" VAR1 ; ; VAR2 ", ["VAR1", "VAR2"]),
+        ("", []),
+        (None, []),
+        (("VAR1", "VAR2"), ["VAR1", "VAR2"]),
+        ([" VAR1 ", "", "VAR2"], ["VAR1", "VAR2"]),
+    ],
+)
+def test_environment_variables_config_forms(value, expected):
+    assert FacetsConfig(environment_variables=value).environment_variables == expected
+
+
+@pytest.mark.parametrize("value", [123, True, {"VAR1": 1}, b"VAR1", ["VAR1", 1]])
+def test_environment_variables_config_rejects_invalid(value):
+    with pytest.raises(TypeError, match="environment_variables"):
+        FacetsConfig(environment_variables=value)
+
+
+def test_environment_variables_string_via_config_dict():
+    client = OpenLineageClient(
+        config={"transport": {"type": "console"}, "facets": {"environment_variables": "MY_SECRET_VAR"}}
+    )
+    assert client.config.facets.environment_variables == ["MY_SECRET_VAR"]
+
+
+@patch.dict(os.environ, {"OPENLINEAGE__FACETS__ENVIRONMENT_VARIABLES": "MY_SECRET_VAR"})
+def test_environment_variables_string_via_env_var():
+    client = OpenLineageClient(config={"transport": {"type": "console"}})
+    assert client.config.facets.environment_variables == ["MY_SECRET_VAR"]
+
+
 @patch.dict(os.environ, {"ENV_VAR_1": "value1", "SENSITIVE_VAR": "PII"})
 def test_add_environment_facets():
     client = OpenLineageClient()
