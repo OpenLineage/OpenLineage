@@ -703,6 +703,40 @@ jobs:
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
       - *checkout_project_root
+      - run:
+          name: Generate cache key
+          command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
+      - set_java_spark_scala_version:
+            env-variant: << parameters.env-variant >>
+      - restore_cache:
+          keys:
+            - v1-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+      - attach_workspace:
+          at: ~/
+      - run: ./gradlew --no-daemon --console=plain integrationTest -x test -Pspark.version=${SPARK} -Pscala.binary.version=${SCALA} -Pjava.compile.home=${JAVA17_HOME} -Papp.java.test.home=${JAVA_TEST_HOME} -Pspark.docker.java.version=${JAVA}
+      - run: ./gradlew --no-daemon --console=plain jacocoTestReport -Pscala.binary.version=${SCALA} -Pjava.compile.home=${JAVA17_HOME}
+      - store_test_results:
+          path: app/build/test-results/integrationTest
+      - store_artifacts:
+          path: app/build/reports/tests/integrationTest
+          destination: test-report
+      - save_cache:
+          key: v1-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+          paths:
+            - ~/.gradle
+
+  integration-test-cloud-integration-spark:
+    parameters:
+      env-variant:
+        type: string
+    working_directory: ~/openlineage/integration/spark
+    machine:
+      image: ubuntu-2404:current
+    resource_class: large
+    environment:
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+    steps:
+      - *checkout_project_root
       - gcp-cli/install
       - gcp-cli/initialize
       - run:
@@ -716,12 +750,11 @@ jobs:
             - v1-integration-spark-{{ checksum "/tmp/checksum.txt" }}
       - attach_workspace:
           at: ~/
-      - run: ./gradlew --no-daemon --console=plain integrationTest -x test -Pspark.version=${SPARK} -Pscala.binary.version=${SCALA} -Pjava.compile.home=${JAVA17_HOME} -Papp.java.test.home=${JAVA_TEST_HOME} -Pspark.docker.java.version=${JAVA}
-      - run: ./gradlew --no-daemon --console=plain jacocoTestReport -Pscala.binary.version=${SCALA} -Pjava.compile.home=${JAVA17_HOME}
+      - run: ./gradlew --no-daemon --console=plain cloudIntegrationTest -x test -Pspark.version=${SPARK} -Pscala.binary.version=${SCALA} -Pjava.compile.home=${JAVA17_HOME} -Papp.java.test.home=${JAVA_TEST_HOME} -Pspark.docker.java.version=${JAVA}
       - store_test_results:
-          path: app/build/test-results/integrationTest
+          path: app/build/test-results/cloudIntegrationTest
       - store_artifacts:
-          path: app/build/reports/tests/integrationTest
+          path: app/build/reports/tests/cloudIntegrationTest
           destination: test-report
       - save_cache:
           key: v1-integration-spark-{{ checksum "/tmp/checksum.txt" }}

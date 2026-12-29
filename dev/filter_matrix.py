@@ -13,16 +13,19 @@ for _, workflow_definition in d["workflows"].items():
 
     test_job = None
     integration_test_job = None
+    cloud_integration_test_job = None
 
     for job in jobs:
         if "test-integration-spark" in job:
             test_job = job["test-integration-spark"]
         elif "integration-test-integration-spark" in job:
             integration_test_job = job["integration-test-integration-spark"]
+        elif "integration-test-cloud-integration-spark" in job:
+            cloud_integration_test_job = job["integration-test-cloud-integration-spark"]
 
-    for job in [x for x in [test_job, integration_test_job] if x is not None]:
+    for job in [x for x in [test_job, integration_test_job, cloud_integration_test_job] if x is not None]:
         variants = [
-            x for x in test_job.get("matrix").get("parameters").get("env-variant") if "full-tests" not in x
+            x for x in job.get("matrix").get("parameters").get("env-variant") if "full-tests" not in x
         ]
         job["matrix"]["parameters"]["env-variant"] = variants
 with open("complete_config.yml", "w") as f:

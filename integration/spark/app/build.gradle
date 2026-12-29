@@ -422,13 +422,14 @@ tasks.register("integrationTest", Test.class) {
         includeTags("integration-test")
         excludeTags("configurable-integration-test")
         /*
-         We don't want to run Databricks or AWS integration tests by default.
-         The "regular" integration tests are run for every pull request.
-         We want to run Databricks and AWS integration tests on demand and nightly.
-         See `databricksIntegrationTest` and `awsIntegrationTest` tasks.
+         We don't want to run cloud-credentialed integration tests (Databricks, AWS, GCP, S3)
+         in the default PR `integrationTest` task so it can run without secrets or approval.
+         See `databricksIntegrationTest`, `awsIntegrationTest`, and `cloudIntegrationTest` tasks.
          */
         excludeTags("aws")
         excludeTags("databricks")
+        excludeTags("google-cloud")
+        excludeTags("s3")
         logger.warn("[IntegrationTest] hasDeltaDependencies: ${hasDeltaDependencies(spark, scala)}")
         if (!hasDeltaDependencies(spark, scala)) {
             logger.warn("[IntegrationTest] Excluding delta tests")
@@ -470,6 +471,18 @@ tasks.register("awsIntegrationTest", Test) {
     testLogging {
         exceptionFormat "full"
     }
+}
+
+tasks.register("cloudIntegrationTest", Test) {
+    group = "verification"
+    dependsOn(integrationTestDependencies)
+    testClassesDirs = testSourceSet.output.classesDirs
+    classpath = files(tasks.shadowJar.outputs.files.singleFile, sourceSets.test.runtimeClasspath)
+    useJUnitPlatform {
+        includeTags("google-cloud", "s3")
+    }
+    systemProperties.put("test.output.dir", buildDirectory.dir("test-output/${name}").get().asFile.toString())
+    systemProperties.put("test.results.dir", buildDirectory.dir("test-results/${name}/o").get().asFile.toString())
 }
 
 tasks.register("configurableIntegrationTest", Test) {
