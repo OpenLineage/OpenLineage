@@ -88,25 +88,43 @@ _DBT_VALUE_OPTIONS = frozenset(
 )
 
 
+def dbt_args_for_parsing(args: list[str]) -> list[str]:
+    """Bind option values for inspection without changing the arguments passed to dbt.
+
+    For example, in `--log-path -h run`, `-h` names a directory. It isn't a help request.
+    """
+    tokens = iter(args)
+    result = []
+    for token in tokens:
+        if token in _DBT_VALUE_OPTIONS:
+            value = next(tokens, None)
+            if value is not None:
+                token = f"{token}={value}"
+        result.append(token)
+    return result
+
+
 def get_dbt_command(dbt_command_line: list[str]) -> str | None:
     """The dbt subcommand when dbt-ol handles it, else None.
 
-    The subcommand is the first word that isn't an option or an option's value, so `dbt debug --log-path run`
-    is `debug`. A word after an option is taken as its value unless it's a dbt subcommand, because boolean
-    flags like `--debug` take no value. A word after an option that takes a value is always its value, so
-    `dbt --target freshness run` is `run`. `dbt source freshness` is the command `source freshness`.
+    Bind known option values first so `dbt --target freshness run` runs `run`. For other options, a
+    following subcommand is taken as the command because boolean flags like `--debug` take no value.
     """
+    args = dbt_args_for_parsing(dbt_command_line[1:])
+    if "--help" in args or "-h" in args:
+        return None
+
     previous = None
-    for index, token in enumerate(dbt_command_line[1:], start=1):
+    for index, token in enumerate(args):
         is_option_value = (
             previous is not None
             and previous.startswith("-")
             and "=" not in previous
-            and (previous in _DBT_VALUE_OPTIONS or token not in _DBT_COMMANDS)
+            and token not in _DBT_COMMANDS
         )
         if not token.startswith("-") and not is_option_value:
             if token == "source":
-                token = " ".join(dbt_command_line[index : index + 2])
+                token = " ".join(args[index : index + 2])
             return token if token in HANDLED_COMMANDS else None
         previous = token
     return None

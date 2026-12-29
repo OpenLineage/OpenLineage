@@ -25,10 +25,14 @@ def dbt_core_v1(monkeypatch):
         (["dbt-ol", CONSUME_STRUCTURED_LOGS_COMMAND_OPTION, "run", "--select", "orders"], 1),
         # consume local artifacts
         (["dbt-ol", "run", "--select", "orders"], 0),
+        (["dbt-ol", "--log-path", "-h", "run"], 0),
+        (["dbt-ol", "run", "--log-path", "--help"], 0),
     ],
     ids=[
         "dbt_ol_consumes_structured_logs",
         "dbt_ol_consumes_local_artifacts",
+        "short_help_as_log_path",
+        "long_help_as_log_path",
     ],
 )
 def test_structured_logs(command_line: str, number_of_calls: int, monkeypatch):
@@ -631,7 +635,7 @@ def _consume_otel(args, project_dir):
 
 @pytest.mark.parametrize(
     "args, expected",
-    [([], "from_env"), (["--profile", "from_cli"], "from_cli")],
+    [([], "from_env"), (["--profile", "from_cli"], "from_cli"), (["--log-path", "--profile"], "from_env")],
 )
 def test_profile_from_environment_unless_overridden(args, expected, monkeypatch):
     monkeypatch.setenv("DBT_PROFILE", "from_env")
