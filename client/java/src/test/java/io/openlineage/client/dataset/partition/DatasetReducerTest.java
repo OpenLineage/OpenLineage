@@ -264,6 +264,38 @@ class DatasetReducerTest {
   }
 
   @Test
+  void testCustomSubsetImplementationIsKeptForSingletonDataset() {
+    inputs.clear();
+    inputs.add(inputFactoryWithCustomSubset("/data/table"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(1);
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset()).isNull();
+    assertThat(reduceInputs.get(0).getInputFacets().getAdditionalProperties())
+        .containsKey("subset");
+    String json = OpenLineageClientUtils.toJson(reduceInputs.get(0));
+    assertThat(json.split("\"subset\"", -1)).hasSize(2);
+  }
+
+  @Test
+  void testCustomSubsetImplementationIsReplacedByGeneratedSubset() {
+    inputs.clear();
+    inputs.add(inputFactoryWithCustomSubset("/data/table/day=2"));
+    inputs.add(inputFactoryWithCustomSubset("/data/table/day=3"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(1);
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset().getInputCondition().getLocations())
+        .containsExactly("/data/table/day=2", "/data/table/day=3");
+    assertThat(reduceInputs.get(0).getInputFacets().getAdditionalProperties())
+        .doesNotContainKey("subset");
+    String json = OpenLineageClientUtils.toJson(reduceInputs.get(0));
+    assertThat(json.split("\"subset\"", -1)).hasSize(2);
+  }
+
+  @Test
   void testNonTrimmedNamesClearedWhenWholeDatasetMerges() {
     ReducedDataset partition =
         ReducedDataset.of(new DatasetConfig(), inputFactory("/data/table/day=1"));
@@ -599,6 +631,26 @@ class DatasetReducerTest {
                 .build())
         .inputFacets(
             openLineage.newInputDatasetInputFacetsBuilder().put("subset", producerSubset).build())
+        .build();
+  }
+
+  // The subset value is another InputDatasetFacet implementation, not the
+  // typed InputSubsetInputDatasetFacet, as a producer could supply via put.
+  InputDataset inputFactoryWithCustomSubset(String name) {
+    return openLineage
+        .newInputDatasetBuilder()
+        .name(name)
+        .namespace("namespace")
+        .facets(
+            openLineage
+                .newDatasetFacetsBuilder()
+                .schema(openLineage.newSchemaDatasetFacetBuilder().build())
+                .build())
+        .inputFacets(
+            openLineage
+                .newInputDatasetInputFacetsBuilder()
+                .put("subset", openLineage.newInputStatisticsInputDatasetFacetBuilder().build())
+                .build())
         .build();
   }
 
