@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import datetime
+import decimal
 import json
 import logging
+import math
 import uuid
 from enum import Enum
 from typing import Any, cast
@@ -40,10 +42,39 @@ class Serde:
                 ),
             )
 
-        # Pandas can use numpy.int64 object
-        if getattr(getattr(obj, "__class__", None), "__name__", None) == "int64":
-            return int(obj)
+        if isinstance(obj, decimal.Decimal):
+            return cls._decimal_to_number(obj)
+        # Pandas can use numpy scalar objects, e.g. numpy.int64.
+        # numpy is not a client dependency, so match on module and name.
+        numpy_number = cls._numpy_scalar_to_number(obj)
+        if numpy_number is not None:
+            return numpy_number
         return obj
+
+    @staticmethod
+    def _decimal_to_number(obj: decimal.Decimal) -> int | float | decimal.Decimal:
+        if not obj.is_finite():
+            return obj
+        if obj == obj.to_integral_value() and obj.adjusted() < 4000:
+            return int(obj)
+        number = float(obj)
+        # float() of a huge Decimal is inf, which is not valid JSON
+        return number if math.isfinite(number) else obj
+
+    @staticmethod
+    def _numpy_scalar_to_number(obj: Any) -> Any:
+        cls = type(obj)
+        if cls.__module__ != "numpy" and not cls.__module__.startswith("numpy."):
+            return None
+        name = cls.__name__
+        if name in {"bool", "bool_"}:  # numpy 2 renamed bool_ to bool
+            return bool(obj)
+        if name in {"int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"}:
+            return int(obj)
+        if name in {"float16", "float32", "float64"}:
+            number = float(obj)
+            return number if math.isfinite(number) else obj
+        return None
 
     @classmethod
     def to_dict(cls, obj: Any) -> dict[Any, Any]:

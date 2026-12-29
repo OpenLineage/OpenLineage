@@ -93,3 +93,62 @@ def test_to_dict_converts_well_known_types() -> None:
 def test_roundtrip_through_json(value: datetime | date) -> None:
     wire = json.dumps(Serde.to_dict({"v": value}))
     assert json.loads(wire)["v"] == value.isoformat()
+
+
+def test_decimal_facet_values_are_serialized_as_numbers() -> None:
+    from decimal import Decimal
+
+    obj = {"sum": Decimal("1234.50"), "count": Decimal("42"), "nested": [Decimal("1.5")]}
+    assert Serde.to_dict(obj) == {"sum": 1234.5, "count": 42, "nested": [1.5]}
+    wire = json.loads(Serde.to_json(obj))
+    assert wire == {"sum": 1234.5, "count": 42, "nested": [1.5]}
+
+
+def test_non_finite_decimal_keeps_placeholder() -> None:
+    from decimal import Decimal
+
+    wire = json.loads(Serde.to_json({"v": Decimal("NaN"), "w": Decimal("Infinity"), "x": Decimal("1E+9999")}))
+    assert wire == {
+        "v": "<<non-serializable: Decimal>>",
+        "w": "<<non-serializable: Decimal>>",
+        "x": "<<non-serializable: Decimal>>",
+    }
+
+
+def test_numpy_scalars_are_serialized_as_numbers() -> None:
+    class int32(int):
+        pass
+
+    class bool_(int):
+        pass
+
+    class float32(float):
+        pass
+
+    for cls in (int32, bool_, float32):
+        cls.__module__ = "numpy"
+
+    obj = {"a": int32(3), "b": bool_(1), "c": float32(1.5)}
+    assert Serde.to_dict(obj) == {"a": 3, "b": True, "c": 1.5}
+    assert type(Serde.to_dict(obj)["b"]) is bool
+
+
+def test_non_numpy_int64_named_class_is_not_coerced() -> None:
+    class int64(int):
+        pass
+
+    int64.__module__ = "myapp"
+    result = Serde.to_dict({"v": int64(5)})["v"]
+    assert type(result) is int64
+
+
+def test_real_numpy_scalars_roundtrip() -> None:
+    np = pytest.importorskip("numpy")
+    obj = {
+        "b": np.bool_(True),
+        "i": np.int32(3),
+        "u": np.uint64(4),
+        "f": np.float32(1.5),
+        "h": np.float16(2.5),
+    }
+    assert json.loads(Serde.to_json(obj)) == {"b": True, "i": 3, "u": 4, "f": 1.5, "h": 2.5}
