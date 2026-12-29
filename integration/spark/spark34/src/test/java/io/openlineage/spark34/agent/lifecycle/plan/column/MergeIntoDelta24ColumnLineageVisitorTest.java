@@ -64,6 +64,7 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
   ExprId action2ExprId = mock(ExprId.class);
   final String DESCRIPTION_1 = "col_1";
   final String DESCRIPTION_2 = "col_2";
+  private static final String TARGET_C = "target_c";
 
   @BeforeEach
   void setup() {
@@ -179,7 +180,7 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
             Collections.singletonList(
                 openLineage
                     .newSchemaDatasetFacetFieldsBuilder()
-                    .name("target_c")
+                    .name(TARGET_C)
                     .type("int")
                     .build()));
     ColumnLevelLineageBuilder realBuilder = new ColumnLevelLineageBuilder(schema, olContext);
@@ -190,7 +191,7 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
     ExprId srcA = ExprId.apply(10L);
     ExprId projectedP = ExprId.apply(11L);
     ExprId targetC = ExprId.apply(12L);
-    realBuilder.addOutput(targetC, "target_c");
+    realBuilder.addOutput(targetC, TARGET_C);
     realBuilder.addInput(srcA, new DatasetIdentifier("src", "db"), "a");
     // Simulate source projection: SELECT a + 1 AS p
     realBuilder.addDependency(
@@ -205,7 +206,7 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
                 new ExpressionTemplate.Text(" + 1) AS p"))));
 
     when(action1.targetColNameParts())
-        .thenReturn(ScalaConversionUtils.<String>fromList(Collections.singletonList("target_c")));
+        .thenReturn(ScalaConversionUtils.<String>fromList(Collections.singletonList(TARGET_C)));
     when(action1.child()).thenReturn(actionChild1);
     when(actionChild1.exprId()).thenReturn(projectedP);
     when(actionChild1.sql()).thenReturn("p");
@@ -231,7 +232,7 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
     assertThat(
             fields
                 .getAdditionalProperties()
-                .get("target_c")
+                .get(TARGET_C)
                 .getInputFields()
                 .get(0)
                 .getTransformations()
