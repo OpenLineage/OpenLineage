@@ -210,9 +210,17 @@ impl<'a> Context<'a> {
     // --- Table Lineage ---
 
     pub fn add_input(&mut self, table: Vec<Ident>) {
-        let is_qualified = table.len() > 1;
+        let single_ident = match table.as_slice() {
+            [ident] => Some(ident.clone()),
+            _ => None,
+        };
         let name = self.table_meta(table);
-        if is_qualified || !self.is_table_alias(&name) {
+        let is_alias = single_ident.is_some_and(|ident| {
+            let key = ident_key(&ident, self.dialect.as_base());
+            self.resolve_alias_key(&key)
+                .is_some_and(|target| target != &name)
+        });
+        if !is_alias {
             self.inputs.insert(name);
         }
     }
@@ -231,25 +239,26 @@ impl<'a> Context<'a> {
 
     pub fn add_output(&mut self, output: Vec<Ident>) {
         let name = self.table_meta(output);
-        if !self.is_table_alias(&name) {
-            self.outputs.insert(name);
-        }
+        self.outputs.insert(name);
     }
 
-    /// Registers an INSERT target as an output. Unlike
-    /// [`Context::add_output`], the name is never treated as a table alias:
-    /// CTE names are registered as aliases of an empty table, and an insert
-    /// target can share its name with a CTE defined over the insert's
-    /// source. The target is a real table written by the statement, outside
-    /// the CTE's alias scope, so it must always be registered.
+    /// Registers an INSERT target as an output. Kept distinct at call sites
+    /// for clarity; like [`Context::add_output`], an output target is always a
+    /// real table and never suppressed as a `FROM` alias.
     pub fn add_insert_output(&mut self, output: Vec<Ident>) {
         let name = self.table_meta(output);
         self.outputs.insert(name);
     }
 
     pub fn move_input_to_output(&mut self, input: Vec<Ident>) {
-        let name = self.table_meta(input);
-        let output = self.resolve_table(&name).clone();
+        let resolved = match input.as_slice() {
+            [ident] => {
+                let key = ident_key(ident, self.dialect.as_base());
+                self.resolve_alias_key(&key).cloned()
+            }
+            _ => None,
+        };
+        let output = resolved.unwrap_or_else(|| self.table_meta(input));
         self.inputs.remove(&output);
         self.outputs.insert(output);
     }
@@ -273,9 +282,10 @@ impl<'a> Context<'a> {
             return;
         };
 
+        let dialect = self.dialect.as_base();
         for ancestor in &mut ancestors {
             if let Some(table) = &mut ancestor.origin {
-                *table = frame.aliases.resolve_table(table).clone();
+                *table = frame.aliases.resolve_table(table, dialect).clone();
             }
         }
 
@@ -336,9 +346,9 @@ impl<'a> Context<'a> {
     }
 
     pub fn add_table_alias(&mut self, table: DbTableMeta, alias: Ident) {
-        let alias = self.table_meta(vec![alias]);
+        let key = ident_key(&alias, self.dialect.as_base());
         if let Some(frame) = self.frames.last_mut() {
-            frame.aliases.add_table_alias(table, alias);
+            frame.aliases.add_table_alias(table, key);
         }
     }
 
@@ -425,12 +435,9 @@ impl<'a> Context<'a> {
     ///    resolved table.
     /// 3. A correlation name introduced by an enclosing SELECT (or DML
     ///    statement), nearest first, returns its final resolved table.
-    /// 4. Otherwise, if the qualifier as written matches a table alias in the
-    ///    frame stack (e.g. a DML scope without `correlation_names`), return
-    ///    the resolved target as final.
-    /// 5. A CTE in scope (matched under the dialect's folding) returns its
+    /// 4. A CTE in scope (matched under the dialect's folding) returns its
     ///    schema-less table key.
-    /// 6. Otherwise, the qualifier as written.
+    /// 5. Otherwise, the qualifier as written.
     pub fn resolve_column_qualifier(&self, qualifier: Vec<Ident>) -> (DbTableMeta, bool) {
         let [name] = qualifier.as_slice() else {
             return (self.table_meta(qualifier), true);
@@ -451,16 +458,18 @@ impl<'a> Context<'a> {
             return (table.clone(), true);
         }
 
-        let as_written = self.table_meta(qualifier);
-        if self.is_table_alias(&as_written) {
-            return (self.resolve_table(&as_written).clone(), true);
-        }
-
         if let Some(cte) = self.cte_by_key(&key).cloned() {
             return (self.cte_table(cte), true);
         }
 
-        (as_written, false)
+        (self.table_meta(qualifier), false)
+    }
+
+    /// A table key without the default schema or database, used for CTEs and
+    /// non-table aliases (derived tables, PIVOT/UNPIVOT, aliased nested joins)
+    /// so they never collide with a real table in the default schema.
+    pub fn bare_table(&self, ident: Ident) -> DbTableMeta {
+        DbTableMeta::new(vec![ident], self.dialect, None, None)
     }
 
     /// The table under which a CTE's columns are collected and looked up:
@@ -468,7 +477,7 @@ impl<'a> Context<'a> {
     /// table is always named with them, so `public.c` under default schema
     /// `public` never shares the key of CTE `c`.
     pub fn cte_table(&self, cte: Ident) -> DbTableMeta {
-        DbTableMeta::new(vec![cte], self.dialect, None, None)
+        self.bare_table(cte)
     }
 
     /// The table `name` refers to: the CTE's table when `name` is a
@@ -531,10 +540,23 @@ impl<'a> Context<'a> {
 
     // --- Methods Transcending Frame Stack ---
 
+    fn resolve_alias_key(&self, key: &str) -> Option<&DbTableMeta> {
+        let dialect = self.dialect.as_base();
+        let mut current: Option<&DbTableMeta> = None;
+        for frame in self.frames.iter().rev() {
+            current = match current {
+                None => frame.aliases.resolve_alias(key, dialect),
+                Some(table) => Some(frame.aliases.resolve_table(table, dialect)),
+            };
+        }
+        current
+    }
+
     pub fn resolve_table(&'a self, name: &'a DbTableMeta) -> &'a DbTableMeta {
+        let dialect = self.dialect.as_base();
         let mut current = name;
         for frame in self.frames.iter().rev() {
-            current = frame.aliases.resolve_table(current);
+            current = frame.aliases.resolve_table(current, dialect);
         }
         current
     }

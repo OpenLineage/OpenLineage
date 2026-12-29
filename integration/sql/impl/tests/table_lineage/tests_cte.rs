@@ -1588,3 +1588,125 @@ fn delete_and_merge_with_default_schema_separate_cte_and_qualified_table() {
         assert_eq!(outs, vec!["public.tgt"], "{sql}");
     }
 }
+
+fn lineage_with_defaults(
+    sql: &str,
+    dialect: &str,
+    schema: Option<&str>,
+    database: Option<&str>,
+) -> (Vec<String>, Vec<String>) {
+    let lineage = openlineage_sql::parse_multiple_statements_with_default_database(
+        vec![sql.to_string()],
+        get_dialect(dialect),
+        schema.map(str::to_string),
+        database.map(str::to_string),
+    )
+    .unwrap()
+    .table_lineage;
+    let mut ins: Vec<String> = lineage
+        .in_tables
+        .iter()
+        .map(|t| t.qualified_name())
+        .collect();
+    let mut outs: Vec<String> = lineage
+        .out_tables
+        .iter()
+        .map(|t| t.qualified_name())
+        .collect();
+    ins.sort();
+    outs.sort();
+    (ins, outs)
+}
+
+// #3: SELECT INTO targets are real tables, never FROM aliases.
+#[test]
+fn select_into_target_with_self_aliased_cte_is_output() {
+    for sql in [
+        "WITH c AS (SELECT a AS id FROM t) SELECT c.id INTO public.c FROM c AS c",
+        "WITH c AS (SELECT a AS id FROM t) SELECT c.id INTO c FROM c AS c",
+    ] {
+        let (ins, outs) = lineage_with_defaults(sql, "postgres", Some("public"), None);
+        assert_eq!(ins, vec!["public.t"], "{sql}");
+        assert_eq!(outs, vec!["public.c"], "{sql}");
+    }
+}
+
+// #4 & #5: AliasTable is keyed by bare folded identifier and only matches
+// single-part names, while keeping single-part DML/input alias resolution
+// working under default_schema and default_database.
+#[test]
+fn delete_and_inputs_with_defaults_handle_aliases_and_qualified_tables() {
+    assert_eq!(
+        lineage_with_defaults(
+            "WITH c AS (SELECT a AS id FROM t) \
+             DELETE public.c FROM c AS c JOIN public.c ON c.id = public.c.id",
+            "mysql",
+            Some("public"),
+            None,
+        ),
+        (vec!["public.t".to_string()], vec!["public.c".to_string()])
+    );
+    assert_eq!(
+        lineage_with_defaults(
+            "DELETE t FROM tbl AS t",
+            "mysql",
+            Some("public"),
+            Some("db"),
+        ),
+        (vec![], vec!["db.public.tbl".to_string()])
+    );
+    assert_eq!(
+        lineage_with_defaults(
+            "SELECT * FROM t AS t",
+            "postgres",
+            Some("public"),
+            Some("db")
+        ),
+        (vec!["db.public.t".to_string()], vec![])
+    );
+    assert_eq!(
+        lineage_with_defaults(
+            "SELECT * FROM tbl AS t JOIN t",
+            "postgres",
+            Some("public"),
+            Some("db"),
+        ),
+        (vec!["db.public.tbl".to_string()], vec![])
+    );
+    assert_eq!(
+        lineage_with_defaults(
+            "SELECT * FROM tbl AS t JOIN public.t",
+            "postgres",
+            Some("public"),
+            Some("db"),
+        ),
+        (
+            vec!["db.public.t".to_string(), "db.public.tbl".to_string()],
+            vec![]
+        )
+    );
+    assert_eq!(
+        lineage_with_defaults(
+            "SELECT * FROM tbl AS t JOIN db.public.t",
+            "postgres",
+            Some("public"),
+            Some("db"),
+        ),
+        (
+            vec!["db.public.t".to_string(), "db.public.tbl".to_string()],
+            vec![]
+        )
+    );
+}
+
+// #8: Aliased NestedJoin must not leak inner aliases into outer AliasTable.
+#[test]
+fn aliased_nested_join_does_not_leak_inner_alias_to_outer_inputs() {
+    assert_eq!(
+        in_tables(
+            "SELECT * FROM (tbl AS t JOIN other) AS nj JOIN t",
+            "postgres"
+        ),
+        vec!["other", "t", "tbl"]
+    );
+}

@@ -792,7 +792,7 @@ fn qualifier_in_a_nested_query_names_the_enclosing_from_item() {
             ["id <- public.u.id", "id <- u.id"],
         ),
         (
-            "SELECT d.r FROM u AS c CROSS JOIN (SELECT c.id AS r FROM t AS u) AS d",
+            "SELECT d.r FROM u AS c CROSS JOIN LATERAL (SELECT c.id AS r FROM t AS u) AS d",
             ["r <- public.u.id", "r <- u.id"],
         ),
         (
@@ -986,4 +986,128 @@ fn alias_of_a_pivot_is_the_wrapped_table_in_direct_and_nested_queries() {
             );
         }
     }
+}
+
+// #1: Expr::Identifier must bypass frame.aliases so table_context (already
+// resolved to public.c) is never rewritten to CTE c.
+#[test]
+fn unqualified_column_with_qualified_table_and_self_aliased_cte() {
+    for dialect in ["postgres", "snowflake"] {
+        assert_eq!(
+            edges_with_schema(
+                "WITH c AS (SELECT a AS id FROM t) \
+                 SELECT id FROM public.c JOIN c AS c ON public.c.id = c.id",
+                dialect,
+                Some("public"),
+            ),
+            vec!["id <- public.c.id"],
+            "{dialect}"
+        );
+    }
+}
+
+// #2: resolve_column_qualifier must not fall back to frame.aliases, which
+// leaked preceding non-LATERAL siblings and hidden PIVOT aliases into derived
+// tables.
+#[test]
+fn non_lateral_derived_table_does_not_see_sibling_or_hidden_pivot_alias() {
+    for schema in [None, Some("public")] {
+        let expected_o = if schema.is_some() {
+            vec!["r <- public.o.id"]
+        } else {
+            vec!["r <- o.id"]
+        };
+        for dialect in ["postgres", "snowflake"] {
+            assert_eq!(
+                edges_with_schema(
+                    "SELECT d.r FROM stage.orders AS o CROSS JOIN (SELECT o.id AS r) AS d",
+                    dialect,
+                    schema,
+                ),
+                expected_o,
+                "{dialect}, {schema:?}"
+            );
+        }
+        assert_eq!(
+            edges_with_schema(
+                "SELECT d.r FROM stage.orders AS o PIVOT (SUM(v) FOR category IN ('x')) AS p \
+                 CROSS JOIN (SELECT o.id AS r) AS d",
+                "snowflake",
+                schema,
+            ),
+            expected_o,
+            "hidden pivot alias, {schema:?}"
+        );
+    }
+    for dialect in ["postgres", "snowflake"] {
+        assert_eq!(
+            edges_with_schema(
+                "WITH c AS (SELECT a AS id FROM t) \
+                 SELECT d.r FROM u AS c CROSS JOIN (SELECT c.id AS r FROM t AS u) AS d",
+                dialect,
+                Some("public"),
+            ),
+            vec!["r <- public.t.a"],
+            "{dialect}"
+        );
+    }
+}
+
+// #6: PIVOT/UNPIVOT and Derived alias keys must not inherit default_schema, so
+// they never collide with real tables of the same name in that schema.
+#[test]
+fn pivot_and_derived_alias_do_not_collide_with_default_schema_table() {
+    assert_eq!(
+        edges_with_schema(
+            "SELECT p.id FROM (SELECT id, v FROM public.p) \
+             PIVOT (SUM(v) FOR category IN ('x')) AS p",
+            "snowflake",
+            Some("public"),
+        ),
+        vec!["id <- public.p.id"]
+    );
+    assert_eq!(
+        edges_with_schema(
+            "SELECT p.id AS a, q.id AS b \
+             FROM (SELECT x AS id, v FROM t) PIVOT (SUM(v) FOR category IN ('x')) AS p \
+             JOIN public.p AS q ON p.id = q.id",
+            "snowflake",
+            Some("public"),
+        ),
+        vec!["a <- public.t.x", "b <- public.p.id"]
+    );
+    for dialect in ["postgres", "snowflake"] {
+        assert_eq!(
+            edges_with_schema(
+                "SELECT d.id AS a, q.id AS b \
+                 FROM (SELECT x AS id FROM t) AS d JOIN public.d AS q ON d.id = q.id",
+                dialect,
+                Some("public"),
+            ),
+            vec!["a <- public.t.x", "b <- public.d.id"],
+            "{dialect}"
+        );
+    }
+}
+
+// #7: UNNEST can laterally reference preceding FROM items in its array expr.
+#[test]
+fn unnest_sees_preceding_from_item_in_subquery() {
+    assert_eq!(
+        edges(
+            "SELECT (SELECT id FROM stage.orders, UNNEST(ARRAY(SELECT orders.id)) AS x) \
+             FROM raw.orders",
+            "bigquery",
+        ),
+        vec!["id <- stage.orders.id"]
+    );
+}
+
+// #8: Aliased NestedJoin must not leak inner aliases into outer scope.
+#[test]
+fn aliased_nested_join_does_not_leak_inner_aliases_to_outer_scope() {
+    assert_eq!(
+        edges("SELECT t.id FROM (tbl AS t JOIN other) AS nj", "postgres"),
+        vec!["id <- t.id"]
+    );
 }
