@@ -152,3 +152,12 @@ def test_real_numpy_scalars_roundtrip() -> None:
         "h": np.float16(2.5),
     }
     assert json.loads(Serde.to_json(obj)) == {"b": True, "i": 3, "u": 4, "f": 1.5, "h": 2.5}
+
+
+def test_numpy_prefix_module_is_not_coerced() -> None:
+    class int32(int):
+        pass
+
+    int32.__module__ = "numpy_evil"
+    result = Serde.to_dict({"v": int32(5)})["v"]
+    assert type(result) is int32

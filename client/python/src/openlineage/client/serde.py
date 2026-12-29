@@ -64,7 +64,8 @@ class Serde:
     @staticmethod
     def _numpy_scalar_to_number(obj: Any) -> Any:
         cls = type(obj)
-        if cls.__module__ != "numpy" and not cls.__module__.startswith("numpy."):
+        module = cls.__module__
+        if not isinstance(module, str) or (module != "numpy" and not module.startswith("numpy.")):
             return None
         name = cls.__name__
         if name in {"bool", "bool_"}:  # numpy 2 renamed bool_ to bool
