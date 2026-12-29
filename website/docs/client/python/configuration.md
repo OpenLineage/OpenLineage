@@ -2299,10 +2299,13 @@ The Python client can translate between explicit `LineageJobFacet` entries and l
 | `modern` | Generate `job.facets.lineage` from `inputs`, `outputs`, and `columnLineage` when outputs exist. |
 | `both` | Generate whichever representation is missing without overwriting producer-provided data. |
 
-In `legacy` mode, `LineageDatasetEntry` targets are added to event `outputs` (along with field-level
-`columnLineage` mappings), and `LineageJobEntry` inputs are added to event `inputs` only when the
-entry is for the event's own job (omits `namespace`/`name`, or matches `event.job`, and matches
-`event.run.runId` when `runId` is specified). Entries for other jobs or runs are left untouched.
+In `legacy` mode (and the legacy projection in `both`), `LineageDatasetEntry` targets are added to
+event `outputs` (along with field-level `columnLineage` mappings), except targets whose non-null
+entity-level and field-level inputs are all foreign `LineageJobInput` references (which are skipped;
+entries with no inputs still create outputs). `LineageJobEntry` inputs are added to event `inputs`
+only when the entry is for the event's own job (omits `namespace`/`name`, or matches `event.job`, and
+matches `event.run.runId` when `runId` is specified). Entries for other jobs or runs are left
+untouched.
 
 In `modern` mode, single-output events keep all event `inputs` on the generated dataset entry even
 when column lineage is partial. Multi-output events with column lineage omit event-level `inputs` on

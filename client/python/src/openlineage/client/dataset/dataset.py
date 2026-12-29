@@ -163,10 +163,13 @@ class DatasetReducer:
 
         changed = False
         reduced_entries: list[lineage.LineageEntry] = []
-        dataset_entry_indices: dict[tuple[str, str], int] = {}
+        dataset_entry_indices: dict[tuple[str, str], list[int]] = {}
 
         for entry in lf.entries:
             if isinstance(entry, lineage.LineageDatasetEntry):
+                if not isinstance(entry.namespace, str) or not isinstance(entry.name, str):
+                    reduced_entries.append(entry)
+                    continue
                 trimmed_name, name_trimmed = self._trim(entry.name)
                 new_inputs, inputs_changed = self._trim_lineage_inputs(entry.inputs)
                 new_fields, fields_changed = self._trim_lineage_fields(entry.fields)
@@ -182,16 +185,21 @@ class DatasetReducer:
                     reduced_entry = entry
 
                 key = (reduced_entry.namespace, reduced_entry.name)
-                existing_idx = dataset_entry_indices.get(key)
-                if existing_idx is not None:
-                    changed = True
+                existing_indices = dataset_entry_indices.setdefault(key, [])
+                merged = False
+                for existing_idx in existing_indices:
                     existing_entry = reduced_entries[existing_idx]
-                    if isinstance(existing_entry, lineage.LineageDatasetEntry):
+                    if isinstance(
+                        existing_entry, lineage.LineageDatasetEntry
+                    ) and self._can_merge_lineage_dataset_entries(existing_entry, reduced_entry):
+                        changed = True
                         reduced_entries[existing_idx] = self._merge_lineage_dataset_entries(
                             existing_entry, reduced_entry
                         )
-                else:
-                    dataset_entry_indices[key] = len(reduced_entries)
+                        merged = True
+                        break
+                if not merged:
+                    existing_indices.append(len(reduced_entries))
                     reduced_entries.append(reduced_entry)
             elif isinstance(entry, lineage.LineageJobEntry):
                 new_inputs, inputs_changed = self._trim_lineage_inputs(entry.inputs)
@@ -250,6 +258,37 @@ class DatasetReducer:
             else:
                 result[field_name] = field_entry
         return result, changed
+
+    @staticmethod
+    def _lineage_entry_input_kind(
+        entry: lineage.LineageDatasetEntry,
+    ) -> Literal["empty", "job_only", "other"]:
+        has_any_input = False
+        all_inputs: list[lineage.LineageInput] = list(entry.inputs or [])
+        if entry.fields:
+            for field_entry in entry.fields.values():
+                if isinstance(field_entry, lineage.LineageFieldEntry) and field_entry.inputs:
+                    all_inputs.extend(field_entry.inputs)
+
+        for inp in all_inputs:
+            if inp is None:
+                continue
+            has_any_input = True
+            if not isinstance(inp, lineage.LineageJobInput):
+                return "other"
+        return "job_only" if has_any_input else "empty"
+
+    @classmethod
+    def _can_merge_lineage_dataset_entries(
+        cls,
+        first: lineage.LineageDatasetEntry,
+        second: lineage.LineageDatasetEntry,
+    ) -> bool:
+        # Keep input-free entries separate from job-input-only entries because merging them
+        # can turn an eligible input-free output into a foreign-job-only entry that legacy
+        # conversion skips (reduce_job does not know the event's runId).
+        kinds = {cls._lineage_entry_input_kind(first), cls._lineage_entry_input_kind(second)}
+        return kinds != {"empty", "job_only"}
 
     @staticmethod
     def _merge_lineage_dataset_entries(
@@ -349,6 +388,8 @@ class DatasetReducer:
         return dataset
 
     def _trim(self, name: str) -> tuple[str, bool]:
+        if not isinstance(name, str):
+            return name, False
         max_passes = 16
         original_name = name
         was_trimmed = False

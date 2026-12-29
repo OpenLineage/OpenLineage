@@ -1218,7 +1218,7 @@ def test_client_emit_catches_converter_error_and_emits_original(
         config={"lineage": {"compatibility": "both"}},
     )
     event = _run_event(outputs=[event_v2.OutputDataset(namespace="db", name="out.a")])
-    with caplog.at_level("WARNING"):
+    with caplog.at_level("WARNING", logger="openlineage.client.client"):
         client.emit(event)
 
     assert transport.event is event
@@ -1231,7 +1231,7 @@ def test_client_emit_logs_debug_before_early_returns(caplog: pytest.LogCaptureFi
         config={"lineage": {"compatibility": "both"}},
     )
     event = _run_event(outputs=[event_v2.OutputDataset(namespace="db", name="out.a")])
-    with caplog.at_level("DEBUG"):
+    with caplog.at_level("DEBUG", logger="openlineage.client.client"):
         client.emit(event)
 
     assert "OpenLineageClient will *try* to emit event" in caplog.text
@@ -1367,3 +1367,270 @@ def test_legacy_mode_skips_dataset_entry_whose_only_sources_are_foreign_job_inpu
         ("db", "out.mixed_inputs"),
     ]
     assert [(i.namespace, i.name) for i in converted.inputs or []] == [("db", "raw.src")]
+
+
+@pytest.mark.parametrize("reverse_order", [False, True])
+def test_dataset_reducer_preserves_output_eligibility_when_coalescing_lineage_entries(
+    transport: Any,
+    reverse_order: bool,
+) -> None:
+    entries: list[lineage.LineageEntry] = [
+        lineage.LineageDatasetEntry(
+            namespace="s3://bucket",
+            name="/data/out/dt=1",
+            type="DATASET",
+            inputs=[],
+        ),
+        lineage.LineageDatasetEntry(
+            namespace="s3://bucket",
+            name="/data/out/dt=2",
+            type="DATASET",
+            inputs=[lineage.LineageJobInput(namespace="jobs", name="other_loader", type="JOB")],
+        ),
+    ]
+    if reverse_order:
+        entries.reverse()
+    lineage_facet = lineage.LineageJobFacet(entries=entries)
+    event = _run_event(job_facets={"lineage": lineage_facet})
+    client = OpenLineageClient(
+        transport=transport,
+        config={
+            "dataset": {"reducing_enabled": True},
+            "lineage": {"compatibility": "legacy"},
+        },
+    )
+    client.emit(event)
+
+    assert transport.event is not None
+    assert [(o.namespace, o.name) for o in transport.event.outputs or []] == [("s3://bucket", "/data/out")]
+
+
+def test_legacy_mode_preserves_malformed_column_lineage_field_and_converts_valid_additions() -> None:
+    lineage_facet = lineage.LineageJobFacet(
+        entries=[
+            lineage.LineageDatasetEntry(
+                namespace="db",
+                name="out.orders",
+                type="DATASET",
+                inputs=[
+                    lineage.LineageDatasetInput(namespace="db", name="raw.orders", type="DATASET"),
+                    lineage.LineageDatasetInput(
+                        namespace="db", name="raw.orders", type="DATASET", field="region"
+                    ),
+                ],
+                fields={
+                    "id": lineage.LineageFieldEntry(
+                        inputs=[
+                            lineage.LineageDatasetInput(
+                                namespace="db",
+                                name="raw.orders",
+                                type="DATASET",
+                                field="id",
+                            )
+                        ]
+                    ),
+                    "total": lineage.LineageFieldEntry(
+                        inputs=[
+                            lineage.LineageDatasetInput(
+                                namespace="db",
+                                name="raw.orders",
+                                type="DATASET",
+                                field="amount",
+                            )
+                        ]
+                    ),
+                },
+            )
+        ]
+    )
+    event = _run_event(
+        outputs=[
+            event_v2.OutputDataset(
+                namespace="db",
+                name="out.orders",
+                facets={
+                    "columnLineage": _cll_facet(
+                        fields={"id": {"inputFields": []}},  # type: ignore[dict-item]
+                    )
+                },
+            )
+        ],
+        job_facets={"lineage": lineage_facet},
+    )
+
+    converted = LineageCompatibilityConverter.convert(event, LineageCompatibility.LEGACY)
+    converted_dict = Serde.to_dict(converted)
+    cll_fields = converted_dict["outputs"][0]["facets"]["columnLineage"]["fields"]
+    # Malformed producer record is preserved without raising AttributeError
+    assert cll_fields["id"] == {"inputFields": []}
+    # Unrelated valid field and dataset-level inputs still convert
+    assert [i["field"] for i in cll_fields["total"]["inputFields"]] == ["amount"]
+    assert [(i["namespace"], i["name"]) for i in converted_dict["inputs"]] == [("db", "raw.orders")]
+    assert [
+        (i["name"], i["field"]) for i in converted_dict["outputs"][0]["facets"]["columnLineage"]["dataset"]
+    ] == [("raw.orders", "region")]
+
+
+def test_dataset_reducer_merges_lineage_fields_and_trims_job_entry(transport: Any) -> None:
+    lineage_facet = lineage.LineageJobFacet(
+        entries=[
+            lineage.LineageDatasetEntry(
+                namespace="s3://warehouse",
+                name="/data/out/dt=2026-04-01",
+                type="DATASET",
+                inputs=[
+                    lineage.LineageDatasetInput(
+                        namespace="s3://warehouse",
+                        name="/data/raw/dt=2026-04-01",
+                        type="DATASET",
+                    )
+                ],
+                fields={
+                    "user_id": lineage.LineageFieldEntry(
+                        inputs=[
+                            lineage.LineageDatasetInput(
+                                namespace="s3://warehouse",
+                                name="/data/raw/dt=2026-04-01",
+                                type="DATASET",
+                                field="id",
+                            )
+                        ]
+                    ),
+                    "amount": lineage.LineageFieldEntry(
+                        inputs=[
+                            lineage.LineageDatasetInput(
+                                namespace="s3://warehouse",
+                                name="/data/orders/dt=2026-04-01",
+                                type="DATASET",
+                                field="total",
+                            )
+                        ]
+                    ),
+                },
+            ),
+            lineage.LineageDatasetEntry(
+                namespace="s3://warehouse",
+                name="/data/out/dt=2026-04-02",
+                type="DATASET",
+                inputs=[
+                    lineage.LineageDatasetInput(
+                        namespace="s3://warehouse",
+                        name="/data/raw/dt=2026-04-02",
+                        type="DATASET",
+                    ),
+                    lineage.LineageDatasetInput(
+                        namespace="s3://warehouse",
+                        name="/data/extra/dt=2026-04-02",
+                        type="DATASET",
+                    ),
+                ],
+                fields={
+                    "user_id": lineage.LineageFieldEntry(
+                        inputs=[
+                            lineage.LineageDatasetInput(
+                                namespace="s3://warehouse",
+                                name="/data/raw/dt=2026-04-02",
+                                type="DATASET",
+                                field="id",
+                            ),
+                            lineage.LineageDatasetInput(
+                                namespace="s3://warehouse",
+                                name="/data/users/dt=2026-04-02",
+                                type="DATASET",
+                                field="uid",
+                            ),
+                        ]
+                    ),
+                    "region": lineage.LineageFieldEntry(
+                        inputs=[
+                            lineage.LineageDatasetInput(
+                                namespace="s3://warehouse",
+                                name="/data/geo/dt=2026-04-02",
+                                type="DATASET",
+                                field="code",
+                            )
+                        ]
+                    ),
+                },
+            ),
+            lineage.LineageJobEntry(
+                namespace="jobs",
+                name="etl",
+                runId=RUN_ID,
+                type="JOB",
+                inputs=[
+                    lineage.LineageDatasetInput(
+                        namespace="s3://warehouse",
+                        name="/data/job_src/dt=2026-04-01",
+                        type="DATASET",
+                    ),
+                    lineage.LineageDatasetInput(
+                        namespace="s3://warehouse",
+                        name="/data/job_src/dt=2026-04-02",
+                        type="DATASET",
+                    ),
+                ],
+            ),
+        ]
+    )
+    event = _run_event(job_facets={"lineage": lineage_facet})
+    client = OpenLineageClient(
+        transport=transport,
+        config={
+            "dataset": {"reducing_enabled": True},
+            "lineage": {"compatibility": "none"},
+        },
+    )
+    client.emit(event)
+
+    lf = (transport.event.job.facets or {})["lineage"]
+    assert len(lf.entries) == 2
+    ds_entry, job_entry = lf.entries
+    assert isinstance(ds_entry, lineage.LineageDatasetEntry)
+    assert ds_entry.name == "/data/out"
+    assert [i.name for i in ds_entry.inputs or []] == ["/data/raw", "/data/extra"]
+    assert sorted((ds_entry.fields or {}).keys()) == ["amount", "region", "user_id"]
+    assert [(i.name, i.field) for i in ds_entry.fields["user_id"].inputs or []] == [
+        ("/data/raw", "id"),
+        ("/data/users", "uid"),
+    ]
+    assert [(i.name, i.field) for i in ds_entry.fields["amount"].inputs or []] == [("/data/orders", "total")]
+    assert [(i.name, i.field) for i in ds_entry.fields["region"].inputs or []] == [("/data/geo", "code")]
+
+    assert isinstance(job_entry, lineage.LineageJobEntry)
+    assert [i.name for i in job_entry.inputs or []] == ["/data/job_src"]
+
+
+def test_dataset_reducer_skips_non_string_lineage_identifiers(transport: Any) -> None:
+    lineage_facet = lineage.LineageJobFacet(
+        entries=[
+            lineage.LineageDatasetEntry(
+                namespace=["bad"],  # type: ignore[arg-type]
+                name="/data/out/dt=1",
+                type="DATASET",
+            ),
+            lineage.LineageDatasetEntry(
+                namespace="s3://warehouse",
+                name=["bad"],  # type: ignore[arg-type]
+                type="DATASET",
+            ),
+        ]
+    )
+    event = _run_event(
+        inputs=[event_v2.InputDataset(namespace="s3://warehouse", name=["bad"])],  # type: ignore[arg-type]
+        job_facets={"lineage": lineage_facet},
+    )
+    client = OpenLineageClient(
+        transport=transport,
+        config={
+            "dataset": {"reducing_enabled": True},
+            "lineage": {"compatibility": "none"},
+        },
+    )
+    client.emit(event)
+
+    assert transport.event is not None
+    assert transport.event.inputs[0].name == ["bad"]
+    entries = (transport.event.job.facets or {})["lineage"].entries
+    assert entries[0].namespace == ["bad"]
+    assert entries[1].name == ["bad"]

@@ -654,6 +654,7 @@ def _merge_column_lineage(
     seen_dataset_inputs: set[_InputFieldKey] = set()
     seen_field_inputs: dict[str, set[_InputFieldKey]] = {}
     field_owner_output_index: dict[str, int] = {}
+    unwritable_fields: set[str] = set()
 
     for idx in existing_facet_indices:
         existing = _get_active_column_lineage(outputs[idx])
@@ -665,9 +666,12 @@ def _merge_column_lineage(
                     seen_dataset_inputs.add(_input_field_key(inp))
         if existing.fields:
             for field_name, field_value in existing.fields.items():
+                if not isinstance(field_value, column_lineage_dataset.Fields):
+                    unwritable_fields.add(field_name)
+                    continue
                 field_owner_output_index.setdefault(field_name, idx)
                 seen = seen_field_inputs.setdefault(field_name, set())
-                if isinstance(field_value, column_lineage_dataset.Fields) and field_value.inputFields:
+                if field_value.inputFields:
                     for inp in field_value.inputFields:
                         if isinstance(inp, column_lineage_dataset.InputField):
                             seen.add(_input_field_key(inp))
@@ -683,6 +687,8 @@ def _merge_column_lineage(
     for field_name, field_candidates in generated.fields.items():
         owner_idx = field_owner_output_index.get(field_name)
         if owner_idx is None:
+            if field_name in unwritable_fields:
+                continue
             additions_by_output.setdefault(primary_output_idx, {})[field_name] = list(
                 field_candidates.values()
             )
@@ -742,7 +748,7 @@ def _merge_into_existing_column_lineage(
         current_field = merged_fields.get(field_name)
         if current_field is None:
             merged_fields[field_name] = column_lineage_dataset.Fields(inputFields=list(added))
-        else:
+        elif isinstance(current_field, column_lineage_dataset.Fields):
             combined_inputs = [*(current_field.inputFields or []), *added]
             merged_fields[field_name] = attr.evolve(current_field, inputFields=combined_inputs)
 
