@@ -448,7 +448,8 @@ class OpenLineageClient:
         `config_value_to_str`. Numbers whose JSON text does not round-trip, such as `0.50`, `1e5`
         or `1234e5678` (which decodes to `inf`), are returned as `EnvFloat`/`EnvInt`: numeric
         settings use them as numbers, and string settings such as tag values, API keys or paths
-        get the text as written.
+        get the text as written. The `environment_variables` allowlist is the exception: an
+        unquoted boolean or number there is one variable name, kept as written.
         """
         try:
             value = json.loads(env_value)
@@ -461,6 +462,12 @@ class OpenLineageClient:
                     env_value,
                     err,
                 )
+            return env_value
+        if env_key.upper() == "OPENLINEAGE__FACETS__ENVIRONMENT_VARIABLES" and isinstance(
+            value, (bool, int, float)
+        ):
+            # This setting is a list of names, so an unquoted scalar such as `true` or
+            # `123` is one name as written, not a boolean or number.
             return env_value
         if (
             isinstance(value, (int, float))

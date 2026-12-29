@@ -593,6 +593,21 @@ def test_environment_variables_string_via_env_var():
     assert client.config.facets.environment_variables == ["MY_SECRET_VAR"]
 
 
+@pytest.mark.parametrize("value", ["true", "123", "1.5", "0.50"])
+def test_environment_variables_unquoted_scalar_via_env_var(value):
+    # env values are JSON-decoded, but a plain scalar here is still one variable name
+    with patch.dict(os.environ, {"OPENLINEAGE__FACETS__ENVIRONMENT_VARIABLES": value}):
+        client = OpenLineageClient(config={"transport": {"type": "console"}})
+    assert client.config.facets.environment_variables == [value]
+
+
+@patch.dict(os.environ, {"OPENLINEAGE__FACETS__ENVIRONMENT_VARIABLES": '{"VAR1": 1}'})
+def test_environment_variables_invalid_via_env_var():
+    with pytest.raises(ValueError, match="Failed to parse OpenLineage config") as exc_info:
+        OpenLineageClient(config={"transport": {"type": "console"}})
+    assert "must be a string or a list of strings" in str(exc_info.value.__cause__)
+
+
 @patch.dict(os.environ, {"ENV_VAR_1": "value1", "SENSITIVE_VAR": "PII"})
 def test_add_environment_facets():
     client = OpenLineageClient()
