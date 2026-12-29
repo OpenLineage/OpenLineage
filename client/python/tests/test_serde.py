@@ -115,6 +115,14 @@ def test_non_finite_decimal_keeps_placeholder() -> None:
     }
 
 
+def test_integral_decimal_too_large_for_float_keeps_placeholder() -> None:
+    from decimal import Decimal
+
+    wire = json.loads(Serde.to_json({"v": Decimal("1E+309"), "w": Decimal("-1E+309")}))
+    assert wire == {"v": "<<non-serializable: Decimal>>", "w": "<<non-serializable: Decimal>>"}
+    assert Serde.to_dict({"v": Decimal("1E+308")}) == {"v": 10**308}
+
+
 def test_numpy_scalars_are_serialized_as_numbers() -> None:
     class int32(int):
         pass

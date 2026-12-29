@@ -55,11 +55,15 @@ class Serde:
     def _decimal_to_number(obj: decimal.Decimal) -> int | float | decimal.Decimal:
         if not obj.is_finite():
             return obj
-        if obj == obj.to_integral_value() and obj.adjusted() < 4000:
-            return int(obj)
         number = float(obj)
-        # float() of a huge Decimal is inf, which is not valid JSON
-        return number if math.isfinite(number) else obj
+        # float() of a huge Decimal is inf, which is not valid JSON;
+        # check overflow before the integral branch so a huge integral
+        # value keeps the placeholder instead of becoming a giant int
+        if not math.isfinite(number):
+            return obj
+        if obj == obj.to_integral_value():
+            return int(obj)
+        return number
 
     @staticmethod
     def _numpy_scalar_to_number(obj: Any) -> Any:
