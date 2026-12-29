@@ -1453,3 +1453,70 @@ fn unread_data_modifying_cte_keeps_its_inputs() {
         }
     );
 }
+
+// A CTE is visible only to the query it is attached to, so a write target
+// spelled like a CTE still names a table.
+#[test]
+fn write_target_spelled_like_a_cte_is_an_output() {
+    for (sql, dialect) in [
+        (
+            "WITH c AS (SELECT id FROM src) INSERT INTO c SELECT id FROM c",
+            "postgres",
+        ),
+        (
+            "WITH \"c\" AS (SELECT id FROM src) INSERT INTO c SELECT id FROM \"c\"",
+            "snowflake",
+        ),
+        (
+            "WITH c AS (SELECT id FROM src) INSERT INTO c SELECT id FROM c",
+            "snowflake",
+        ),
+        (
+            "WITH c AS (SELECT id FROM src) DELETE FROM c WHERE id IN (SELECT id FROM c)",
+            "postgres",
+        ),
+    ] {
+        assert_eq!(
+            cte_lineage(sql, dialect),
+            TableLineage {
+                in_tables: tables(vec!["src"]),
+                out_tables: tables(vec!["c"])
+            },
+            "{dialect}: {sql}"
+        );
+    }
+}
+
+// `TABLE c` reads CTE `c` like `FROM c` does, so `c` is not an input.
+#[test]
+fn table_statement_naming_a_cte_reads_the_cte() {
+    assert_eq!(
+        in_tables(
+            "WITH c AS (SELECT a FROM src) SELECT a FROM c UNION ALL TABLE c",
+            "postgres"
+        ),
+        vec!["src"]
+    );
+    assert_eq!(
+        in_tables(
+            "WITH c AS (SELECT a FROM src) SELECT a FROM other UNION ALL TABLE c",
+            "postgres"
+        ),
+        vec!["other", "src"]
+    );
+}
+
+// `TABLE s.c` names a table even with CTE `c` in scope, and keeps its schema.
+#[test]
+fn schema_qualified_table_statement_names_a_table() {
+    for sql in [
+        "WITH c AS (SELECT a FROM src) SELECT a FROM other UNION ALL TABLE public.c",
+        "SELECT a FROM other UNION ALL TABLE public.c",
+    ] {
+        assert_eq!(
+            in_tables(sql, "postgres"),
+            vec!["other", "public.c"],
+            "{sql}"
+        );
+    }
+}
