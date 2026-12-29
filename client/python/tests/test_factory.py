@@ -262,3 +262,42 @@ def test_factory_create_transport_with_name() -> None:
 
     assert isinstance(transport, AccumulatingTransport)
     assert transport.name == "my_transport"
+
+
+def test_factory_create_does_not_mutate_config() -> None:
+    factory = DefaultTransportFactory()
+    factory.register_transport("accumulating", AccumulatingTransport)
+
+    config = {"type": "accumulating", "name": "my_transport", "priority": "3"}
+    first = factory.create(config)
+    second = factory.create(config)
+
+    assert config == {"type": "accumulating", "name": "my_transport", "priority": "3"}
+    assert (first.name, first.priority) == ("my_transport", 3)
+    assert (second.name, second.priority) == ("my_transport", 3)
+
+
+def test_factory_create_composite_does_not_mutate_child_config() -> None:
+    config = {
+        "type": "composite",
+        "transports": [{"type": "console", "name": "console_one", "priority": "2"}],
+    }
+    first = get_default_factory().create(config)
+    second = get_default_factory().create(config)
+
+    assert config == {
+        "type": "composite",
+        "transports": [{"type": "console", "name": "console_one", "priority": "2"}],
+    }
+    assert [(t.name, t.priority) for t in first.transports] == [("console_one", 2)]
+    assert [(t.name, t.priority) for t in second.transports] == [("console_one", 2)]
+
+
+def test_factory_failed_create_does_not_mutate_config() -> None:
+    factory = DefaultTransportFactory()
+    config = {"type": "doesnt_matter", "name": "my_transport", "priority": "non_int"}
+
+    with pytest.raises(ValueError, match="Error casting priority"):
+        factory.create(config)
+
+    assert config == {"type": "doesnt_matter", "name": "my_transport", "priority": "non_int"}

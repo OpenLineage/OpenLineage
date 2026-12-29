@@ -48,6 +48,7 @@ class DefaultTransportFactory(TransportFactory):
         return ConsoleTransport(ConsoleConfig())
 
     def _create_transport(self, config: dict[str, str]) -> Transport:
+        config = dict(config)
         try:
             transport_type = config["type"]
         except IndexError:
