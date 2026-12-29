@@ -167,10 +167,15 @@ class DatasetReducer:
 
             reduced = self._find_matching_reduced(ds, reduced_datasets)
             if reduced:
-                if name_was_trimmed:
+                if reduced.contains_whole_dataset:
+                    # Whole dataset already accessed; partition names are
+                    # never read again, so do not retain them.
+                    pass
+                elif name_was_trimmed:
                     reduced.original_names.add(original_name)
                 else:
                     reduced.contains_whole_dataset = True
+                    reduced.original_names.clear()
             else:
                 reduced_datasets.append(
                     ReducedDataset(

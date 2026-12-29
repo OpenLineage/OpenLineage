@@ -16,7 +16,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
-import java.util.ListIterator;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -161,20 +160,15 @@ public class DatasetReducer {
     // one with each other
     List<ReducedDataset> reducedDatasets = new ArrayList<>();
     for (List<ReducedDataset> sameNameList : toReduce.values()) {
-      Boolean reducedSomething = true;
-
-      // repeat as long as we reduce something
-      while (reducedSomething) {
-        reducedSomething = false;
-        ListIterator<ReducedDataset> iterator = sameNameList.listIterator();
-        while (iterator.hasNext()) {
-          ReducedDataset r1 = iterator.next();
-          while (iterator.hasNext()) {
-            ReducedDataset r2 = iterator.next();
-            if (r1.reduce(r2).isPresent()) {
-              iterator.remove();
-              reducedSomething = true;
-            }
+      // Compare every pair, not just pairs involving the first element: an
+      // element that does not reduce with the first one may still reduce
+      // with a later one.
+      for (int i = 0; i < sameNameList.size(); i++) {
+        for (int j = i + 1; j < sameNameList.size(); ) {
+          if (sameNameList.get(i).reduce(sameNameList.get(j)).isPresent()) {
+            sameNameList.remove(j);
+          } else {
+            j++;
           }
         }
       }

@@ -11,6 +11,7 @@ import io.openlineage.client.OpenLineage.InputDataset;
 import io.openlineage.client.OpenLineage.InputSubsetInputDatasetFacet;
 import io.openlineage.client.OpenLineage.OutputDataset;
 import io.openlineage.client.OpenLineage.OutputSubsetOutputDatasetFacet;
+import io.openlineage.client.OpenLineageClientUtils;
 import io.openlineage.client.dataset.DatasetConfig;
 import java.net.URI;
 import java.util.ArrayList;
@@ -208,6 +209,69 @@ class DatasetReducerTest {
     assertThat(reduceInputs).hasSize(1);
     assertThat(reduceInputs.get(0).getInputFacets().getSubset().getInputCondition().getLocations())
         .containsExactly("/data/table/day=2", "/data/table/day=3");
+  }
+
+  @Test
+  void testDatasetsAfterFirstAreComparedWithEachOther() {
+    inputs.clear();
+    inputs.add(inputFactoryWithSchemaField("/data/table/day=1", "a"));
+    inputs.add(inputFactoryWithSchemaField("/data/table", "b"));
+    inputs.add(inputFactoryWithSchemaField("/data/table/day=2", "b"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(2);
+    assertThat(
+            reduceInputs.stream()
+                .filter(d -> d.getFacets().getSchema().getFields().get(0).getName().equals("b"))
+                .findFirst()
+                .get()
+                .getInputFacets()
+                .getSubset())
+        .isNull();
+  }
+
+  @Test
+  void testProducerSubsetAddedWithPutIsReplacedByGeneratedSubset() {
+    inputs.clear();
+    inputs.add(inputFactoryWithPutProducerSubset("/data/table/day=2"));
+    inputs.add(inputFactoryWithPutProducerSubset("/data/table/day=3"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(1);
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset().getInputCondition().getLocations())
+        .containsExactly("/data/table/day=2", "/data/table/day=3");
+    assertThat(reduceInputs.get(0).getInputFacets().getAdditionalProperties())
+        .doesNotContainKey("subset");
+    String json = OpenLineageClientUtils.toJson(reduceInputs.get(0));
+    assertThat(json.split("\"subset\"", -1)).hasSize(2);
+  }
+
+  @Test
+  void testProducerSubsetAddedWithPutIsKeptWhenWholeDatasetMerges() {
+    inputs.clear();
+    inputs.add(inputFactoryWithPutProducerSubset("/data/table"));
+    inputs.add(inputFactoryWithPutProducerSubset("/data/table/day=2"));
+
+    List<InputDataset> reduceInputs = reducer.reduceInputs(inputs);
+
+    assertThat(reduceInputs).hasSize(1);
+    assertThat(reduceInputs.get(0).getInputFacets().getSubset().getInputCondition().getLocations())
+        .containsExactly("/data/table/day=1");
+    assertThat(reduceInputs.get(0).getInputFacets().getAdditionalProperties())
+        .doesNotContainKey("subset");
+  }
+
+  @Test
+  void testNonTrimmedNamesClearedWhenWholeDatasetMerges() {
+    ReducedDataset partition =
+        ReducedDataset.of(new DatasetConfig(), inputFactory("/data/table/day=1"));
+    ReducedDataset whole = ReducedDataset.of(new DatasetConfig(), inputFactory("/data/table"));
+
+    assertThat(partition.reduce(whole)).isPresent();
+    assertThat(partition.isContainsWholeDataset()).isTrue();
+    assertThat(partition.getNonTrimmedNames()).isEmpty();
   }
 
   @Test
@@ -487,6 +551,54 @@ class DatasetReducerTest {
                                 .build())
                         .build())
                 .build())
+        .build();
+  }
+
+  InputDataset inputFactoryWithSchemaField(String name, String field) {
+    return openLineage
+        .newInputDatasetBuilder()
+        .name(name)
+        .namespace("namespace")
+        .facets(
+            openLineage
+                .newDatasetFacetsBuilder()
+                .schema(
+                    openLineage
+                        .newSchemaDatasetFacetBuilder()
+                        .fields(
+                            List.of(
+                                openLineage
+                                    .newSchemaDatasetFacetFieldsBuilder()
+                                    .name(field)
+                                    .type("string")
+                                    .build()))
+                        .build())
+                .build())
+        .inputFacets(openLineage.newInputDatasetInputFacetsBuilder().build())
+        .build();
+  }
+
+  InputDataset inputFactoryWithPutProducerSubset(String name) {
+    InputSubsetInputDatasetFacet producerSubset =
+        openLineage
+            .newInputSubsetInputDatasetFacetBuilder()
+            .inputCondition(
+                openLineage
+                    .newLocationSubsetConditionBuilder()
+                    .locations(List.of("/data/table/day=1"))
+                    .build())
+            .build();
+    return openLineage
+        .newInputDatasetBuilder()
+        .name(name)
+        .namespace("namespace")
+        .facets(
+            openLineage
+                .newDatasetFacetsBuilder()
+                .schema(openLineage.newSchemaDatasetFacetBuilder().build())
+                .build())
+        .inputFacets(
+            openLineage.newInputDatasetInputFacetsBuilder().put("subset", producerSubset).build())
         .build();
   }
 

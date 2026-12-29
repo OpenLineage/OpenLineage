@@ -93,9 +93,14 @@ class ReducedDataset {
       return Optional.empty();
     }
 
-    // non-trimmed names
-    nonTrimmedNames.addAll(other.nonTrimmedNames);
     containsWholeDataset = containsWholeDataset || other.containsWholeDataset;
+    if (containsWholeDataset) {
+      // The whole dataset was accessed, so no generated subset facet is
+      // added and the partition names are never read again.
+      nonTrimmedNames.clear();
+    } else {
+      nonTrimmedNames.addAll(other.nonTrimmedNames);
+    }
     return Optional.of(this);
   }
 

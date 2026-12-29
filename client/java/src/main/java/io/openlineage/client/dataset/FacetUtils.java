@@ -24,7 +24,23 @@ public class FacetUtils {
         .icebergScanReport(facets.getIcebergScanReport())
         .subset(facets.getSubset());
 
-    facets.getAdditionalProperties().forEach(builder::put);
+    facets
+        .getAdditionalProperties()
+        .forEach(
+            (key, value) -> {
+              if ("subset".equals(key)) {
+                // A producer subset added via put("subset", ...) belongs on
+                // the typed field. Copying it into additionalProperties as
+                // well would emit a duplicate "subset" key on serialization
+                // and overwrite a subset set on the builder.
+                if (facets.getSubset() == null
+                    && value instanceof OpenLineage.InputSubsetInputDatasetFacet) {
+                  builder.subset((OpenLineage.InputSubsetInputDatasetFacet) value);
+                }
+              } else {
+                builder.put(key, value);
+              }
+            });
 
     return builder;
   }
