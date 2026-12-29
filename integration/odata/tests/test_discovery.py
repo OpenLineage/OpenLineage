@@ -123,6 +123,25 @@ def test_services_discovery_reads_service_document_and_fetches_metadata_once():
     assert calls[-1] == "/svc/Orders"
 
 
+def test_service_document_url_is_not_used_as_metadata_name():
+    # A service entry's url is for data requests; $metadata declares the name.
+    doc = {"value": [{"name": "Orders", "kind": "EntitySet", "url": "./Orders"}]}
+
+    def handler(request):
+        if request.url.path == "/svc":
+            return httpx.Response(200, json=doc)
+        if request.url.path == "/svc/$metadata":
+            return httpx.Response(200, text=METADATA)
+        if request.url.path == "/svc/Orders" and request.url.params.get("$count") == "true":
+            return httpx.Response(200, json={"@odata.count": 3, "value": []})
+        return httpx.Response(404)
+
+    client = _client(handler, ServiceDocumentDiscovery(BASE, [("SHOP", "/svc")]))
+    [ds] = client.list_datasets("SHOP")
+    assert [c.name for c in client.get_schema(ds).columns] == ["OrderID", "ModifiedAt"]
+    assert client.get_row_count(ds) == 3
+
+
 def test_services_mode_emits_odata_namespace_and_framework():
     [ds] = parse_service_document([{"name": "Orders"}], "SHOP", f"{BASE}/svc")
     discovery = ServiceDocumentDiscovery(BASE, [("SHOP", "/svc")])

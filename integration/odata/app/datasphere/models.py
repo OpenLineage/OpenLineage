@@ -24,6 +24,8 @@ class Dataset:
 
     ``asset_id`` is the technical name (e.g. ``SAP.TIME.VIEW_DIMENSION_YEAR``); ``entity_set`` is the
     OData entity-set id (asset id with ``.`` -> ``_``) and is derived automatically when not given.
+    It is the data-request path segment, so a service document may give it as a URL (``./Customers``);
+    ``entity_set_name`` is the name ``$metadata`` declares and defaults to ``entity_set``.
     The catalog supplies absolute OData URLs for the asset's metadata and data.
     """
 
@@ -32,6 +34,7 @@ class Dataset:
     name: str  # human-facing label (falls back to asset_id)
     kind: str = "entity"
     entity_set: str = ""
+    entity_set_name: str = ""
     relational_metadata_url: str | None = None
     relational_data_url: str | None = None
     analytical_metadata_url: str | None = None
@@ -45,6 +48,8 @@ class Dataset:
     def __post_init__(self) -> None:
         if not self.entity_set:
             object.__setattr__(self, "entity_set", self.asset_id.replace(".", "_"))
+        if not self.entity_set_name:
+            object.__setattr__(self, "entity_set_name", self.entity_set)
 
 
 @dataclass(frozen=True)

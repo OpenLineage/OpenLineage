@@ -78,6 +78,7 @@ def parse_service_document(value: list[dict], space_id: str, service_root: str) 
                 asset_id=name,
                 name=name,
                 entity_set=row.get("url") or name,
+                entity_set_name=name,
                 relational_metadata_url=f"{root}/$metadata",
                 relational_data_url=f"{root}/",
             )

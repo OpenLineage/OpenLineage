@@ -189,7 +189,7 @@ class OdataClient:
         if resp is None:
             resp = self._metadata[url] = self._get(url, _XML)
         try:
-            return parse_edmx(resp.text, entity_type_name=dataset.entity_set)
+            return parse_edmx(resp.text, entity_type_name=dataset.entity_set_name)
         except (SyntaxError, ValueError) as exc:  # ParseError is a SyntaxError; defusedxml raises ValueError
             raise _invalid_body(resp, f"invalid EDMX ({exc})") from exc
 
