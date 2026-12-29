@@ -9,7 +9,9 @@ import static io.openlineage.client.utils.TransformationInfo.Subtypes.JOIN;
 
 import io.openlineage.client.utils.TransformationInfo;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilder;
+import io.openlineage.spark.agent.lifecycle.plan.column.ExpressionTemplate;
 import io.openlineage.spark3.agent.lifecycle.plan.column.ExpressionTraverser;
+import java.util.Arrays;
 import org.apache.spark.sql.catalyst.expressions.ExprId;
 import org.apache.spark.sql.catalyst.expressions.NamedExpression;
 import org.apache.spark.sql.catalyst.plans.logical.Join;
@@ -39,7 +41,17 @@ public class JoinVisitor implements OperatorVisitor {
       String description = join.condition().get().sql();
       String outputExpressionString =
           String.format("%s JOIN ON %s", join.joinType().sql(), description);
-      builder.addDatasetDependency(exprId, outputExpressionString);
+      if (builder.isDescriptionsEnabled()) {
+        String prefix = String.format("%s JOIN ON ", join.joinType().sql());
+        ExpressionTemplate rootTemplate =
+            ExpressionTemplate.of(
+                Arrays.asList(
+                    new ExpressionTemplate.Text(prefix),
+                    new ExpressionTemplate.Ref(exprId, description)));
+        builder.addDatasetDependency(exprId, outputExpressionString, rootTemplate);
+      } else {
+        builder.addDatasetDependency(exprId, outputExpressionString);
+      }
       ExpressionTraverser.of(
               join.condition().get(),
               exprId,

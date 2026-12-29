@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -51,6 +52,7 @@ public class ColumnLevelLineageBuilder {
 
   private static final Integer COMPUTED_DEPENDENCY_HARD_LIMIT = 1000000;
   private static final Integer RETURNED_INPUT_FIELD_LIMIT = 100000;
+  private static final int MAX_BFS_STATES = 100000;
 
   private Map<ExprId, Set<Dependency>> exprDependencies = new HashMap<>();
   private List<DatasetDependency> datasetDependencies = new LinkedList<>();
@@ -121,6 +123,15 @@ public class ColumnLevelLineageBuilder {
       ExprId inputExprId,
       String outputExpressionString,
       TransformationInfo transformationInfo) {
+    addDependency(outputExprId, inputExprId, outputExpressionString, transformationInfo, null);
+  }
+
+  public void addDependency(
+      ExprId outputExprId,
+      ExprId inputExprId,
+      String outputExpressionString,
+      TransformationInfo transformationInfo,
+      ExpressionTemplate template) {
     if (dependenciesAdded > COMPUTED_DEPENDENCY_HARD_LIMIT) {
       // do nothing -> hard limit of allowed dependencies reached
       return;
@@ -134,8 +145,11 @@ public class ColumnLevelLineageBuilder {
 
     boolean descriptionsEnabled = isDescriptionsEnabled();
     String outputExpression = descriptionsEnabled ? outputExpressionString : "";
+    ExpressionTemplate effectiveTemplate = descriptionsEnabled ? template : null;
     TransformationInfo transformation =
-        descriptionsEnabled ? transformationInfo : transformationInfo.withDescription("");
+        descriptionsEnabled && effectiveTemplate == null
+            ? transformationInfo
+            : transformationInfo.withDescription("");
 
     // Dependency instances are shared between outputs to keep memory usage down. The cached
     // instance can only be reused when the description-carrying fields match as well, otherwise
@@ -144,8 +158,9 @@ public class ColumnLevelLineageBuilder {
 
     if (dependency == null
         || !transformation.equals(dependency.getTransformationInfo())
-        || !outputExpression.equals(dependency.getOutputExpression())) {
-      dependency = new Dependency(inputExprId, outputExpression, transformation);
+        || !outputExpression.equals(dependency.getOutputExpression())
+        || !Objects.equals(effectiveTemplate, dependency.getTemplate())) {
+      dependency = new Dependency(inputExprId, outputExpression, transformation, effectiveTemplate);
       commonDependencies.put(inputExprId, dependency);
     }
 
@@ -158,7 +173,7 @@ public class ColumnLevelLineageBuilder {
    * dependency - up to {@link #COMPUTED_DEPENDENCY_HARD_LIMIT} times - so this must not walk the
    * config on every call.
    */
-  private boolean isDescriptionsEnabled() {
+  public boolean isDescriptionsEnabled() {
     if (descriptionsEnabled == null) {
       descriptionsEnabled =
           Optional.ofNullable(context.getOpenLineageConfig())
@@ -170,8 +185,15 @@ public class ColumnLevelLineageBuilder {
   }
 
   public void addDatasetDependency(ExprId outputExprId, String outputExpression) {
+    addDatasetDependency(outputExprId, outputExpression, null);
+  }
+
+  public void addDatasetDependency(
+      ExprId outputExprId, String outputExpression, ExpressionTemplate template) {
+    boolean enabled = isDescriptionsEnabled();
     datasetDependencies.add(
-        new DatasetDependency(outputExprId, isDescriptionsEnabled() ? outputExpression : ""));
+        new DatasetDependency(
+            outputExprId, enabled ? outputExpression : "", enabled ? template : null));
   }
 
   public boolean hasOutputs() {
@@ -314,50 +336,124 @@ public class ColumnLevelLineageBuilder {
 
     ExprId outputExprId = outputs.get(outputField.get());
     String outputExpressionString = isDescriptionsEnabled() ? outputName : "";
-    return getInputsUsedFor(outputExprId, outputExpressionString);
+    return getInputsUsedFor(outputExprId, outputExpressionString, false, null);
   }
 
   @NotNull
   private List<TransformedInput> getInputsUsedFor(
-      ExprId outputExprId, String outputExpressionString) {
+      ExprId outputExprId,
+      String outputExpressionString,
+      boolean isDatasetDependency,
+      ExpressionTemplate explicitRootTemplate) {
     List<TransformedInput> collect =
-        findDependentInputs(outputExprId, outputExpressionString).stream()
+        findDependentInputs(
+                outputExprId, outputExpressionString, isDatasetDependency, explicitRootTemplate)
+            .stream()
             .filter(dependency -> inputs.containsKey(dependency.getExprId()))
             .flatMap(
-                dependency ->
-                    inputs.get(dependency.getExprId()).stream()
-                        .map(e -> new TransformedInput(e, dependency.getTransformationInfo())))
+                dependency -> {
+                  TransformationInfo info = dependency.getRenderedTransformationInfo();
+                  return inputs.get(dependency.getExprId()).stream()
+                      .map(e -> new TransformedInput(e, info));
+                })
             .distinct()
             .collect(Collectors.toList());
     return collect;
   }
 
-  private List<Dependency> findDependentInputs(ExprId outputExprId, String outputExpressionString) {
-    Set<Dependency> dependentInputs = new HashSet<>();
-    Dependency e =
+  private List<Dependency> findDependentInputs(
+      ExprId outputExprId,
+      String outputExpressionString,
+      boolean isDatasetDependency,
+      ExpressionTemplate explicitRootTemplate) {
+    boolean descEnabled = isDescriptionsEnabled();
+    ExpressionTemplate rootTemplate = null;
+    if (descEnabled) {
+      if (explicitRootTemplate != null) {
+        rootTemplate = explicitRootTemplate;
+      } else if (!outputExpressionString.isEmpty()) {
+        rootTemplate =
+            isDatasetDependency
+                ? ExpressionTemplate.literal(outputExpressionString)
+                : ExpressionTemplate.ref(outputExprId, outputExpressionString);
+      }
+    }
+    Dependency root =
         new Dependency(
             outputExprId,
             outputExpressionString,
-            TransformationInfo.identity(outputExpressionString));
-    dependentInputs.add(e);
-    boolean continueSearch = true;
+            TransformationInfo.identity(descEnabled ? "" : outputExpressionString),
+            rootTemplate);
 
-    Set<Dependency> newDependentInputs = Collections.singleton(e);
-    while (continueSearch) {
-      newDependentInputs =
-          newDependentInputs.stream()
-              .filter(dependency -> exprDependencies.containsKey(dependency.getExprId()))
-              .flatMap(
-                  dependency ->
-                      exprDependencies.get(dependency.getExprId()).stream().map(dependency::merge))
-              .filter(dependency -> !dependentInputs.contains(dependency)) // filter already added
-              .collect(Collectors.toSet());
+    Set<Dependency> dependentInputs = new HashSet<>();
+    dependentInputs.add(root);
 
-      dependentInputs.addAll(newDependentInputs);
-      continueSearch = !newDependentInputs.isEmpty();
+    List<SearchState> frontier =
+        Collections.singletonList(new SearchState(root, new VisitedPath(outputExprId, null)));
+    int expandedStates = 1;
+    while (!frontier.isEmpty() && expandedStates < MAX_BFS_STATES) {
+      List<SearchState> next = new ArrayList<>();
+      for (SearchState state : frontier) {
+        Set<Dependency> children = exprDependencies.get(state.dependency.getExprId());
+        if (children == null) {
+          continue;
+        }
+        for (Dependency inner : children) {
+          // Per-path cycle detection prevents indirect cycles (e.g. x -> y -> x) without
+          // dropping distinct non-cyclic paths that reach the same ExprId.
+          if (state.visitedPath.contains(inner.getExprId())) {
+            continue;
+          }
+          Dependency merged = state.dependency.merge(inner, false);
+          if (merged.getTransformationInfo() != null && dependentInputs.add(merged)) {
+            if (++expandedStates >= MAX_BFS_STATES) {
+              log.warn(
+                  "Column lineage BFS state limit ({}) reached for output expression {}.",
+                  MAX_BFS_STATES,
+                  outputExprId);
+              break;
+            }
+            next.add(
+                new SearchState(merged, new VisitedPath(inner.getExprId(), state.visitedPath)));
+          }
+        }
+        if (expandedStates >= MAX_BFS_STATES) {
+          break;
+        }
+      }
+      frontier = next;
     }
 
     return new ArrayList<>(dependentInputs);
+  }
+
+  private static final class SearchState {
+    private final Dependency dependency;
+    private final VisitedPath visitedPath;
+
+    private SearchState(Dependency dependency, VisitedPath visitedPath) {
+      this.dependency = dependency;
+      this.visitedPath = visitedPath;
+    }
+  }
+
+  private static final class VisitedPath {
+    private final ExprId exprId;
+    private final VisitedPath parent;
+
+    private VisitedPath(ExprId exprId, VisitedPath parent) {
+      this.exprId = exprId;
+      this.parent = parent;
+    }
+
+    boolean contains(ExprId target) {
+      for (VisitedPath node = this; node != null; node = node.parent) {
+        if (node.exprId.equals(target)) {
+          return true;
+        }
+      }
+      return false;
+    }
   }
 
   public void addExternalMapping(ColumnMeta meta, ExprId exprid) {
@@ -381,7 +477,10 @@ public class ColumnLevelLineageBuilder {
 
   private List<TransformedInput> datasetDependencyInputs() {
     return datasetDependencies.stream()
-        .flatMap(e -> getInputsUsedFor(e.getExprId(), e.getOutputExpression()).stream())
+        .flatMap(
+            e ->
+                getInputsUsedFor(e.getExprId(), e.getOutputExpression(), true, e.getTemplate())
+                    .stream())
         .distinct()
         .collect(Collectors.toList());
   }

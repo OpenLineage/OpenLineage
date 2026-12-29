@@ -14,6 +14,7 @@ import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtu
 import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtures.asSeq;
 import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtures.field;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -121,6 +122,7 @@ class WindowVisitorTest {
         TransformationInfo.indirect(TransformationInfo.Subtypes.WINDOW, ((Expression) rank).sql());
     verify(builder, times(1)).addDependency(EXPR_ID_3, EXPR_ID_1, ALIAS_NAME, windowInfo);
     verify(builder, times(1)).addDependency(EXPR_ID_3, EXPR_ID_2, ALIAS_NAME, windowInfo);
+    verify(builder, atLeastOnce()).isDescriptionsEnabled();
     verifyNoMoreInteractions(builder);
   }
 

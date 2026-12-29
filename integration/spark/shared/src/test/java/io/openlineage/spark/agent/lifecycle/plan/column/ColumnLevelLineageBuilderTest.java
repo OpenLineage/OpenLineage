@@ -161,6 +161,194 @@ class ColumnLevelLineageBuilderTest {
   }
 
   @Test
+  void testDistinctDescriptionsToSameExprIdAreBothPreserved() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(true);
+    ColumnLevelLineageBuilder descBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    ExprId unionOut = ExprId.apply(10);
+    ExprId branch1 = ExprId.apply(11);
+    ExprId branch2 = ExprId.apply(12);
+    ExprId srcA = ExprId.apply(13);
+    DatasetIdentifier di = new DatasetIdentifier("t", DB);
+
+    descBuilder.addOutput(unionOut, "a");
+    descBuilder.addInput(srcA, di, "a");
+    descBuilder.addDependency(
+        unionOut,
+        branch1,
+        "a",
+        TransformationInfo.identity(""),
+        ExpressionTemplate.ref(branch1, "a"));
+    descBuilder.addDependency(
+        unionOut,
+        branch2,
+        "a",
+        TransformationInfo.identity(""),
+        ExpressionTemplate.ref(branch2, "a"));
+    descBuilder.addDependency(
+        branch1,
+        srcA,
+        "(t.a + 1)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(srcA, "t.a"),
+                new ExpressionTemplate.Text(" + 1)"))));
+    descBuilder.addDependency(
+        branch2,
+        srcA,
+        "(t.a * 2)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(srcA, "t.a"),
+                new ExpressionTemplate.Text(" * 2)"))));
+
+    List<TransformedInput> inputs = descBuilder.getInputsUsedFor("a");
+    assertThat(inputs)
+        .extracting(i -> i.getTransformationInfo().getDescription())
+        .containsExactlyInAnyOrder("(t.a + 1)", "(t.a * 2)");
+  }
+
+  @Test
+  void testTwoNodeIndirectCycleWithDescriptionsTerminatesAndKeepsSiblingInput() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(true);
+    ColumnLevelLineageBuilder descBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    ExprId x = ExprId.apply(20);
+    ExprId y = ExprId.apply(21);
+    ExprId leaf = ExprId.apply(22);
+    DatasetIdentifier di = new DatasetIdentifier("t", DB);
+
+    descBuilder.addOutput(x, "a");
+    descBuilder.addInput(leaf, di, "leaf");
+    descBuilder.addDependency(
+        x,
+        y,
+        "(y + 1)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(y, "y"),
+                new ExpressionTemplate.Text(" + 1)"))));
+    descBuilder.addDependency(
+        y,
+        x,
+        "(x + 2)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(x, "x"),
+                new ExpressionTemplate.Text(" + 2)"))));
+    descBuilder.addDependency(
+        y,
+        leaf,
+        "(leaf + 3)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(leaf, "leaf"),
+                new ExpressionTemplate.Text(" + 3)"))));
+
+    List<TransformedInput> inputs = descBuilder.getInputsUsedFor("a");
+    assertThat(inputs)
+        .extracting(i -> i.getTransformationInfo().getDescription())
+        .containsExactly("((leaf + 3) + 1)");
+  }
+
+  @Test
+  void testThreeNodeIndirectCycleWithDescriptionsTerminates() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(true);
+    ColumnLevelLineageBuilder descBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    ExprId x = ExprId.apply(30);
+    ExprId y = ExprId.apply(31);
+    ExprId z = ExprId.apply(32);
+
+    descBuilder.addOutput(x, "a");
+    descBuilder.addDependency(
+        x,
+        y,
+        "(y + 1)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(y, "y"),
+                new ExpressionTemplate.Text(" + 1)"))));
+    descBuilder.addDependency(
+        y,
+        z,
+        "(z + 2)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(z, "z"),
+                new ExpressionTemplate.Text(" + 2)"))));
+    descBuilder.addDependency(
+        z,
+        x,
+        "(x + 3)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(x, "x"),
+                new ExpressionTemplate.Text(" + 3)"))));
+
+    assertThat(descBuilder.getInputsUsedFor("a")).isEmpty();
+  }
+
+  @Test
+  void testDepth14DiamondDagTerminatesWithBoundedOutput() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(true);
+    ColumnLevelLineageBuilder descBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    int depth = 14;
+    ExprId[] nodes = new ExprId[depth + 1];
+    for (int i = 0; i <= depth; i++) {
+      nodes[i] = ExprId.apply(100 + i);
+    }
+    descBuilder.addOutput(nodes[0], "a");
+    descBuilder.addInput(nodes[depth], new DatasetIdentifier("t", DB), "x");
+    for (int i = 0; i < depth; i++) {
+      ExprId next = nodes[i + 1];
+      ExpressionTemplate tpl =
+          ExpressionTemplate.of(
+              Arrays.asList(
+                  new ExpressionTemplate.Text("("),
+                  new ExpressionTemplate.Ref(next, "v" + (i + 1)),
+                  new ExpressionTemplate.Text(" + "),
+                  new ExpressionTemplate.Ref(next, "v" + (i + 1)),
+                  new ExpressionTemplate.Text(")")));
+      descBuilder.addDependency(
+          nodes[i],
+          next,
+          "(v" + (i + 1) + " + v" + (i + 1) + ")",
+          TransformationInfo.transformation(""),
+          tpl);
+    }
+
+    List<TransformedInput> inputs = descBuilder.getInputsUsedFor("a");
+    assertThat(inputs).isNotEmpty();
+    assertThat(inputs)
+        .allSatisfy(
+            in ->
+                assertThat(in.getTransformationInfo().getDescription().length())
+                    .isLessThanOrEqualTo(ExpressionTemplate.MAX_RENDERED_LENGTH));
+  }
+
+  @Test
   void testBuildFields() {
     DatasetIdentifier diA = new DatasetIdentifier(TABLE_A, DB);
     DatasetIdentifier diB = new DatasetIdentifier("tableB", DB);

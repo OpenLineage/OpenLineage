@@ -17,6 +17,7 @@ import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtu
 import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtures.field;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -80,6 +81,7 @@ class EvalPythonVisitorTest {
     verify(builder)
         .addDependency(
             EXPR_ID_4, EXPR_ID_2, NAME_4, TransformationInfo.transformation("second_udf(name2)"));
+    verify(builder, atLeastOnce()).isDescriptionsEnabled();
     verifyNoMoreInteractions(builder);
   }
 
@@ -98,6 +100,7 @@ class EvalPythonVisitorTest {
     verify(builder)
         .addDependency(
             EXPR_ID_3, EXPR_ID_1, "name3", TransformationInfo.transformation("pandas_udf(name1)"));
+    verify(builder, atLeastOnce()).isDescriptionsEnabled();
     verifyNoMoreInteractions(builder);
   }
 
@@ -141,6 +144,7 @@ class EvalPythonVisitorTest {
     TransformationInfo udf = TransformationInfo.transformation("my_udf(name1, name2)");
     verify(builder).addDependency(RESULT_ID, EXPR_ID_1, RESULT, udf);
     verify(builder).addDependency(RESULT_ID, EXPR_ID_2, RESULT, udf);
+    verify(builder, atLeastOnce()).isDescriptionsEnabled();
     verifyNoMoreInteractions(builder);
   }
 
@@ -161,6 +165,7 @@ class EvalPythonVisitorTest {
     verify(builder)
         .addDependency(
             RESULT_ID, EXPR_ID_2, RESULT, TransformationInfo.transformation(udf.sql(), false));
+    verify(builder, atLeastOnce()).isDescriptionsEnabled();
     verifyNoMoreInteractions(builder);
   }
 

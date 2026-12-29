@@ -16,6 +16,11 @@ class Dependency {
   @Getter private ExprId exprId;
   @Getter private String outputExpression;
   @Getter private TransformationInfo transformationInfo;
+  @Getter private ExpressionTemplate template;
+
+  Dependency(ExprId exprId, String outputExpression, TransformationInfo transformationInfo) {
+    this(exprId, outputExpression, transformationInfo, null);
+  }
 
   @Override
   public String toString() {
@@ -37,28 +42,75 @@ class Dependency {
     Dependency that = (Dependency) o;
     return Objects.equals(exprId, that.exprId)
         && Objects.equals(outputExpression, that.outputExpression)
-        && Objects.equals(transformationInfo, that.transformationInfo);
+        && Objects.equals(transformationInfo, that.transformationInfo)
+        && Objects.equals(template, that.template);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(exprId, outputExpression, transformationInfo);
+    return Objects.hash(exprId, outputExpression, transformationInfo, template);
+  }
+
+  TransformationInfo getRenderedTransformationInfo() {
+    if (transformationInfo == null || template == null) {
+      return transformationInfo;
+    }
+    return transformationInfo.withDescription(template.render());
   }
 
   public Dependency merge(Dependency dependency) {
-    if (this.transformationInfo != null) {
-      TransformationInfo merged =
-          this.transformationInfo.merge(
-              dependency.getTransformationInfo(),
-              (a, b) -> a.replace(dependency.outputExpression, b));
+    return merge(dependency, true);
+  }
 
-      if (merged.equals(dependency.getTransformationInfo())) {
-        // exactly the same dependency would work
-        return dependency;
-      } else {
-        return new Dependency(dependency.exprId, dependency.outputExpression, merged);
-      }
+  Dependency merge(Dependency dependency, boolean renderDescription) {
+    if (this.transformationInfo == null) {
+      return new Dependency(dependency.exprId, "", null, null);
     }
-    return new Dependency(dependency.exprId, "", null);
+    if (dependency.getTransformationInfo() == null) {
+      return new Dependency(dependency.exprId, "", null, null);
+    }
+
+    ExpressionTemplate mergedTemplate = mergeTemplate(dependency);
+    TransformationInfo merged =
+        this.transformationInfo.merge(
+            dependency.getTransformationInfo(),
+            (a, b) -> renderDescription && mergedTemplate != null ? mergedTemplate.render() : "");
+
+    if (merged.equals(dependency.getTransformationInfo())
+        && Objects.equals(mergedTemplate, dependency.getTemplate())) {
+      // exactly the same dependency would work
+      return dependency;
+    }
+    return new Dependency(dependency.exprId, dependency.outputExpression, merged, mergedTemplate);
+  }
+
+  private ExpressionTemplate mergeTemplate(Dependency inner) {
+    ExpressionTemplate outerTpl =
+        this.template != null
+            ? this.template
+            : effectiveLiteral(this.transformationInfo.getDescription());
+    ExpressionTemplate innerTpl =
+        inner.template != null
+            ? inner.template
+            : effectiveLiteral(inner.transformationInfo.getDescription());
+
+    if (innerTpl == null
+        || innerTpl.isEmpty()
+        || innerTpl.isSingleRefWithFallback(inner.exprId, inner.outputExpression)) {
+      // Identity pass-through (e.g. CteVisitor, InMemoryRelation, QueryRelation collector, or
+      // unchanged single-ref attribute rename like Expand/Union with the same fallback SQL):
+      // preserve outer template and rebind Ref(this.exprId) -> Ref(inner.exprId) for later hops.
+      return outerTpl != null ? outerTpl.rebind(this.exprId, inner.exprId) : null;
+    }
+    if (outerTpl == null || outerTpl.isEmpty()) {
+      return innerTpl;
+    }
+    return outerTpl.substitute(this.exprId, innerTpl);
+  }
+
+  private static ExpressionTemplate effectiveLiteral(String description) {
+    return (description == null || description.isEmpty())
+        ? null
+        : ExpressionTemplate.literal(description);
   }
 }

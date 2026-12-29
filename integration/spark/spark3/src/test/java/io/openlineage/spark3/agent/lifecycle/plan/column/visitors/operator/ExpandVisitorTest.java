@@ -17,6 +17,7 @@ import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtu
 import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtures.intLiteral;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -61,6 +62,7 @@ class ExpandVisitorTest {
     // name1 is passed through unchanged; name3 is the new grouping attribute for name2
     verify(builder)
         .addDependency(EXPR_ID_3, EXPR_ID_2, NAME_3, TransformationInfo.identity(NAME_2));
+    verify(builder, atLeastOnce()).isDescriptionsEnabled();
     verifyNoMoreInteractions(builder);
   }
 
@@ -83,6 +85,7 @@ class ExpandVisitorTest {
         .addDependency(EXPR_ID_4, EXPR_ID_1, "value", TransformationInfo.identity(NAME_1));
     verify(builder)
         .addDependency(EXPR_ID_4, EXPR_ID_2, "value", TransformationInfo.identity(NAME_2));
+    verify(builder, atLeastOnce()).isDescriptionsEnabled();
     verifyNoMoreInteractions(builder);
   }
 
@@ -110,6 +113,7 @@ class ExpandVisitorTest {
         .addDependency(EXPR_ID_3, EXPR_ID_1, NAME_3, TransformationInfo.identity(NAME_1));
     verify(builder)
         .addDependency(EXPR_ID_4, EXPR_ID_2, "name4", TransformationInfo.identity(NAME_2));
+    verify(builder, atLeastOnce()).isDescriptionsEnabled();
     verifyNoMoreInteractions(builder);
   }
 
@@ -133,6 +137,7 @@ class ExpandVisitorTest {
             EXPR_ID_3, EXPR_ID_2, NAME_3, TransformationInfo.transformation("(name1 + name2)"));
     verify(builder)
         .addDependency(EXPR_ID_3, EXPR_ID_2, NAME_3, TransformationInfo.identity(NAME_2));
+    verify(builder, atLeastOnce()).isDescriptionsEnabled();
     verifyNoMoreInteractions(builder);
   }
 }

@@ -8,6 +8,7 @@ package io.openlineage.spark3.agent.lifecycle.plan.column;
 import io.openlineage.client.utils.TransformationInfo;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageContext;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageVisitor;
+import io.openlineage.spark.agent.lifecycle.plan.column.ExpressionTemplate;
 import io.openlineage.spark.api.OpenLineageContext;
 import java.util.List;
 import java.util.Optional;
@@ -94,13 +95,20 @@ public abstract class MergeIntoDeltaColumnLineageVisitor implements ColumnLevelL
                         .getBuilder()
                         .getOutputExprIdByFieldName(action.targetColNameParts().mkString())
                         .get();
-                context
-                    .getBuilder()
-                    .addDependency(
-                        outputExprId,
-                        inputExprId,
-                        action.targetColNameParts().mkString(),
-                        TransformationInfo.identity(sql.orElse(action.child().sql())));
+                String description = sql.orElse(action.child().sql());
+                TransformationInfo info = TransformationInfo.identity(description);
+                String targetCol = action.targetColNameParts().mkString();
+                if (context.getBuilder().isDescriptionsEnabled()) {
+                  ExpressionTemplate template =
+                      sql.isPresent()
+                          ? ExpressionTemplate.literal(description)
+                          : ExpressionTemplate.ref(inputExprId, description);
+                  context
+                      .getBuilder()
+                      .addDependency(outputExprId, inputExprId, targetCol, info, template);
+                } else {
+                  context.getBuilder().addDependency(outputExprId, inputExprId, targetCol, info);
+                }
               });
     }
   }
