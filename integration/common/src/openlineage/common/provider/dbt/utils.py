@@ -81,36 +81,38 @@ _DBT_VALUE_OPTIONS = frozenset(
         "--profiles-dir",
         "--project-dir",
         "--profile",
+        "--selector",
         "-t",
         "--target",
         "--vars",
+        OPENLINEAGE_DBT_JOB_NAME_OPTION,
     ]
 )
 
 
-def dbt_args_for_parsing(args: list[str]) -> list[str]:
-    """Bind option values for inspection without changing the arguments passed to dbt.
+def bind_dbt_option_values(args: list[str]) -> list[str]:
+    """Use the inline form for values that look like options or wrapper commands.
 
-    For example, in `--log-path -h run`, `-h` names a directory. It isn't a help request.
+    In `--log-path -h run`, `-h` names a directory. Forwarding `--log-path=-h` keeps
+    the wrapper and dbt from interpreting the same token differently.
     """
-    tokens = iter(args)
-    result = []
-    for token in tokens:
-        if token in _DBT_VALUE_OPTIONS:
-            value = next(tokens, None)
-            if value is not None:
-                token = f"{token}={value}"
-        result.append(token)
+    result: list[str] = []
+    for token in args:
+        if result and result[-1] in _DBT_VALUE_OPTIONS and (token.startswith("-") or token == "send-events"):
+            option = "--target" if result[-1] == "-t" else result[-1]
+            result[-1] = f"{option}={token}"
+        else:
+            result.append(token)
     return result
 
 
 def get_dbt_command(dbt_command_line: list[str]) -> str | None:
     """The dbt subcommand when dbt-ol handles it, else None.
 
-    Bind known option values first so `dbt --target freshness run` runs `run`. For other options, a
+    Skip known option values so `dbt --target freshness run` runs `run`. For other options, a
     following subcommand is taken as the command because boolean flags like `--debug` take no value.
     """
-    args = dbt_args_for_parsing(dbt_command_line[1:])
+    args = bind_dbt_option_values(dbt_command_line[1:])
     if "--help" in args or "-h" in args:
         return None
 
@@ -120,7 +122,7 @@ def get_dbt_command(dbt_command_line: list[str]) -> str | None:
             previous is not None
             and previous.startswith("-")
             and "=" not in previous
-            and token not in _DBT_COMMANDS
+            and (previous in _DBT_VALUE_OPTIONS or token not in _DBT_COMMANDS)
         )
         if not token.startswith("-") and not is_option_value:
             if token == "source":

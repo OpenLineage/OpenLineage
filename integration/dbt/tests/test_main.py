@@ -648,6 +648,33 @@ def test_profile_from_environment_unless_overridden(args, expected, monkeypatch)
 
 
 @pytest.mark.parametrize(
+    "path", ["--project-dir", "--select", "--ol-skip-parse", "--consume-structured-logs", "send-events"]
+)
+def test_log_path_is_not_an_option_or_command(path, monkeypatch, tmp_path):
+    monkeypatch.setenv("DBT_PROJECT_DIR", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["dbt-ol", "--log-path", path, "run", "--select", "orders"])
+    consume = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume)
+    monkeypatch.setattr("openlineage.dbt.consume_structured_logs", mock.MagicMock(side_effect=AssertionError))
+
+    main()
+    consume.assert_called_once()
+    assert consume.call_args.kwargs["project_dir"] == str(tmp_path)
+    assert consume.call_args.kwargs["models"] == ["orders"]
+    assert consume.call_args.kwargs["args"] == [f"--log-path={path}", "run", "--select", "orders"]
+
+
+def test_selector_value_does_not_consume_the_profile(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["dbt-ol", "run", "--selector", "--log-path", "--profile", "analytics"])
+    consume = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume)
+
+    main()
+    assert consume.call_args.kwargs["model_selector"] == "--log-path"
+    assert consume.call_args.kwargs["profile_name"] == "analytics"
+
+
+@pytest.mark.parametrize(
     "args, dbt_args",
     [
         (["init"], ["init"]),
