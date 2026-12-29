@@ -110,6 +110,10 @@ def bind_dbt_option_values(args: list[str]) -> list[str]:
         if result and result[-1] in _DBT_VALUE_OPTIONS and (token.startswith("-") or token == "send-events"):
             option = _DBT_SHORT_OPTIONS.get(result[-1], result[-1])
             result[-1] = f"{option}={token}"
+        elif flags := re.match(r"-[dqxf]+(?=[mrst])", token):
+            # Click stops grouping at the first option that takes a value:
+            # -qtlast means -q -tlast, but the t in -qstlast belongs to -s.
+            result.extend((flags[0], "-" + token[flags.end() :]))
         else:
             result.append(token)
     return result

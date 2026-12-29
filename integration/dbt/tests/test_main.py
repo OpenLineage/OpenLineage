@@ -700,6 +700,13 @@ def test_option_owns_its_value_before_model_selection(option, bound, monkeypatch
         (["--target=first", "--target", "last"], "last"),
         (["-t", "first", "-t", "last"], "last"),
         (["--target", "first", "-tlast"], "last"),
+        (["--target", "first", "-qtlast"], "last"),
+        (["--target", "first", "-dtlast"], "last"),
+        (["--target", "first", "-qft", "last"], "last"),
+        (["--target", "first", "-xt", "--log-path"], "--log-path"),
+        (["--target", "first", "-qstlast"], "first"),
+        (["--target", "first", "-dr", "-tlast"], "first"),
+        (["--target", "first", "--state", "-qtlast"], "first"),
         (["--target", "first", "--state", "-t", "--select", "orders"], "first"),
     ],
 )
