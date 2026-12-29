@@ -20,7 +20,7 @@ def _convert_environment_variables(value: Any) -> list[str]:
     if isinstance(value, str):
         return [name.strip() for name in value.split(";") if name.strip()]
     if isinstance(value, (list, tuple)):
-        names = []
+        names: list[str] = []
         for name in value:
             if not isinstance(name, str):
                 msg = f"environment_variables entries must be strings, got {type(name).__name__}"
