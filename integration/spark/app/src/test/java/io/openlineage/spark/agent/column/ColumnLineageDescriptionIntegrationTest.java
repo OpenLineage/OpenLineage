@@ -59,6 +59,7 @@ import org.apache.spark.sql.catalyst.expressions.ExprId;
 import org.apache.spark.sql.catalyst.expressions.Expression;
 import org.apache.spark.sql.catalyst.expressions.Literal;
 import org.apache.spark.sql.catalyst.expressions.NamedExpression;
+import org.apache.spark.sql.catalyst.plans.logical.Aggregate;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.catalyst.plans.logical.Project;
 import org.apache.spark.sql.execution.QueryExecution;
@@ -356,6 +357,47 @@ class ColumnLineageDescriptionIntegrationTest {
             "SELECT b, count(*) AS c FROM (SELECT a + 1 AS b FROM t1) q GROUP BY b");
     assertThat(datasetDescriptions(f19))
         .anyMatch(d -> d.startsWith("GROUP BY ") && d.contains("spark_catalog.default.t1.a"));
+
+    // 20. GROUP BY multiple computed expressions preserves sibling grouping expressions
+    OpenLineage.ColumnLineageDatasetFacet f20 =
+        run(
+            "group_by_multiple_expressions",
+            getSchema("g1;int", "g2;int", "c;bigint"),
+            "SELECT (a + 1) AS g1, (b + 1) AS g2, count(*) AS c FROM t1 GROUP BY (a + 1), (b + 1)");
+    assertThat(datasetDescriptionsForInput(f20, "a"))
+        .anyMatch(
+            d -> d.startsWith("GROUP BY (spark_catalog.default.t1.a + 1)") && d.contains(", "));
+    assertThat(datasetDescriptionsForInput(f20, "b"))
+        .anyMatch(
+            d -> d.startsWith("GROUP BY ") && d.contains(", (spark_catalog.default.t1.b + 1)"));
+
+    // 20b. GROUP BY multiple computed aliases over subquery preserves named sibling expression
+    OpenLineage.ColumnLineageDatasetFacet f20b =
+        run(
+            "group_by_multiple_subquery_aliases",
+            getSchema("g1;int", "g2;int", "c;bigint"),
+            "SELECT g1, g2, count(*) AS c FROM (SELECT a + 1 AS g1, b + 1 AS g2 FROM t1) q GROUP BY g1, g2");
+    assertThat(datasetDescriptionsForInput(f20b, "a"))
+        .anyMatch(
+            d ->
+                d.startsWith("GROUP BY (spark_catalog.default.t1.a + 1) AS g1, ")
+                    && d.endsWith("g2"));
+    assertThat(datasetDescriptionsForInput(f20b, "b"))
+        .anyMatch(
+            d ->
+                d.startsWith("GROUP BY ")
+                    && d.contains("g1, (spark_catalog.default.t1.b + 1) AS g2"));
+
+    // 21. ORDER BY multiple sort keys preserves sibling sort expressions
+    OpenLineage.ColumnLineageDatasetFacet f21 =
+        run(
+            "order_by_multiple_keys",
+            getSchema("a;int", "b;int"),
+            "SELECT a, b FROM t1 ORDER BY a ASC, b DESC");
+    assertThat(datasetDescriptionsForInput(f21, "a"))
+        .anyMatch(d -> d.startsWith("SORT BY ") && d.contains("b DESC"));
+    assertThat(datasetDescriptionsForInput(f21, "b"))
+        .anyMatch(d -> d.startsWith("SORT BY ") && d.contains("a ASC"));
   }
 
   @Test
@@ -693,6 +735,7 @@ class ColumnLineageDescriptionIntegrationTest {
       Dataset<Row> ds = spark.sql(sql);
       LogicalPlan analyzed = ds.queryExecution().analyzed();
       List<Expression> exprs = collectProjectAndAggregateExpressions(analyzed);
+      assertThat(exprs).as("Expected expressions for query: %s", sql).isNotEmpty();
       for (Expression expr : exprs) {
         String exprSql = expr.sql();
         ExpressionTemplate template = ExpressionTraverser.buildTemplate(expr, exprSql, exprSql);
@@ -814,6 +857,12 @@ class ColumnLineageDescriptionIntegrationTest {
                 scala.collection.JavaConverters.seqAsJavaList(((Project) node).projectList())) {
               out.add((Expression) e);
             }
+          } else if (node instanceof Aggregate) {
+            for (Object e :
+                scala.collection.JavaConverters.seqAsJavaList(
+                    ((Aggregate) node).aggregateExpressions())) {
+              out.add((Expression) e);
+            }
           }
           return scala.runtime.BoxedUnit.UNIT;
         });
@@ -931,6 +980,18 @@ class ColumnLineageDescriptionIntegrationTest {
       return Collections.emptyList();
     }
     return facet.getDataset().stream()
+        .flatMap(f -> f.getTransformations().stream())
+        .map(OpenLineage.InputFieldTransformations::getDescription)
+        .collect(Collectors.toList());
+  }
+
+  private List<String> datasetDescriptionsForInput(
+      OpenLineage.ColumnLineageDatasetFacet facet, String fieldName) {
+    if (facet.getDataset() == null) {
+      return Collections.emptyList();
+    }
+    return facet.getDataset().stream()
+        .filter(f -> fieldName.equals(f.getField()))
         .flatMap(f -> f.getTransformations().stream())
         .map(OpenLineage.InputFieldTransformations::getDescription)
         .collect(Collectors.toList());

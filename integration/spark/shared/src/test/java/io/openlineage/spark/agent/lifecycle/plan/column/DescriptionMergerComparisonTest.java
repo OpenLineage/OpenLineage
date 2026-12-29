@@ -34,7 +34,7 @@ import org.mockito.Mockito;
  * {@code OPTION_C_REGEX}, and {@code OPTION_B_TEMPLATE}. Asserts Option B passes all cases while
  * printing a full comparison table of results and pass/fail counts for all four strategies.
  */
-@SuppressWarnings("PMD.SystemPrintln")
+@SuppressWarnings({"PMD.SystemPrintln", "PMD.AvoidDuplicateLiterals"})
 class DescriptionMergerComparisonTest {
 
   private static final ExprId ID_A = ExprId.apply(1);

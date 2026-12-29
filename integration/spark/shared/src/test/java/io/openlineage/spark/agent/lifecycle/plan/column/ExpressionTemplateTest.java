@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 class ExpressionTemplateTest {
 
+  private static final String PLUS = " + ";
   private static final ExprId ID_A = ExprId.apply(1);
   private static final ExprId ID_B = ExprId.apply(2);
   private static final ExprId ID_C = ExprId.apply(3);
@@ -59,7 +60,7 @@ class ExpressionTemplateTest {
             Arrays.asList(
                 new ExpressionTemplate.Text("("),
                 new ExpressionTemplate.Ref(ID_B, "x"),
-                new ExpressionTemplate.Text(" + "),
+                new ExpressionTemplate.Text(PLUS),
                 new ExpressionTemplate.Ref(ID_C, "y"),
                 new ExpressionTemplate.Text(") AS a")));
 
@@ -75,7 +76,7 @@ class ExpressionTemplateTest {
             Arrays.asList(
                 new ExpressionTemplate.Text("("),
                 new ExpressionTemplate.Ref(ID_A, "q.a"),
-                new ExpressionTemplate.Text(" + "),
+                new ExpressionTemplate.Text(PLUS),
                 new ExpressionTemplate.Ref(ID_B, "r.a"),
                 new ExpressionTemplate.Text(") AS c")));
     ExpressionTemplate inner = ExpressionTemplate.ref(ID_C, "t1.x");
@@ -91,7 +92,7 @@ class ExpressionTemplateTest {
             Arrays.asList(
                 new ExpressionTemplate.Text("("),
                 new ExpressionTemplate.Ref(ID_A, "a"),
-                new ExpressionTemplate.Text(" + "),
+                new ExpressionTemplate.Text(PLUS),
                 new ExpressionTemplate.Ref(ID_A, "a"),
                 new ExpressionTemplate.Text(")")));
     ExpressionTemplate inner =
@@ -152,7 +153,7 @@ class ExpressionTemplateTest {
               Arrays.asList(
                   new ExpressionTemplate.Text("("),
                   new ExpressionTemplate.Ref(next, "v" + i),
-                  new ExpressionTemplate.Text(" + "),
+                  new ExpressionTemplate.Text(PLUS),
                   new ExpressionTemplate.Ref(next, "v" + i),
                   new ExpressionTemplate.Text(")")));
       current = current.substitute(target, doubleRef);

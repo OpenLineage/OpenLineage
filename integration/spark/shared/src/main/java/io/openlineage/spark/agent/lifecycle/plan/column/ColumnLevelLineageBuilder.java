@@ -431,12 +431,17 @@ public class ColumnLevelLineageBuilder {
     }
 
     if (limitReached) {
-      // Stop expanding templates/descriptions after MAX_BFS_STATES, but finish deduplicated
-      // ExprId reachability so reachable input fields are never dropped.
-      Set<ExprId> visitedExprIds = new HashSet<>();
+      // Stop expanding templates/descriptions after MAX_BFS_STATES, but finish reachability
+      // deduplicated by (ExprId, type, subType, masking) so neither reachable fields nor distinct
+      // transformation metadata are dropped.
+      Set<MetadataKey> visitedStates = new HashSet<>();
       Deque<Dependency> remaining = new ArrayDeque<>();
       for (Dependency dep : dependentInputs) {
-        if (visitedExprIds.add(dep.getExprId())) {
+        TransformationInfo info = dep.getTransformationInfo();
+        if (info == null) {
+          continue;
+        }
+        if (visitedStates.add(MetadataKey.of(dep.getExprId(), info))) {
           remaining.add(dep);
         }
       }
@@ -451,9 +456,6 @@ public class ColumnLevelLineageBuilder {
             continue;
           }
           ExprId nextId = inner.getExprId();
-          if (!visitedExprIds.add(nextId)) {
-            continue;
-          }
           TransformationInfo mergedInfo =
               current.getTransformationInfo() != null
                   ? current
@@ -461,6 +463,9 @@ public class ColumnLevelLineageBuilder {
                       .merge(inner.getTransformationInfo(), (a, b) -> "")
                   : inner.getTransformationInfo().withDescription("");
           if (mergedInfo == null) {
+            continue;
+          }
+          if (!visitedStates.add(MetadataKey.of(nextId, mergedInfo))) {
             continue;
           }
           Dependency nextDep = new Dependency(nextId, "", mergedInfo, null);
@@ -471,6 +476,48 @@ public class ColumnLevelLineageBuilder {
     }
 
     return new ArrayList<>(dependentInputs);
+  }
+
+  private static final class MetadataKey {
+    private final ExprId exprId;
+    private final TransformationInfo.Types type;
+    private final TransformationInfo.Subtypes subType;
+    private final Boolean masking;
+
+    private MetadataKey(
+        ExprId exprId,
+        TransformationInfo.Types type,
+        TransformationInfo.Subtypes subType,
+        Boolean masking) {
+      this.exprId = exprId;
+      this.type = type;
+      this.subType = subType;
+      this.masking = masking;
+    }
+
+    static MetadataKey of(ExprId exprId, TransformationInfo info) {
+      return new MetadataKey(exprId, info.getType(), info.getSubType(), info.getMasking());
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      if (this == o) {
+        return true;
+      }
+      if (o == null || getClass() != o.getClass()) {
+        return false;
+      }
+      MetadataKey that = (MetadataKey) o;
+      return Objects.equals(exprId, that.exprId)
+          && type == that.type
+          && subType == that.subType
+          && Objects.equals(masking, that.masking);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(exprId, type, subType, masking);
+    }
   }
 
   private static final class SearchState {

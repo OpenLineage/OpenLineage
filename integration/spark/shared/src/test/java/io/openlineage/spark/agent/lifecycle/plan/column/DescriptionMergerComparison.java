@@ -33,6 +33,7 @@ final class DescriptionMergerComparison {
 
   static final String STACK_OVERFLOW_SENTINEL = "<STACK_OVERFLOW>";
 
+  private static final String NON_CAPTURING_GROUP = "(?:";
   private static final String QUOTED_NAME = "`(?:[^`]|``)*+`";
   private static final String NAME = "(?:\\w+|" + QUOTED_NAME + ")";
   private static final String LITERAL = "'(?:[^'\\\\]++|\\\\.)*+'";
@@ -163,7 +164,7 @@ final class DescriptionMergerComparison {
     if (sql.equals(column)) {
       return replacement;
     }
-    String reference = "(?:" + NAME + "\\.)*" + pr5304NameRegex(column);
+    String reference = NON_CAPTURING_GROUP + NAME + "\\.)*" + pr5304NameRegex(column);
     Matcher matcher =
         Pattern.compile(
                 "(?<![\\w`.]|\\bAS )(" + reference + ")(?![\\w`(])|" + QUOTED_NAME + "|" + LITERAL)
@@ -191,7 +192,9 @@ final class DescriptionMergerComparison {
     String quoted = Pattern.quote("`" + column.replace("`", "``") + "`");
     boolean canBeUnquoted =
         column.matches(NAME + "(?:\\." + NAME + ")*+") && !column.matches("\\d+");
-    return canBeUnquoted ? "(?:" + Pattern.quote(column) + "|" + quoted + ")" : quoted;
+    return canBeUnquoted
+        ? NON_CAPTURING_GROUP + Pattern.quote(column) + "|" + quoted + ")"
+        : quoted;
   }
 
   /**
@@ -206,7 +209,8 @@ final class DescriptionMergerComparison {
     if (sql.equals(column) || sql.equals(quotedColumn)) {
       return replacement;
     }
-    String reference = "(?:" + NAME + "\\.)*" + optionCNameRegex(column, quotedColumn);
+    String reference =
+        NON_CAPTURING_GROUP + NAME + "\\.)*" + optionCNameRegex(column, quotedColumn);
     Matcher matcher =
         Pattern.compile(
                 "(?<![\\w`.]|\\bAS )("
@@ -238,7 +242,9 @@ final class DescriptionMergerComparison {
     }
     String quoted = Pattern.quote(quotedColumn);
     boolean canBeUnquoted = OPTION_C_CAN_BE_UNQUOTED.matcher(column).matches();
-    return canBeUnquoted ? "(?:" + Pattern.quote(column) + "|" + quoted + ")" : quoted;
+    return canBeUnquoted
+        ? NON_CAPTURING_GROUP + Pattern.quote(column) + "|" + quoted + ")"
+        : quoted;
   }
 
   private static String quote(String name) {

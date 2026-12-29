@@ -366,8 +366,9 @@ class ColumnLevelLineageBuilderTest {
     ExprId root = ExprId.apply(nextId++);
     ExprId leaf = ExprId.apply(nextId);
 
+    String srcCol = "src_col";
     descBuilder.addOutput(root, "a");
-    descBuilder.addInput(leaf, new DatasetIdentifier("t", DB), "src_col");
+    descBuilder.addInput(leaf, new DatasetIdentifier("t", DB), srcCol);
 
     for (int b = 0; b < 2; b++) {
       ExprId target = layerNodes[0][b];
@@ -404,14 +405,14 @@ class ColumnLevelLineageBuilderTest {
         leaf,
         "leaf",
         TransformationInfo.aggregation(""),
-        ExpressionTemplate.ref(leaf, "src_col"));
+        ExpressionTemplate.ref(leaf, srcCol));
 
     List<TransformedInput> inputs = descBuilder.getInputsUsedFor("a");
-    assertThat(inputs).extracting(TransformedInput::getName).contains("src_col");
+    assertThat(inputs).extracting(TransformedInput::getName).contains(srcCol);
     assertThat(inputs)
         .anyMatch(
             in ->
-                "src_col".equals(in.getName())
+                srcCol.equals(in.getName())
                     && TransformationInfo.Subtypes.AGGREGATION.equals(
                         in.getTransformationInfo().getSubType()));
   }
@@ -427,9 +428,10 @@ class ColumnLevelLineageBuilderTest {
     ExprId root = ExprId.apply(1L);
     ExprId leaf = ExprId.apply(2L);
     ExprId tail = ExprId.apply(10_000L + fanOut - 1);
+    String srcCol = "src_col";
 
     noDescBuilder.addOutput(root, "a");
-    noDescBuilder.addInput(leaf, new DatasetIdentifier("t", DB), "src_col");
+    noDescBuilder.addInput(leaf, new DatasetIdentifier("t", DB), srcCol);
     for (int i = 0; i < fanOut; i++) {
       noDescBuilder.addDependency(
           root, ExprId.apply(10_000L + i), "", TransformationInfo.identity());
@@ -437,9 +439,63 @@ class ColumnLevelLineageBuilderTest {
     noDescBuilder.addDependency(tail, leaf, "", TransformationInfo.aggregation());
 
     List<TransformedInput> inputs = noDescBuilder.getInputsUsedFor("a");
-    assertThat(inputs).extracting(TransformedInput::getName).containsExactly("src_col");
+    assertThat(inputs).extracting(TransformedInput::getName).containsExactly(srcCol);
     assertThat(inputs.get(0).getTransformationInfo().getSubType())
         .isEqualTo(TransformationInfo.Subtypes.AGGREGATION);
+  }
+
+  @Test
+  void testBfsStateLimitPreservesDistinctMetadataForSameExprId() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(false);
+    ColumnLevelLineageBuilder noDescBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    // 100,005 depth-1 nodes exceed MAX_BFS_STATES (100,000) before BFS expands depth 2.
+    // Both a queued shared node (covering queue initialization) and a post-limit tail branch
+    // (covering fallback expansion) reach the same leaf with distinct metadata.
+    int fanOut = 100_005;
+    ExprId root = ExprId.apply(1L);
+    ExprId shared = ExprId.apply(2L);
+    ExprId leafQueueInit = ExprId.apply(3L);
+    ExprId leafFallback = ExprId.apply(4L);
+    ExprId tailAgg = ExprId.apply(10_000L + fanOut - 2);
+    ExprId tailMasked = ExprId.apply(10_000L + fanOut - 1);
+
+    noDescBuilder.addOutput(root, "a");
+    noDescBuilder.addInput(leafQueueInit, new DatasetIdentifier("t", DB), "queued_col");
+    noDescBuilder.addInput(leafFallback, new DatasetIdentifier("t", DB), "fallback_col");
+
+    // Two distinct edges to shared added early so both enter dependentInputs before MAX_BFS_STATES
+    noDescBuilder.addDependency(root, shared, "", TransformationInfo.aggregation());
+    noDescBuilder.addDependency(root, shared, "", TransformationInfo.transformation(true));
+    noDescBuilder.addDependency(shared, leafQueueInit, "", TransformationInfo.identity());
+
+    for (int i = 0; i < fanOut; i++) {
+      noDescBuilder.addDependency(
+          root, ExprId.apply(10_000L + i), "", TransformationInfo.identity());
+    }
+    noDescBuilder.addDependency(tailAgg, leafFallback, "", TransformationInfo.aggregation());
+    noDescBuilder.addDependency(
+        tailMasked, leafFallback, "", TransformationInfo.transformation(true));
+
+    List<TransformedInput> inputs = noDescBuilder.getInputsUsedFor("a");
+
+    assertThat(inputs)
+        .filteredOn(in -> "queued_col".equals(in.getName()))
+        .extracting(
+            in -> in.getTransformationInfo().getSubType(),
+            in -> in.getTransformationInfo().getMasking())
+        .containsExactlyInAnyOrder(
+            org.assertj.core.groups.Tuple.tuple(TransformationInfo.Subtypes.AGGREGATION, false),
+            org.assertj.core.groups.Tuple.tuple(TransformationInfo.Subtypes.TRANSFORMATION, true));
+    assertThat(inputs)
+        .filteredOn(in -> "fallback_col".equals(in.getName()))
+        .extracting(
+            in -> in.getTransformationInfo().getSubType(),
+            in -> in.getTransformationInfo().getMasking())
+        .containsExactlyInAnyOrder(
+            org.assertj.core.groups.Tuple.tuple(TransformationInfo.Subtypes.AGGREGATION, false),
+            org.assertj.core.groups.Tuple.tuple(TransformationInfo.Subtypes.TRANSFORMATION, true));
   }
 
   @Test

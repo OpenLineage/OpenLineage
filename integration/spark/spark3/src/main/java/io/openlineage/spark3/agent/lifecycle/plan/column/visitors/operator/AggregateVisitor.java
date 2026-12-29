@@ -12,7 +12,7 @@ import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilde
 import io.openlineage.spark.agent.lifecycle.plan.column.ExpressionTemplate;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark3.agent.lifecycle.plan.column.ExpressionTraverser;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -68,22 +68,42 @@ public class AggregateVisitor implements OperatorVisitor {
       String outputExpressionString = String.format("GROUP BY %s", sql);
 
       ExprId exprId = NamedExpression.newExprId();
-      if (builder.isDescriptionsEnabled()) {
-        ExpressionTemplate rootTemplate =
-            ExpressionTemplate.of(
-                Arrays.asList(
-                    new ExpressionTemplate.Text("GROUP BY "),
-                    new ExpressionTemplate.Ref(exprId, sql)));
-        builder.addDatasetDependency(exprId, outputExpressionString, rootTemplate);
+      if (builder.isDescriptionsEnabled() && !grouppingExpressions.isEmpty()) {
+        List<ExpressionTemplate.Segment> segments =
+            new ArrayList<>(grouppingExpressions.size() * 2);
+        segments.add(new ExpressionTemplate.Text("GROUP BY "));
+        List<ExprId> groupExprIds = new ArrayList<>(grouppingExpressions.size());
+        for (int i = 0; i < grouppingExpressions.size(); i++) {
+          if (i > 0) {
+            segments.add(new ExpressionTemplate.Text(", "));
+          }
+          Expression e = grouppingExpressions.get(i);
+          ExprId groupExprId = NamedExpression.newExprId();
+          groupExprIds.add(groupExprId);
+          segments.add(new ExpressionTemplate.Ref(groupExprId, e.sql()));
+        }
+        builder.addDatasetDependency(
+            exprId, outputExpressionString, ExpressionTemplate.of(segments));
+        for (int i = 0; i < grouppingExpressions.size(); i++) {
+          Expression e = grouppingExpressions.get(i);
+          ExprId groupExprId = groupExprIds.get(i);
+          TransformationInfo groupInfo = TransformationInfo.indirect(GROUP_BY, e.sql());
+          builder.addDependency(
+              exprId,
+              groupExprId,
+              e.sql(),
+              groupInfo,
+              ExpressionTemplate.ref(groupExprId, e.sql()));
+          ExpressionTraverser.of(e, groupExprId, e.sql(), groupInfo, builder).traverse();
+        }
       } else {
         builder.addDatasetDependency(exprId, outputExpressionString);
+        grouppingExpressions.forEach(
+            e ->
+                ExpressionTraverser.of(
+                        e, exprId, e.sql(), TransformationInfo.indirect(GROUP_BY, e.sql()), builder)
+                    .traverse());
       }
-
-      grouppingExpressions.forEach(
-          e ->
-              ExpressionTraverser.of(
-                      e, exprId, e.sql(), TransformationInfo.indirect(GROUP_BY, e.sql()), builder)
-                  .traverse());
     }
 
     ScalaConversionUtils.<NamedExpression>fromSeq((aggregate).aggregateExpressions())

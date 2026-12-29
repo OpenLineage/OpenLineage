@@ -156,6 +156,7 @@ class DescriptionMergerPerfAndLeakTest {
 
     // 1. descriptionsEnabled = false (full ColumnLevelLineageBuilder build path, 200 cols x 5 hops)
     OpenLineage openLineage = new OpenLineage(Versions.OPEN_LINEAGE_PRODUCER_URI);
+    String outPrefix = "out_";
     OpenLineage.SchemaDatasetFacet schema200 =
         openLineage.newSchemaDatasetFacet(
             IntStream.range(0, 200)
@@ -163,7 +164,7 @@ class DescriptionMergerPerfAndLeakTest {
                     i ->
                         openLineage
                             .newSchemaDatasetFacetFieldsBuilder()
-                            .name("out_" + i)
+                            .name(outPrefix + i)
                             .type("int")
                             .build())
                 .collect(Collectors.toList()));
@@ -185,7 +186,7 @@ class DescriptionMergerPerfAndLeakTest {
               ColumnLevelLineageBuilder b = new ColumnLevelLineageBuilder(schema200, disabledCtx);
               for (int c = 0; c < 200; c++) {
                 ExprId prev = ExprId.apply(c * 10L + 1);
-                b.addOutput(prev, "out_" + c);
+                b.addOutput(prev, outPrefix + c);
                 for (int h = 1; h <= 5; h++) {
                   ExprId next = ExprId.apply(c * 10L + 1 + h);
                   b.addDependency(
@@ -309,12 +310,13 @@ class DescriptionMergerPerfAndLeakTest {
       String cCapProbe = "v0";
       int cCapDepth = depth;
       for (int i = 0; i < depth; i++) {
-        if (cCapProbe.length() > ExpressionTemplate.MAX_RENDERED_LENGTH) {
+        String next =
+            DescriptionMergerComparison.optionCReplaceReferences(cCapProbe, "v" + i, dupStrs[i]);
+        if (next.length() > ExpressionTemplate.MAX_RENDERED_LENGTH) {
           cCapDepth = i;
           break;
         }
-        cCapProbe =
-            DescriptionMergerComparison.optionCReplaceReferences(cCapProbe, "v" + i, dupStrs[i]);
+        cCapProbe = next;
       }
       int cCapLen = cCapProbe.length();
       results.add(
@@ -326,12 +328,13 @@ class DescriptionMergerPerfAndLeakTest {
               () -> {
                 String cur = "v0";
                 for (int i = 0; i < depth; i++) {
-                  if (cur.length() > ExpressionTemplate.MAX_RENDERED_LENGTH) {
-                    break;
-                  }
-                  cur =
+                  String next =
                       DescriptionMergerComparison.optionCReplaceReferences(
                           cur, "v" + i, dupStrs[i]);
+                  if (next.length() > ExpressionTemplate.MAX_RENDERED_LENGTH) {
+                    break;
+                  }
+                  cur = next;
                 }
                 blackhole = cur;
               },
@@ -399,6 +402,7 @@ class DescriptionMergerPerfAndLeakTest {
   @SuppressWarnings("PMD.SystemPrintln")
   void testMultiBatchGcRetentionNoMemoryLeak() throws InterruptedException {
     OpenLineage openLineage = new OpenLineage(Versions.OPEN_LINEAGE_PRODUCER_URI);
+    String outPrefix = "out_";
     OpenLineage.SchemaDatasetFacet schema =
         openLineage.newSchemaDatasetFacet(
             IntStream.range(0, 10)
@@ -406,7 +410,7 @@ class DescriptionMergerPerfAndLeakTest {
                     i ->
                         openLineage
                             .newSchemaDatasetFacetFieldsBuilder()
-                            .name("out_" + i)
+                            .name(outPrefix + i)
                             .type("int")
                             .build())
                 .collect(Collectors.toList()));
@@ -440,8 +444,9 @@ class DescriptionMergerPerfAndLeakTest {
               ExpressionTemplate.of(
                   Arrays.asList(
                       new Text("("), new Ref(inId, "t.x" + c), new Text(" + 1) AS a" + c)));
-          builder.addOutput(outId, "out_" + c);
-          builder.addDependency(outId, midId, "out_" + c, TransformationInfo.aggregation(""), tpl1);
+          builder.addOutput(outId, outPrefix + c);
+          builder.addDependency(
+              outId, midId, outPrefix + c, TransformationInfo.aggregation(""), tpl1);
           builder.addDependency(midId, inId, "a" + c, TransformationInfo.transformation(""), tpl2);
           builder.addInput(inId, di, "x" + c);
           if (i == 0 && c == 0) {
