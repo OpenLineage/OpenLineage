@@ -150,6 +150,7 @@ class DescriptionMergerPerfAndLeakTest {
   }
 
   @Test
+  @SuppressWarnings({"PMD.CompareObjectsWithEquals", "PMD.SystemPrintln"})
   void testCpuAndAllocationBenchmarks() {
     List<BenchResult> results = new ArrayList<>();
 
@@ -395,6 +396,7 @@ class DescriptionMergerPerfAndLeakTest {
   }
 
   @Test
+  @SuppressWarnings("PMD.SystemPrintln")
   void testMultiBatchGcRetentionNoMemoryLeak() throws InterruptedException {
     OpenLineage openLineage = new OpenLineage(Versions.OPEN_LINEAGE_PRODUCER_URI);
     OpenLineage.SchemaDatasetFacet schema =
@@ -450,7 +452,7 @@ class DescriptionMergerPerfAndLeakTest {
         }
         blackhole = builder.buildFields(true);
       }
-      blackhole = null;
+      blackhole = Boolean.TRUE;
       forceGc();
       heapAfterBatch[batch] = MEMORY_MX_BEAN.getHeapMemoryUsage().getUsed();
     }
@@ -479,6 +481,7 @@ class DescriptionMergerPerfAndLeakTest {
         .isLessThan(16L * 1024 * 1024);
   }
 
+  @SuppressWarnings("PMD.DoNotCallGarbageCollectionExplicitly")
   private static void forceGc() throws InterruptedException {
     for (int i = 0; i < 4; i++) {
       System.gc();

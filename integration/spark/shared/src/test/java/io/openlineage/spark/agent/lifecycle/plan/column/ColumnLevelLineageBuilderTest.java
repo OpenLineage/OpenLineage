@@ -349,6 +349,100 @@ class ColumnLevelLineageBuilderTest {
   }
 
   @Test
+  void testBfsStateLimitStillResolvesReachableInputWithDescriptionsEnabled() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(true);
+    ColumnLevelLineageBuilder descBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    // 18 diamond layers produce 2^18 = 262,144 distinct non-cyclic paths (> MAX_BFS_STATES = 100k)
+    // using only 72 edges, so BFS hits MAX_BFS_STATES before reaching the leaf input.
+    int layers = 18;
+    ExprId[][] layerNodes = new ExprId[layers][2];
+    long nextId = 10_000L;
+    for (int i = 0; i < layers; i++) {
+      layerNodes[i][0] = ExprId.apply(nextId++);
+      layerNodes[i][1] = ExprId.apply(nextId++);
+    }
+    ExprId root = ExprId.apply(nextId++);
+    ExprId leaf = ExprId.apply(nextId);
+
+    descBuilder.addOutput(root, "a");
+    descBuilder.addInput(leaf, new DatasetIdentifier("t", DB), "src_col");
+
+    for (int b = 0; b < 2; b++) {
+      ExprId target = layerNodes[0][b];
+      descBuilder.addDependency(
+          root,
+          target,
+          "r" + b,
+          TransformationInfo.transformation(""),
+          ExpressionTemplate.of(
+              Arrays.asList(
+                  new ExpressionTemplate.Text("("),
+                  new ExpressionTemplate.Ref(target, "r" + b),
+                  new ExpressionTemplate.Text("+" + b + ")"))));
+    }
+    for (int i = 0; i < layers - 1; i++) {
+      for (int from = 0; from < 2; from++) {
+        for (int to = 0; to < 2; to++) {
+          ExprId target = layerNodes[i + 1][to];
+          descBuilder.addDependency(
+              layerNodes[i][from],
+              target,
+              "n" + i + "_" + to,
+              TransformationInfo.transformation(""),
+              ExpressionTemplate.of(
+                  Arrays.asList(
+                      new ExpressionTemplate.Text("("),
+                      new ExpressionTemplate.Ref(target, "n" + i + "_" + to),
+                      new ExpressionTemplate.Text("+" + to + ")"))));
+        }
+      }
+    }
+    descBuilder.addDependency(
+        layerNodes[layers - 1][0],
+        leaf,
+        "leaf",
+        TransformationInfo.aggregation(""),
+        ExpressionTemplate.ref(leaf, "src_col"));
+
+    List<TransformedInput> inputs = descBuilder.getInputsUsedFor("a");
+    assertThat(inputs).extracting(TransformedInput::getName).contains("src_col");
+    assertThat(inputs)
+        .anyMatch(
+            in ->
+                "src_col".equals(in.getName())
+                    && TransformationInfo.Subtypes.AGGREGATION.equals(
+                        in.getTransformationInfo().getSubType()));
+  }
+
+  @Test
+  void testBfsStateLimitStillResolvesReachableInputWithDescriptionsDisabled() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(false);
+    ColumnLevelLineageBuilder noDescBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    // 100,005 depth-1 nodes exceed MAX_BFS_STATES (100,000) before BFS expands depth 2.
+    int fanOut = 100_005;
+    ExprId root = ExprId.apply(1L);
+    ExprId leaf = ExprId.apply(2L);
+    ExprId tail = ExprId.apply(10_000L + fanOut - 1);
+
+    noDescBuilder.addOutput(root, "a");
+    noDescBuilder.addInput(leaf, new DatasetIdentifier("t", DB), "src_col");
+    for (int i = 0; i < fanOut; i++) {
+      noDescBuilder.addDependency(
+          root, ExprId.apply(10_000L + i), "", TransformationInfo.identity());
+    }
+    noDescBuilder.addDependency(tail, leaf, "", TransformationInfo.aggregation());
+
+    List<TransformedInput> inputs = noDescBuilder.getInputsUsedFor("a");
+    assertThat(inputs).extracting(TransformedInput::getName).containsExactly("src_col");
+    assertThat(inputs.get(0).getTransformationInfo().getSubType())
+        .isEqualTo(TransformationInfo.Subtypes.AGGREGATION);
+  }
+
+  @Test
   void testBuildFields() {
     DatasetIdentifier diA = new DatasetIdentifier(TABLE_A, DB);
     DatasetIdentifier diB = new DatasetIdentifier("tableB", DB);

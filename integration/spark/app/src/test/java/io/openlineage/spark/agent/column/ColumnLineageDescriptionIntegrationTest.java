@@ -21,6 +21,7 @@ import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilde
 import io.openlineage.spark.agent.lifecycle.plan.column.ExpressionTemplate;
 import io.openlineage.spark.agent.util.DerbyUtils;
 import io.openlineage.spark.agent.util.LastQueryExecutionSparkEventListener;
+import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
 import io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelLineageUtils;
@@ -72,8 +73,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.mockito.Mockito;
-import scala.collection.JavaConverters;
-import scala.collection.Seq;
 
 /**
  * Real Spark SQL integration tests verifying emitted column lineage descriptions under Option B
@@ -81,7 +80,7 @@ import scala.collection.Seq;
  * leaks from retained templates.
  */
 @EnabledIfSystemProperty(named = "spark.version", matches = "([34].*)")
-@SuppressWarnings("PMD.JUnitTestContainsTooManyAsserts")
+@SuppressWarnings({"PMD.JUnitTestContainsTooManyAsserts", "PMD.SystemPrintln"})
 class ColumnLineageDescriptionIntegrationTest {
 
   private static final String LOCAL_IP = "127.0.0.1";
@@ -157,7 +156,7 @@ class ColumnLineageDescriptionIntegrationTest {
     createTable("t1", "x;int", "y;int", "a;int", "b;int");
     createTable("t2", "x;int", "y;int", "a;int", "b;int");
     spark.sql(
-        "CREATE TABLE ts (s STRUCT<`a b`: INT, a: INT>, `a b` INT, a INT) USING PARQUET LOCATION '"
+        "CREATE TABLE ts (s STRUCT<`a b`: INT, a: INT>, `a b` INT, a INT) USING JSON LOCATION '"
             + DATA_PATH
             + "/ts'");
     spark.sql("INSERT INTO ts VALUES (named_struct('a b', 1, 'a', 2), 3, 4)");
@@ -339,6 +338,24 @@ class ColumnLineageDescriptionIntegrationTest {
     assertThat(descriptions(f17, "a"))
         .containsExactlyInAnyOrder(
             "(spark_catalog.default.t1.x + 1) AS a", "(spark_catalog.default.t1.x * 2) AS a");
+
+    // 18. SORT BY computed alias over subquery (verifies SortVisitor template root)
+    OpenLineage.ColumnLineageDatasetFacet f18 =
+        run(
+            "sort_over_subquery",
+            getSchema("b;int"),
+            "SELECT b FROM (SELECT a + 1 AS b FROM t1) q ORDER BY b");
+    assertThat(datasetDescriptions(f18))
+        .anyMatch(d -> d.startsWith("SORT BY ") && d.contains("spark_catalog.default.t1.a"));
+
+    // 19. GROUP BY computed alias over subquery (verifies AggregateVisitor template root)
+    OpenLineage.ColumnLineageDatasetFacet f19 =
+        run(
+            "group_by_over_subquery",
+            getSchema("b;int", "c;bigint"),
+            "SELECT b, count(*) AS c FROM (SELECT a + 1 AS b FROM t1) q GROUP BY b");
+    assertThat(datasetDescriptions(f19))
+        .anyMatch(d -> d.startsWith("GROUP BY ") && d.contains("spark_catalog.default.t1.a"));
   }
 
   @Test
@@ -472,11 +489,10 @@ class ColumnLineageDescriptionIntegrationTest {
     Expression dottedExpr =
         aliasExpr(
             new Concat(
-                JavaConverters.asScalaBuffer(
-                        Arrays.<Expression>asList(
-                            srcRef,
-                            new Literal(UTF8String.fromString(deeplyDotted), DataTypes.StringType)))
-                    .toSeq()),
+                ScalaConversionUtils.fromList(
+                    Arrays.<Expression>asList(
+                        srcRef,
+                        new Literal(UTF8String.fromString(deeplyDotted), DataTypes.StringType)))),
             "c0",
             midId);
     ExpressionTemplate dottedOuter = ExpressionTemplate.ref(midId, "c0");
@@ -542,11 +558,10 @@ class ColumnLineageDescriptionIntegrationTest {
     AttributeReference midRef = attrRef("c0", midId);
     Expression dottedOuterExpr =
         new Concat(
-            JavaConverters.asScalaBuffer(
-                    Arrays.<Expression>asList(
-                        midRef,
-                        new Literal(UTF8String.fromString(deeplyDotted), DataTypes.StringType)))
-                .toSeq());
+            ScalaConversionUtils.fromList(
+                Arrays.<Expression>asList(
+                    midRef,
+                    new Literal(UTF8String.fromString(deeplyDotted), DataTypes.StringType))));
     rows.add(
         measureRow(
             "e2e_dotted_3000",
@@ -634,7 +649,7 @@ class ColumnLineageDescriptionIntegrationTest {
         }
         benchBlackhole = builder.buildFields(true);
       }
-      benchBlackhole = null;
+      benchBlackhole = Boolean.TRUE;
       forceGc();
       heapAfterBatch[batch] = MEMORY_MX_BEAN.getHeapMemoryUsage().getUsed();
     }
@@ -699,18 +714,17 @@ class ColumnLineageDescriptionIntegrationTest {
         true,
         Metadata.empty(),
         exprId,
-        JavaConverters.asScalaBuffer(Collections.<String>emptyList()).toSeq());
+        ScalaConversionUtils.asScalaSeqEmpty());
   }
 
   private static Alias aliasExpr(Expression child, String name, ExprId exprId) {
-    Seq<String> emptyQual = JavaConverters.asScalaBuffer(Collections.<String>emptyList()).toSeq();
     return new Alias(
         child,
         name,
         exprId,
-        emptyQual,
+        ScalaConversionUtils.asScalaSeqEmpty(),
         scala.Option.<Metadata>empty(),
-        JavaConverters.asScalaBuffer(Collections.<String>emptyList()).toSeq());
+        ScalaConversionUtils.asScalaSeqEmpty());
   }
 
   private static String measureRow(
@@ -783,6 +797,7 @@ class ColumnLineageDescriptionIntegrationTest {
     return matcher.appendTail(result).toString();
   }
 
+  @SuppressWarnings("PMD.DoNotCallGarbageCollectionExplicitly")
   private static void forceGc() throws InterruptedException {
     for (int i = 0; i < 4; i++) {
       System.gc();
@@ -805,6 +820,7 @@ class ColumnLineageDescriptionIntegrationTest {
     return out;
   }
 
+  @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
   private void assertNoForbiddenObjectsReachable(Object root, String contextLabel) {
     Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
     Deque<Object> stack = new ArrayDeque<>();

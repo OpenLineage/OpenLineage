@@ -22,8 +22,10 @@ import io.openlineage.spark.api.DatasetIdentifierResolver;
 import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
 import io.openlineage.sql.ColumnMeta;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
@@ -190,10 +192,11 @@ public class ColumnLevelLineageBuilder {
 
   public void addDatasetDependency(
       ExprId outputExprId, String outputExpression, ExpressionTemplate template) {
-    boolean enabled = isDescriptionsEnabled();
-    datasetDependencies.add(
-        new DatasetDependency(
-            outputExprId, enabled ? outputExpression : "", enabled ? template : null));
+    if (isDescriptionsEnabled()) {
+      datasetDependencies.add(new DatasetDependency(outputExprId, outputExpression, template));
+    } else {
+      datasetDependencies.add(new DatasetDependency(outputExprId, "", null));
+    }
   }
 
   public boolean hasOutputs() {
@@ -391,7 +394,8 @@ public class ColumnLevelLineageBuilder {
     List<SearchState> frontier =
         Collections.singletonList(new SearchState(root, new VisitedPath(outputExprId, null)));
     int expandedStates = 1;
-    while (!frontier.isEmpty() && expandedStates < MAX_BFS_STATES) {
+    boolean limitReached = false;
+    while (!frontier.isEmpty() && !limitReached) {
       List<SearchState> next = new ArrayList<>();
       for (SearchState state : frontier) {
         Set<Dependency> children = exprDependencies.get(state.dependency.getExprId());
@@ -406,22 +410,64 @@ public class ColumnLevelLineageBuilder {
           }
           Dependency merged = state.dependency.merge(inner, false);
           if (merged.getTransformationInfo() != null && dependentInputs.add(merged)) {
-            if (++expandedStates >= MAX_BFS_STATES) {
+            expandedStates++;
+            if (expandedStates >= MAX_BFS_STATES) {
               log.warn(
                   "Column lineage BFS state limit ({}) reached for output expression {}.",
                   MAX_BFS_STATES,
                   outputExprId);
+              limitReached = true;
               break;
             }
             next.add(
                 new SearchState(merged, new VisitedPath(inner.getExprId(), state.visitedPath)));
           }
         }
-        if (expandedStates >= MAX_BFS_STATES) {
+        if (limitReached) {
           break;
         }
       }
       frontier = next;
+    }
+
+    if (limitReached) {
+      // Stop expanding templates/descriptions after MAX_BFS_STATES, but finish deduplicated
+      // ExprId reachability so reachable input fields are never dropped.
+      Set<ExprId> visitedExprIds = new HashSet<>();
+      Deque<Dependency> remaining = new ArrayDeque<>();
+      for (Dependency dep : dependentInputs) {
+        if (visitedExprIds.add(dep.getExprId())) {
+          remaining.add(dep);
+        }
+      }
+      while (!remaining.isEmpty()) {
+        Dependency current = remaining.poll();
+        Set<Dependency> children = exprDependencies.get(current.getExprId());
+        if (children == null) {
+          continue;
+        }
+        for (Dependency inner : children) {
+          if (inner.getTransformationInfo() == null) {
+            continue;
+          }
+          ExprId nextId = inner.getExprId();
+          if (!visitedExprIds.add(nextId)) {
+            continue;
+          }
+          TransformationInfo mergedInfo =
+              current.getTransformationInfo() != null
+                  ? current
+                      .getTransformationInfo()
+                      .merge(inner.getTransformationInfo(), (a, b) -> "")
+                  : inner.getTransformationInfo().withDescription("");
+          if (mergedInfo == null) {
+            continue;
+          }
+          Dependency nextDep = new Dependency(nextId, "", mergedInfo, null);
+          dependentInputs.add(nextDep);
+          remaining.add(nextDep);
+        }
+      }
     }
 
     return new ArrayList<>(dependentInputs);

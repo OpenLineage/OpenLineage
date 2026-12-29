@@ -16,9 +16,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import io.openlineage.client.utils.TransformationInfo;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilder;
+import io.openlineage.spark.agent.lifecycle.plan.column.ExpressionTemplate;
+import java.util.Arrays;
 import java.util.concurrent.atomic.LongAccumulator;
 import org.apache.spark.sql.catalyst.expressions.ExprId;
 import org.apache.spark.sql.catalyst.expressions.NamedExpression;
@@ -64,6 +67,28 @@ class SortVisitorTest {
               "name1 null null",
               TransformationInfo.indirect(TransformationInfo.Subtypes.SORT, "name1 null null"));
       utilities.verify(NamedExpression::newExprId, times(1));
+    }
+  }
+
+  @Test
+  void testApplyWithDescriptionsEnabledAttachesRefTemplate() {
+    when(builder.isDescriptionsEnabled()).thenReturn(true);
+    try (MockedStatic<NamedExpression> utilities = mockStatic(NamedExpression.class)) {
+      mockNewExprId(exprIdAccumulator, utilities);
+      ExprId datasetDependencyExpression = ExprId.apply(0);
+      Sort sort =
+          new Sort(asSeq(sortOrder(field(NAME_1, EXPR_ID_1))), true, mock(LogicalPlan.class));
+
+      visitor.apply(sort, builder);
+
+      ExpressionTemplate expectedRootTemplate =
+          ExpressionTemplate.of(
+              Arrays.asList(
+                  new ExpressionTemplate.Text("SORT BY "),
+                  new ExpressionTemplate.Ref(datasetDependencyExpression, "name1 null null")));
+      verify(builder, times(1))
+          .addDatasetDependency(
+              datasetDependencyExpression, "SORT BY name1 null null", expectedRootTemplate);
     }
   }
 }

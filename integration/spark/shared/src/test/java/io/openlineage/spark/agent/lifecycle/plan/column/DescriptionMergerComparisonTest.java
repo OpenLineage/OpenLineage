@@ -34,6 +34,7 @@ import org.mockito.Mockito;
  * {@code OPTION_C_REGEX}, and {@code OPTION_B_TEMPLATE}. Asserts Option B passes all cases while
  * printing a full comparison table of results and pass/fail counts for all four strategies.
  */
+@SuppressWarnings("PMD.SystemPrintln")
 class DescriptionMergerComparisonTest {
 
   private static final ExprId ID_A = ExprId.apply(1);
@@ -41,7 +42,6 @@ class DescriptionMergerComparisonTest {
   private static final ExprId ID_C = ExprId.apply(3);
   private static final ExprId ID_X = ExprId.apply(4);
   private static final ExprId ID_Y = ExprId.apply(5);
-  private static final ExprId ID_Z = ExprId.apply(6);
   private static final ExprId ID_S = ExprId.apply(7);
   private static final ExprId ID_R = ExprId.apply(8);
 

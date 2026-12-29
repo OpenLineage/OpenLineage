@@ -99,10 +99,7 @@ public abstract class MergeIntoDeltaColumnLineageVisitor implements ColumnLevelL
                 TransformationInfo info = TransformationInfo.identity(description);
                 String targetCol = action.targetColNameParts().mkString();
                 if (context.getBuilder().isDescriptionsEnabled()) {
-                  ExpressionTemplate template =
-                      sql.isPresent()
-                          ? ExpressionTemplate.literal(description)
-                          : ExpressionTemplate.ref(inputExprId, description);
+                  ExpressionTemplate template = ExpressionTemplate.ref(inputExprId, description);
                   context
                       .getBuilder()
                       .addDependency(outputExprId, inputExprId, targetCol, info, template);

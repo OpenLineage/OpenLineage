@@ -9,8 +9,10 @@ import static io.openlineage.client.utils.TransformationInfo.Subtypes.GROUP_BY;
 
 import io.openlineage.client.utils.TransformationInfo;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilder;
+import io.openlineage.spark.agent.lifecycle.plan.column.ExpressionTemplate;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark3.agent.lifecycle.plan.column.ExpressionTraverser;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -66,7 +68,16 @@ public class AggregateVisitor implements OperatorVisitor {
       String outputExpressionString = String.format("GROUP BY %s", sql);
 
       ExprId exprId = NamedExpression.newExprId();
-      builder.addDatasetDependency(exprId, outputExpressionString);
+      if (builder.isDescriptionsEnabled()) {
+        ExpressionTemplate rootTemplate =
+            ExpressionTemplate.of(
+                Arrays.asList(
+                    new ExpressionTemplate.Text("GROUP BY "),
+                    new ExpressionTemplate.Ref(exprId, sql)));
+        builder.addDatasetDependency(exprId, outputExpressionString, rootTemplate);
+      } else {
+        builder.addDatasetDependency(exprId, outputExpressionString);
+      }
 
       grouppingExpressions.forEach(
           e ->

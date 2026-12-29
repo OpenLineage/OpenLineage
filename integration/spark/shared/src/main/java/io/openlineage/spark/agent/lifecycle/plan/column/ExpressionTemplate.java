@@ -27,7 +27,7 @@ public final class ExpressionTemplate {
   /** Maximum rendered SQL length allowed after substitution to bound memory and CPU. */
   public static final int MAX_RENDERED_LENGTH = 8192;
 
-  private static final ExpressionTemplate EMPTY =
+  private static final ExpressionTemplate EMPTY_TEMPLATE =
       new ExpressionTemplate(Collections.emptyList(), 0);
 
   /** Immutable piece of an {@link ExpressionTemplate}. */
@@ -111,7 +111,7 @@ public final class ExpressionTemplate {
 
   /** Returns an empty template that renders to {@code ""}. */
   public static ExpressionTemplate empty() {
-    return EMPTY;
+    return EMPTY_TEMPLATE;
   }
 
   /** Returns a template containing a single {@link Ref} slot. */
@@ -124,7 +124,7 @@ public final class ExpressionTemplate {
   /** Returns a template containing a single literal {@link Text} segment. */
   public static ExpressionTemplate literal(String text) {
     if (text == null || text.isEmpty()) {
-      return EMPTY;
+      return EMPTY_TEMPLATE;
     }
     return new ExpressionTemplate(Collections.singletonList(new Text(text)), text.length());
   }
@@ -135,11 +135,11 @@ public final class ExpressionTemplate {
    */
   public static ExpressionTemplate of(List<Segment> segments) {
     if (segments == null || segments.isEmpty()) {
-      return EMPTY;
+      return EMPTY_TEMPLATE;
     }
     List<Segment> normalized = new ArrayList<>(segments.size());
     int totalLen = 0;
-    StringBuilder pendingText = null;
+    StringBuilder pendingText = new StringBuilder();
     for (Segment segment : segments) {
       if (segment == null) {
         continue;
@@ -149,26 +149,22 @@ public final class ExpressionTemplate {
         if (value.isEmpty()) {
           continue;
         }
-        if (pendingText == null) {
-          pendingText = new StringBuilder(value);
-        } else {
-          pendingText.append(value);
-        }
+        pendingText.append(value);
         totalLen += value.length();
       } else if (segment instanceof Ref) {
-        if (pendingText != null) {
+        if (pendingText.length() > 0) {
           normalized.add(new Text(pendingText.toString()));
-          pendingText = null;
+          pendingText.setLength(0);
         }
         normalized.add(segment);
         totalLen += ((Ref) segment).getFallbackSql().length();
       }
     }
-    if (pendingText != null) {
+    if (pendingText.length() > 0) {
       normalized.add(new Text(pendingText.toString()));
     }
     if (normalized.isEmpty()) {
-      return EMPTY;
+      return EMPTY_TEMPLATE;
     }
     return new ExpressionTemplate(Collections.unmodifiableList(normalized), totalLen);
   }
