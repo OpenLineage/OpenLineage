@@ -72,6 +72,10 @@ _DBT_COMMANDS = frozenset(
 )
 _DBT_VALUE_OPTIONS = frozenset(
     [
+        "--log-format",
+        "--log-format-file",
+        "--log-level",
+        "--log-level-file",
         "--log-path",
         "--target-path",
         "--profiles-dir",
