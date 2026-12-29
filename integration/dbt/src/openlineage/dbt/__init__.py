@@ -164,7 +164,7 @@ def main():
 
     args = sys.argv[1:]
     target = parse_single_arg(args, ["-t", "--target"])
-    profile_name = parse_single_arg(args, ["--profile"])
+    profile_name = parse_single_arg(args, ["--profile"], default=os.getenv("DBT_PROFILE"))
     model_selector = parse_single_arg(args, ["--selector"])
     target_path = parse_single_arg(args, ["--target-path"])
     openlineage_job_name = parse_single_arg(args, [OPENLINEAGE_DBT_JOB_NAME_OPTION])
@@ -186,9 +186,9 @@ def main():
     send_events = args[:1] == ["send-events"] or args[1:2] == ["send-events"]
     if not send_events:
         dbt_command_line = ["dbt", *remove_command_line_option(args, CONSUME_STRUCTURED_LOGS_COMMAND_OPTION)]
-        if get_dbt_command(dbt_command_line) not in HANDLED_COMMANDS:
-            # Commands like init, deps or debug may run outside a project, and on any engine they produce no
-            # lineage: the engine isn't detected and the project isn't read.
+        help_requested = "--help" in args or "-h" in args
+        if help_requested or get_dbt_command(dbt_command_line) not in HANDLED_COMMANDS:
+            # Help and commands like init, deps or debug can run outside a project.
             logger.info("This dbt command produces no lineage; running it without OpenLineage events")
             return run_dbt_untouched(dbt_command_line, logger)
     engine = detect_dbt_engine() if not send_events else (1, None)

@@ -15,6 +15,7 @@ def dbt_core_v1(monkeypatch):
     # main() detects the engine of the `dbt` on PATH; keep these tests independent of the machine.
     monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", lambda: (1, None))
     monkeypatch.delenv("OPENLINEAGE_DBT_SKIP_PARSE", raising=False)
+    monkeypatch.delenv("DBT_PROFILE", raising=False)
 
 
 @pytest.mark.parametrize(
@@ -629,12 +630,28 @@ def _consume_otel(args, project_dir):
 
 
 @pytest.mark.parametrize(
+    "args, expected",
+    [([], "from_env"), (["--profile", "from_cli"], "from_cli")],
+)
+def test_profile_from_environment_unless_overridden(args, expected, monkeypatch):
+    monkeypatch.setenv("DBT_PROFILE", "from_env")
+    monkeypatch.setattr("sys.argv", ["dbt-ol", "--log-level", "debug", "run", *args])
+    consume = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume)
+
+    main()
+    assert consume.call_args.kwargs["profile_name"] == expected
+
+
+@pytest.mark.parametrize(
     "args, dbt_args",
     [
         (["init"], ["init"]),
         (["deps"], ["deps"]),
         (["debug"], ["debug"]),
         (["--version"], ["--version"]),
+        (["--log-level", "debug", "run", "--help"], ["--log-level", "debug", "run", "--help"]),
+        (["build", "-h"], ["build", "-h"]),
         (["docs", "generate", "--ol-skip-parse"], ["docs", "generate"]),
         ([CONSUME_STRUCTURED_LOGS_COMMAND_OPTION, "deps"], ["deps"]),
         # `run` here is the value of --log-path, not the command
