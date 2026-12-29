@@ -82,6 +82,9 @@ def parse_edmx(xml_text: str, entity_type_name: str | None = None) -> DatasetSch
 
     entity_types = _find_all(root, "EntityType")
     if not entity_types:
+        if entity_type_name:
+            msg = f"entity type for {entity_type_name!r} not found in EDMX metadata"
+            raise ValueError(msg)
         return DatasetSchema(columns=[])
 
     entity_type = None
@@ -98,6 +101,11 @@ def parse_edmx(xml_text: str, entity_type_name: str | None = None) -> DatasetSch
                 entity_type = et
                 break
     if entity_type is None:
+        if entity_type_name:
+            # Never fall back to another entity type: that would emit its schema
+            # as this dataset's schema. The caller records this as a schema error.
+            msg = f"entity type for {entity_type_name!r} not found in EDMX metadata"
+            raise ValueError(msg)
         entity_type = entity_types[0]
 
     key_names = {

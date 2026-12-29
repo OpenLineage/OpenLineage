@@ -1,6 +1,8 @@
 # Copyright 2018-2026 contributors to the OpenLineage project
 # SPDX-License-Identifier: Apache-2.0
 
+import pytest
+
 from app.datasphere.edmx import parse_edmx
 
 # Minimal EDMX resembling SAP Datasphere $metadata (with default EDM namespace + external labels).
@@ -65,3 +67,14 @@ def test_entity_expansion_is_rejected():
     bomb = '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><x>&a;</x>'
     with pytest.raises(EntitiesForbidden):
         parse_edmx(bomb)
+
+
+def test_unknown_entity_type_raises_instead_of_using_first_type():
+    # A renamed/stale entity set must not silently get the first type's schema.
+    with pytest.raises(ValueError, match="Suppliers"):
+        parse_edmx(SAMPLE, entity_type_name="Suppliers")
+
+
+def test_named_entity_type_with_no_entity_types_raises():
+    with pytest.raises(ValueError, match="Suppliers"):
+        parse_edmx("<edmx:Edmx xmlns:edmx='x'></edmx:Edmx>", entity_type_name="Suppliers")
