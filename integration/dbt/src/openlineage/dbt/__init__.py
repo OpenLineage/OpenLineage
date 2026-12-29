@@ -157,6 +157,19 @@ def set_up_logger():
     return logger
 
 
+def _last_target(args: list[str]) -> str | None:
+    """dbt uses the last target in command-line order, regardless of the spelling."""
+    for i in range(len(args) - 1, -1, -1):
+        arg = args[i]
+        if arg in ("-t", "--target") and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith("--target="):
+            return arg.split("=", 1)[1]
+        if arg.startswith("-t") and len(arg) > 2:
+            return arg[2:]
+    return None
+
+
 def main():
     """Select the project and dispatch to artifact, structured-log, or OpenTelemetry processing."""
     logger = set_up_logger()
@@ -164,7 +177,7 @@ def main():
     logger.info("Running OpenLineage dbt wrapper version %s", __version__)
 
     args = bind_dbt_option_values(sys.argv[1:])
-    target = parse_single_arg(args, ["-t", "--target"])
+    target = _last_target(args)
     profile_name = parse_single_arg(args, ["--profile"], default=os.getenv("DBT_PROFILE"))
     model_selector = parse_single_arg(args, ["--selector"])
     target_path = parse_single_arg(args, ["--target-path"])

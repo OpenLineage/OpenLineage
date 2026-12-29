@@ -664,6 +664,55 @@ def test_log_path_is_not_an_option_or_command(path, monkeypatch, tmp_path):
     assert consume.call_args.kwargs["args"] == [f"--log-path={path}", "run", "--select", "orders"]
 
 
+@pytest.mark.parametrize(
+    "option, bound",
+    [
+        ("--state", "--state"),
+        ("--defer-state", "--defer-state"),
+        ("--partial-parse-file-path", "--partial-parse-file-path"),
+        ("--record-timing-info", "--record-timing-info"),
+        ("-r", "--record-timing-info"),
+        ("--exclude", "--exclude"),
+        ("--select", "--select"),
+        ("-s", "--select"),
+        ("--models", "--models"),
+        ("--model", "--model"),
+        ("-m", "--models"),
+    ],
+)
+def test_option_owns_its_value_before_model_selection(option, bound, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["dbt-ol", "run", option, "--log-path", "--select", "orders"])
+    consume = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume)
+
+    main()
+
+    assert consume.call_args.kwargs["args"] == ["run", f"{bound}=--log-path", "--select", "orders"]
+    expected = ["--log-path", "orders"] if bound in ("--select", "--models", "--model") else ["orders"]
+    assert consume.call_args.kwargs["models"] == expected
+
+
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        (["--target", "default", "-t", "send-events"], "send-events"),
+        (["-t", "default", "--target", "--log-path"], "--log-path"),
+        (["--target=first", "--target", "last"], "last"),
+        (["-t", "first", "-t", "last"], "last"),
+        (["--target", "first", "-tlast"], "last"),
+        (["--target", "first", "--state", "-t", "--select", "orders"], "first"),
+    ],
+)
+def test_last_target_wins_across_aliases(args, expected, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["dbt-ol", "run", *args])
+    consume = mock.MagicMock()
+    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume)
+
+    main()
+
+    assert consume.call_args.kwargs["target"] == expected
+
+
 def test_selector_value_does_not_consume_the_profile(monkeypatch):
     monkeypatch.setattr("sys.argv", ["dbt-ol", "run", "--selector", "--log-path", "--profile", "analytics"])
     consume = mock.MagicMock()

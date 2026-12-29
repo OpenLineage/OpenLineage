@@ -70,6 +70,7 @@ _DBT_COMMANDS = frozenset(
     + ["clean", "clone", "compile", "debug", "deps", "docs", "init", "list", "ls", "parse"]
     + ["run-operation", "show", "source"]
 )
+_DBT_SHORT_OPTIONS = {"-m": "--models", "-r": "--record-timing-info", "-s": "--select", "-t": "--target"}
 _DBT_VALUE_OPTIONS = frozenset(
     [
         "--log-format",
@@ -77,12 +78,20 @@ _DBT_VALUE_OPTIONS = frozenset(
         "--log-level",
         "--log-level-file",
         "--log-path",
+        "--state",
+        "--defer-state",
+        "--partial-parse-file-path",
         "--target-path",
         "--profiles-dir",
         "--project-dir",
         "--profile",
         "--selector",
-        "-t",
+        "--record-timing-info",
+        "--exclude",
+        "--select",
+        "--model",
+        "--models",
+        *_DBT_SHORT_OPTIONS,
         "--target",
         "--vars",
         OPENLINEAGE_DBT_JOB_NAME_OPTION,
@@ -99,7 +108,7 @@ def bind_dbt_option_values(args: list[str]) -> list[str]:
     result: list[str] = []
     for token in args:
         if result and result[-1] in _DBT_VALUE_OPTIONS and (token.startswith("-") or token == "send-events"):
-            option = "--target" if result[-1] == "-t" else result[-1]
+            option = _DBT_SHORT_OPTIONS.get(result[-1], result[-1])
             result[-1] = f"{option}={token}"
         else:
             result.append(token)
