@@ -200,6 +200,72 @@ class TestHttpConfig:
         assert type(config.auth) is ApiKeyTokenProvider
         assert config.auth.api_key == "1500100900"
 
+    @pytest.mark.parametrize("auth", [{"apiKey": "1500100900"}, {"api_key": "1500100900"}])
+    def test_http_auth_api_key_without_type_is_not_dropped(self, auth):
+        config = HttpConfig.from_dict(
+            {
+                "type": "http",
+                "url": "http://backend:5000/api/v1/lineage",
+                "auth": auth,
+            },
+        )
+        assert type(config.auth) is ApiKeyTokenProvider
+        assert config.auth.get_bearer() == "Bearer 1500100900"
+
+    @pytest.mark.parametrize(
+        "auth",
+        [
+            {"clientId": "client", "clientSecret": "secret", "tokenEndpoint": "https://auth.example.com"},
+            {"typo": "api_key", "apiKey": "1500100900"},
+            {"type": "", "apiKey": "1500100900"},
+        ],
+    )
+    def test_http_auth_without_type_raises(self, auth):
+        with pytest.raises(ValueError, match="`type` is required in auth config"):
+            HttpConfig.from_dict(
+                {
+                    "type": "http",
+                    "url": "http://backend:5000/api/v1/lineage",
+                    "auth": auth,
+                },
+            )
+
+    @pytest.mark.parametrize("auth", [{}, None, {"api_key": ""}, {"apiKey": None}, {"type": ""}])
+    def test_http_auth_empty_or_none_means_no_auth(self, auth):
+        config = HttpConfig.from_dict(
+            {
+                "type": "http",
+                "url": "http://backend:5000/api/v1/lineage",
+                "auth": auth,
+            },
+        )
+        assert type(config.auth) is TokenProvider
+        assert config.auth.get_bearer() is None
+
+    def test_http_auth_non_dict_raises(self):
+        with pytest.raises(ValueError, match="`auth` must be a mapping"):
+            HttpConfig.from_dict(
+                {
+                    "type": "http",
+                    "url": "http://backend:5000/api/v1/lineage",
+                    "auth": "api_key",
+                },
+            )
+
+    @patch.dict(
+        os.environ,
+        {
+            "OPENLINEAGE__TRANSPORT__TYPE": "http",
+            "OPENLINEAGE__TRANSPORT__URL": "http://backend:5000",
+            "OPENLINEAGE__TRANSPORT__AUTH__API_KEY": "1500100900",
+        },
+    )
+    @patch("openlineage.client.client.OpenLineageClient._find_yaml_config_path", return_value=None)
+    def test_env_api_key_without_type_is_not_dropped(self, _mock_find_yaml):
+        client = OpenLineageClient()
+        assert type(client.transport.config.auth) is ApiKeyTokenProvider
+        assert client.transport.config.auth.get_bearer() == "Bearer 1500100900"
+
     def test_http_loads_auth_type_custom(self):
         config = HttpConfig.from_dict(
             {

@@ -10,6 +10,7 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus, urljoin
@@ -387,10 +388,37 @@ class OAuth2ClientCredentialsTokenProvider(TokenEndpointTokenProvider):
         return "Basic " + base64.b64encode(credentials.encode("utf-8")).decode("ascii")
 
 
-def create_token_provider(auth: dict[str, str]) -> TokenProvider:
-    if "type" not in auth:
-        log.debug("No auth type specified, fallback to default TokenProvider")
+def create_token_provider(auth: dict[str, str] | None) -> TokenProvider:
+    if not auth:
+        log.debug("No auth specified, fallback to default TokenProvider")
         return TokenProvider({})
+
+    if not isinstance(auth, Mapping):
+        msg = (
+            "`auth` must be a mapping (e.g. {'type': 'api_key', 'apiKey': ...}), "
+            f"got {type(auth).__name__}."
+        )
+        raise ValueError(msg)
+
+    if not auth.get("type"):
+        if first_config_value(auth, *auth) is None:
+            # Every value is empty (e.g. an unset templated env var), so
+            # there are no credentials to drop: this means no auth.
+            log.debug("Auth config has only empty values, fallback to default TokenProvider")
+            return TokenProvider({})
+        # An API key on its own is unambiguous, and configs in the wild set
+        # OPENLINEAGE__TRANSPORT__AUTH__API_KEY without the matching __TYPE.
+        # Anything else without a type would silently drop the credentials
+        # the user configured, so fail instead of sending unauthenticated.
+        if set(auth) <= {"apiKey", "apikey", "api_key"}:
+            log.debug("No auth type specified, using ApiKeyTokenProvider for the configured api key")
+            return ApiKeyTokenProvider(auth)
+        msg = (
+            "`type` is required in auth config when other auth options are set, "
+            f"got keys: {sorted(auth, key=str)}. "
+            "For an API key use {'type': 'api_key', 'apiKey': ...}."
+        )
+        raise ValueError(msg)
 
     if auth["type"] == "api_key":
         log.debug("Using ApiKeyTokenProvider")
