@@ -223,7 +223,7 @@ class DatasetReducerTest {
     assertThat(reduceInputs).hasSize(2);
     assertThat(
             reduceInputs.stream()
-                .filter(d -> d.getFacets().getSchema().getFields().get(0).getName().equals("b"))
+                .filter(d -> "b".equals(d.getFacets().getSchema().getFields().get(0).getName()))
                 .findFirst()
                 .get()
                 .getInputFacets()

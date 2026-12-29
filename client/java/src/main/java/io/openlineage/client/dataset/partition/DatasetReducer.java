@@ -166,7 +166,8 @@ public class DatasetReducer {
       // element that does not reduce with the first one may still reduce
       // with a later one.
       for (int i = 0; i < sameNameList.size(); i++) {
-        for (int j = i + 1; j < sameNameList.size(); ) {
+        int j = i + 1;
+        while (j < sameNameList.size()) {
           if (sameNameList.get(i).reduce(sameNameList.get(j)).isPresent()) {
             sameNameList.remove(j);
           } else {
