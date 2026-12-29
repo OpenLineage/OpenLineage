@@ -8,6 +8,7 @@ package io.openlineage.flink.visitor.wrapper;
 import io.openlineage.client.OpenLineage.SchemaDatasetFacet;
 import io.openlineage.flink.api.OpenLineageContext;
 import io.openlineage.flink.utils.AvroSchemaUtils;
+import io.openlineage.flink.utils.ClassUtils;
 import io.openlineage.flink.utils.ProtobufUtils;
 import java.lang.reflect.ParameterizedType;
 import java.util.Arrays;
@@ -64,6 +65,9 @@ public class KafkaSinkWrapper {
   }
 
   public Optional<SerializationSchema> getSchemaOfMultiTopicSink() {
+    if (!ClassUtils.hasFlinkAvroSerializers()) {
+      return Optional.empty();
+    }
     return Arrays.stream(serializationSchema.getClass().getGenericInterfaces())
         .filter(t -> TypeUtils.isAssignable(t, KafkaRecordSerializationSchema.class))
         .findFirst()
@@ -106,7 +110,8 @@ public class KafkaSinkWrapper {
       log.debug(
           "ValueSerializationSchema is present when extracting schema facet: {}",
           optionalSchema.get());
-      if (optionalSchema.get() instanceof AvroSerializationSchema) {
+      if (ClassUtils.hasFlinkAvroSerializers()
+          && optionalSchema.get() instanceof AvroSerializationSchema) {
         log.debug("Extracting AvroSchema from {}", optionalSchema.get());
         return AvroUtils.getAvroSchema(optionalSchema)
             .map(s -> AvroSchemaUtils.convert(context.getOpenLineage(), s));

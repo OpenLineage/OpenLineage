@@ -5,6 +5,7 @@
 
 package io.openlineage.flink.visitor.wrapper;
 
+import io.openlineage.flink.utils.ClassUtils;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
@@ -57,6 +58,9 @@ public class FlinkKafkaConsumerWrapper {
   }
 
   public Optional<Schema> getAvroSchema() {
+    if (!ClassUtils.hasFlinkAvroDeserializers()) {
+      return Optional.empty();
+    }
     Optional<Class> kafkaDeserializationSchemaWrapperClass =
         getKafkaDeserializationSchemaWrapperClass();
 

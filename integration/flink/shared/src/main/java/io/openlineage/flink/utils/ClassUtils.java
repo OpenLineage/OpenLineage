@@ -66,13 +66,38 @@ public class ClassUtils {
     return false;
   }
 
+  // Core Avro can be present without Flink's optional format module.
+  public static boolean hasFlinkAvroDeserializers() {
+    return hasClasses(
+        "org.apache.flink.formats.avro.AvroDeserializationSchema",
+        "org.apache.flink.formats.avro.AvroRowDataDeserializationSchema");
+  }
+
+  public static boolean hasFlinkAvroSerializers() {
+    return hasClasses(
+        "org.apache.flink.formats.avro.AvroSerializationSchema",
+        "org.apache.flink.formats.avro.RegistryAvroSerializationSchema");
+  }
+
+  public static boolean hasFlinkAvroTypeInfo() {
+    return hasClasses(
+        "org.apache.flink.formats.avro.typeutils.AvroTypeInfo",
+        "org.apache.flink.formats.avro.typeutils.GenericRecordAvroTypeInfo");
+  }
+
   public static boolean hasAvroClasses() {
+    return hasClasses("org.apache.avro.Schema");
+  }
+
+  private static boolean hasClasses(String... names) {
     try {
-      ClassUtils.class.getClassLoader().loadClass("org.apache.avro.Schema");
+      ClassLoader loader = ClassUtils.class.getClassLoader();
+      for (String name : names) {
+        loader.loadClass(name);
+      }
       return true;
-    } catch (Exception e) {
-      // swallow- we don't care
+    } catch (ClassNotFoundException | NoClassDefFoundError e) {
+      return false;
     }
-    return false;
   }
 }
