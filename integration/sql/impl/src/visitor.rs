@@ -156,7 +156,6 @@ impl Visit for TableFactor {
     }
 }
 
-/// Process expression in case where we want to extract lineage (for eg. in subqueries)
 /// Visits a subquery whose result is a boolean or membership test — `EXISTS
 /// (...)` or `x IN (SELECT ...)` — rather than a projected column. Its columns
 /// are tested, not returned, so the tables it reads are kept as inputs but its
@@ -167,6 +166,7 @@ fn visit_predicate_subquery(node: &impl Visit, context: &mut Context) -> Result<
     visit_isolated(context, |ctx| node.visit(ctx))
 }
 
+/// Process expression in case where we want to extract lineage (for eg. in subqueries)
 /// This means most enum types are untouched, where in other contexts they'd be processed.
 impl Visit for Expr {
     fn visit(&self, context: &mut Context) -> Result<()> {
