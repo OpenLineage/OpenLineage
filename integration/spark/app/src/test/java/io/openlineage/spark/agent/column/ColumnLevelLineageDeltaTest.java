@@ -196,10 +196,11 @@ class ColumnLevelLineageDeltaTest {
             .repartition(1);
     dataset.createOrReplaceTempView("temp");
 
-    spark.sql(
-        "CREATE OR REPLACE TABLE t1 USING delta LOCATION '/tmp/delta/t1' AS SELECT * FROM temp");
-    spark.sql(
-        "CREATE OR REPLACE TABLE t2 USING delta LOCATION '/tmp/delta/t2' AS SELECT * FROM temp");
+    // CREATE OR REPLACE TABLE ... AS SELECT fails on Spark 3.5 with Delta older than 3.3.3
+    spark.sql("DROP TABLE IF EXISTS t1");
+    spark.sql("DROP TABLE IF EXISTS t2");
+    spark.sql("CREATE TABLE t1 USING delta LOCATION '/tmp/delta/t1' AS SELECT * FROM temp");
+    spark.sql("CREATE TABLE t2 USING delta LOCATION '/tmp/delta/t2' AS SELECT * FROM temp");
 
     int plansBefore = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans().size();
     spark.sql("MERGE INTO t1 USING t2 ON t1.a = t2.a " + whenClauses);
