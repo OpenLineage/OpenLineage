@@ -152,12 +152,10 @@ pub struct Context<'a> {
     dialect: &'a dyn CanonicalDialect,
     // Used to generate unique names for unaliased columns created from compound expressions
     column_id: u32,
-    // For each SELECT being visited, innermost last: the names its own FROM
-    // clause introduces, keyed by `ident_key`, with the relation each one
-    // stands for. An alias stands for itself, so the alias table resolves it;
-    // an unaliased table stands for its full name (`orders` for
-    // `FROM raw.orders`).
-    correlation_names: Vec<HashMap<String, Vec<Ident>>>,
+    // For each SELECT (or DML statement) being visited, innermost last: the
+    // names its own FROM clause introduces, keyed by `ident_key`, each mapped
+    // directly to the final resolved `DbTableMeta` it stands for.
+    correlation_names: Vec<HashMap<String, DbTableMeta>>,
 }
 
 impl<'a> Context<'a> {
@@ -212,8 +210,9 @@ impl<'a> Context<'a> {
     // --- Table Lineage ---
 
     pub fn add_input(&mut self, table: Vec<Ident>) {
+        let is_qualified = table.len() > 1;
         let name = self.table_meta(table);
-        if !self.is_table_alias(&name) {
+        if is_qualified || !self.is_table_alias(&name) {
             self.inputs.insert(name);
         }
     }
@@ -285,6 +284,27 @@ impl<'a> Context<'a> {
             .entry(column)
             .and_modify(|x| x.extend(ancestors.drain(..)))
             .or_insert_with(|| HashSet::from_iter(ancestors));
+    }
+
+    /// Like `add_column_ancestors`, for ancestors whose tables are already
+    /// resolved: they are recorded as they are, not looked up again in the
+    /// alias table of the SELECT being visited. A qualifier resolved through
+    /// a FROM binding or written multi-part must not be rewritten by an alias
+    /// that happens to share its name: in
+    /// `SELECT (SELECT c.id FROM t AS u) FROM u AS c`, `c.id` is `u.id`,
+    /// not `t.id`.
+    pub fn add_resolved_column_ancestors(
+        &mut self,
+        column: ColumnMeta,
+        ancestors: Vec<ColumnMeta>,
+    ) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame
+                .column_ancestry
+                .entry(column)
+                .or_default()
+                .extend(ancestors);
+        }
     }
 
     // --- Context Manipulators ---
@@ -374,18 +394,19 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Runs `f` with the current SELECT's FROM-clause correlation names in
-    /// scope, guaranteeing the scope is popped even when `f` returns an error.
+    /// Runs `f` with the current SELECT's (or DML statement's) FROM-clause
+    /// correlation names in scope, guaranteeing the scope is popped even when
+    /// `f` returns an error.
     pub fn with_correlation_names<T>(
         &mut self,
-        names: Vec<(Ident, Vec<Ident>)>,
+        names: Vec<(Ident, DbTableMeta)>,
         f: impl FnOnce(&mut Self) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         let dialect = self.dialect.as_base();
         self.correlation_names.push(
             names
                 .into_iter()
-                .map(|(name, relation)| (ident_key(&name, dialect), relation))
+                .map(|(name, table)| (ident_key(&name, dialect), table))
                 .collect(),
         );
         let result = f(self);
@@ -393,51 +414,70 @@ impl<'a> Context<'a> {
         result
     }
 
-    /// Resolves the table qualifier of a compound column reference (`q.col`).
+    /// Resolves the table qualifier of a compound column reference (`q.col`),
+    /// and says whether that table is final (and must bypass `frame.aliases`).
     ///
-    /// A single-identifier qualifier binds in order:
-    /// 1. A correlation name introduced by the current SELECT's FROM clause
-    ///    (alias or unaliased table's last name part), matched under the
-    ///    dialect's identifier folding.
-    /// 2. A CTE in scope (matched under the dialect's folding), unless the
-    ///    qualifier is already a real relation alias in scope or names a
-    ///    non-matching FROM item in an enclosing SELECT.
-    /// 3. Otherwise, the qualifier as written.
-    pub fn resolve_column_qualifier(&self, qualifier: Vec<Ident>) -> DbTableMeta {
+    /// Resolution order:
+    /// 1. Multi-part qualifiers (`schema.table`, `db.schema.table`) are final
+    ///    and never alias-rewritten.
+    /// 2. A correlation name introduced by the current SELECT's FROM clause,
+    ///    matched under the dialect's identifier folding, returns its final
+    ///    resolved table.
+    /// 3. A correlation name introduced by an enclosing SELECT (or DML
+    ///    statement), nearest first, returns its final resolved table.
+    /// 4. Otherwise, if the qualifier as written matches a table alias in the
+    ///    frame stack (e.g. a DML scope without `correlation_names`), return
+    ///    the resolved target as final.
+    /// 5. A CTE in scope (matched under the dialect's folding) returns its
+    ///    schema-less table key.
+    /// 6. Otherwise, the qualifier as written.
+    pub fn resolve_column_qualifier(&self, qualifier: Vec<Ident>) -> (DbTableMeta, bool) {
         let [name] = qualifier.as_slice() else {
-            return self.table_meta(qualifier);
+            return (self.table_meta(qualifier), true);
         };
         let key = ident_key(name, self.dialect.as_base());
 
-        if let Some(relation) = self.correlation_names.last().and_then(|s| s.get(&key)) {
-            return self.table_meta(relation.clone());
+        if let Some(table) = self.correlation_names.last().and_then(|s| s.get(&key)) {
+            return (table.clone(), true);
         }
 
-        if let Some(cte) = self.cte_by_key(&key) {
-            let as_written = self.table_meta(qualifier);
-            if self.is_table_alias(&as_written)
-                || self
-                    .correlation_names
-                    .iter()
-                    .rev()
-                    .skip(1)
-                    .find_map(|scope| scope.get(&key))
-                    .is_some_and(|relation| relation.as_slice() != std::slice::from_ref(cte))
-            {
-                return as_written;
-            }
-            return self.table_meta(vec![cte.clone()]);
+        if let Some(table) = self
+            .correlation_names
+            .iter()
+            .rev()
+            .skip(1)
+            .find_map(|scope| scope.get(&key))
+        {
+            return (table.clone(), true);
         }
 
-        self.table_meta(qualifier)
+        let as_written = self.table_meta(qualifier);
+        if self.is_table_alias(&as_written) {
+            return (self.resolve_table(&as_written).clone(), true);
+        }
+
+        if let Some(cte) = self.cte_by_key(&key).cloned() {
+            return (self.cte_table(cte), true);
+        }
+
+        (as_written, false)
     }
 
-    /// `name` with a reference to a CTE in scope replaced by the CTE's name
-    /// as defined; any other name is returned unchanged.
-    pub fn resolve_cte_reference(&self, name: Vec<Ident>) -> Vec<Ident> {
+    /// The table under which a CTE's columns are collected and looked up:
+    /// its name as defined, without the default schema or database. A real
+    /// table is always named with them, so `public.c` under default schema
+    /// `public` never shares the key of CTE `c`.
+    pub fn cte_table(&self, cte: Ident) -> DbTableMeta {
+        DbTableMeta::new(vec![cte], self.dialect, None, None)
+    }
+
+    /// The table `name` refers to: the CTE's table when `name` is a
+    /// reference to a CTE in scope, and otherwise `name` under the default
+    /// schema and database.
+    pub fn relation_table(&self, name: Vec<Ident>) -> DbTableMeta {
         match self.cte_named_by(&name) {
-            Some(cte) => vec![cte],
-            None => name,
+            Some(cte) => self.cte_table(cte),
+            None => self.table_meta(name),
         }
     }
 

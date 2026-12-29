@@ -1520,3 +1520,71 @@ fn schema_qualified_table_statement_names_a_table() {
         );
     }
 }
+
+// Aliasing CTE `c` as `c` under a default schema must not suppress the real
+// schema-qualified table `public.c` from `in_tables`.
+#[test]
+fn self_aliased_cte_joined_with_schema_qualified_table_keeps_both_inputs() {
+    for dialect in ["postgres", "snowflake"] {
+        for sql in [
+            "WITH c AS (SELECT a AS id FROM t) \
+             SELECT c.id AS cte_id, p.id AS tbl_id \
+             FROM c AS c JOIN public.c AS p ON c.id = p.id",
+            "WITH c AS (SELECT a AS id FROM t) \
+             SELECT public.c.id FROM c AS c JOIN public.c ON c.id = public.c.id",
+        ] {
+            assert_eq!(
+                in_tables_with_default_schema(sql, dialect, "public"),
+                vec!["public.c", "public.t"],
+                "{dialect}: {sql}"
+            );
+        }
+    }
+}
+
+// DELETE and MERGE with correlated subqueries keep CTE `c` (from `c AS c`)
+// separate from real table `public.c` under a default schema.
+#[test]
+fn delete_and_merge_with_default_schema_separate_cte_and_qualified_table() {
+    for (sql, expected_in) in [
+        (
+            "WITH c AS (SELECT a AS id FROM t) \
+             DELETE FROM tgt USING c AS c WHERE tgt.id = (SELECT c.id)",
+            vec!["public.t"],
+        ),
+        (
+            "WITH c AS (SELECT a AS id FROM t) \
+             DELETE FROM tgt USING public.c WHERE tgt.id = (SELECT c.id)",
+            vec!["public.c"],
+        ),
+        (
+            "WITH c AS (SELECT a AS id FROM t) \
+             MERGE INTO tgt USING c AS c ON tgt.id = c.id \
+             WHEN MATCHED THEN UPDATE SET x = (SELECT c.id)",
+            vec!["public.t"],
+        ),
+        (
+            "WITH c AS (SELECT a AS id FROM t) \
+             MERGE INTO tgt USING public.c ON tgt.id = c.id \
+             WHEN MATCHED THEN UPDATE SET x = (SELECT c.id)",
+            vec!["public.c"],
+        ),
+    ] {
+        let lineage = parse_sql(sql, get_dialect("postgres"), Some("public".to_string()))
+            .unwrap()
+            .table_lineage;
+        let mut ins: Vec<String> = lineage
+            .in_tables
+            .iter()
+            .map(|t| t.qualified_name())
+            .collect();
+        ins.sort();
+        let outs: Vec<String> = lineage
+            .out_tables
+            .iter()
+            .map(|t| t.qualified_name())
+            .collect();
+        assert_eq!(ins, expected_in, "{sql}");
+        assert_eq!(outs, vec!["public.tgt"], "{sql}");
+    }
+}
