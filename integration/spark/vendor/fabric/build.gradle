@@ -16,7 +16,7 @@ ext {
     junit5Version = '5.14.5'
     mockitoVersion = '4.11.0'
     lombokVersion = '1.18.30'
-    micrometerVersion = '1.18.0'
+    micrometerVersion = '1.18.1'
     postgresqlVersion = "42.7.15"
 
     sparkProp = project.findProperty('spark.version').toString()

@@ -1,7 +1,7 @@
 # Copyright 2018-2026 contributors to the OpenLineage project
 # SPDX-License-Identifier: Apache-2.0
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.config import LastUpdatedConfig
 from app.datasphere.errors import ODataRequestError
@@ -15,7 +15,7 @@ DS = Dataset(
     asset_id="sap.s.V",
     name="V",
     relational_data_url="https://h/consumption/relational/S/sap.s.V/",
-    deployment_date=datetime(2025, 8, 29, tzinfo=timezone.utc),
+    deployment_date=datetime(2025, 8, 29, tzinfo=UTC),
 )
 SCHEMA = DatasetSchema(
     columns=[
@@ -41,7 +41,7 @@ def test_design_time_uses_deployment_date():
 
 
 def test_max_timestamp_column_picks_temporal_column():
-    val = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
+    val = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
     client = FakeClient(max_value=val)
     r = MaxTimestampColumnResolver(["*lastchanged*", "*timestamp*"])
     res = r.resolve(client, DS, SCHEMA)

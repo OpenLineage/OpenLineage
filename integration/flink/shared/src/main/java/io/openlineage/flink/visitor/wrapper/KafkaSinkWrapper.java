@@ -82,12 +82,11 @@ public class KafkaSinkWrapper {
         WrapperUtils.<Function<?, ?>>getFieldValue(
             serializationSchema.getClass(), serializationSchema, "topicSelector");
     if (topicSelectorOpt.isPresent()) {
+      // Since connector 3.4, setTopic uses a constant selector without a caching wrapper.
+      Function<?, ?> selector = topicSelectorOpt.get();
       Function<?, ?> function =
-          (Function<?, ?>)
-              WrapperUtils.getFieldValue(
-                      topicSelectorOpt.get().getClass(), topicSelectorOpt.get(), "topicSelector")
-                  .get();
-
+          WrapperUtils.<Function<?, ?>>getFieldValue(selector.getClass(), selector, "topicSelector")
+              .orElse(selector);
       return (String) function.apply(null);
     } else {
       // assume the other implementation as topic as a field inside, for example

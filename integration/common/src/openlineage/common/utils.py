@@ -77,8 +77,11 @@ def parse_multiple_args(args, keys: list[str], default=None) -> list[str]:
                 # A repeated key starts a fresh value, so drop the previous one
                 # instead of letting the append below collect it a second time.
                 cur_value = None
-            # `--foo=bar` with single value case
+            # `--foo=bar baz` case: first value is attached, following bare
+            # values belong to the same key until the next flag.
             elif arg.startswith(f"{key}="):
+                cur_key = key
+                cur_value = None
                 parsed_values.append(arg.split("=", 1)[1])
             elif cur_key:
                 # Done the with current key

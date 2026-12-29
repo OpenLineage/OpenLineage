@@ -33,10 +33,6 @@ impl Visit for With {
             if recursive {
                 context.declare_recursive_cte(cte.alias.name.clone());
             }
-            context.add_table_alias(
-                DbTableMeta::new_default_dialect("".to_string()),
-                cte.alias.name.clone(),
-            );
             context.push_frame();
             cte.query.visit(context)?;
             if let Some(frame) = context.pop_frame() {
@@ -78,7 +74,7 @@ impl Visit for TableFactor {
                 if context.is_main() {
                     match cte {
                         Some(cte) => context.mark_table_as_used(&cte),
-                        None => context.add_relation_input(table),
+                        None => context.add_input(effective_idents.clone()),
                     }
                 } else {
                     // A dependency keeps the name as written: `adjust_cte_dependencies`
@@ -112,7 +108,10 @@ impl Visit for TableFactor {
 
                 if let Some(alias) = alias {
                     let table = context.table_meta(vec![alias.name.clone()]);
-                    context.collect_with_table(frame, table, false);
+                    let names_a_cte = context
+                        .cte_named_by(std::slice::from_ref(&alias.name))
+                        .is_some();
+                    context.collect_with_table(frame, table, names_a_cte);
                 } else {
                     context.collect(frame);
                 }
@@ -1128,8 +1127,23 @@ impl Visit for Statement {
 
 impl Visit for Table {
     fn visit(&self, context: &mut Context) -> Result<()> {
+        // `TABLE c` reads CTE `c` when one is in scope, as `FROM c` does: in
+        // the main body it marks the CTE as used, and in another CTE's body it
+        // records a dependency that `adjust_cte_dependencies` resolves. A
+        // schema-qualified `TABLE s.c` names a table, never a CTE, and keeps
+        // its schema.
         if let Some(name) = &self.table_name {
-            context.add_input(vec![Ident::new(name.to_string())])
+            let idents: Vec<Ident> = self
+                .schema_name
+                .iter()
+                .chain(std::iter::once(name))
+                .map(|part| Ident::new(part.to_string()))
+                .collect();
+            match context.cte_named_by(&idents) {
+                Some(cte) if context.is_main() => context.mark_table_as_used(&cte),
+                Some(_) => context.add_table_dependency(idents),
+                None => context.add_input(idents),
+            }
         }
         Ok(())
     }

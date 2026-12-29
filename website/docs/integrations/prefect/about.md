@@ -1,6 +1,6 @@
 ---
 sidebar_position: 1
-title: Prefect
+title: About
 slug: /integrations/prefect
 ---
 

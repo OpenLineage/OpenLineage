@@ -74,7 +74,14 @@ public class CompositeTransport extends Transport {
     if (!config.getContinueOnFailure() || !config.getWithThreadPool()) {
       // Emit events sequentially
       for (Transport transport : transports) {
-        emit(transport, event);
+        try {
+          emit(transport, event);
+        } catch (RuntimeException e) {
+          if (!config.getContinueOnFailure()) {
+            throw e;
+          }
+          log.warn("One of the composite transports failed to emit event", e);
+        }
       }
     } else {
       try {
