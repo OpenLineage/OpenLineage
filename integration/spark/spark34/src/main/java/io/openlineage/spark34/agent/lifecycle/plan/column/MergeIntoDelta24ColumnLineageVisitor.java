@@ -28,17 +28,42 @@ public class MergeIntoDelta24ColumnLineageVisitor
         "org.apache.spark.sql.catalyst.plans.logical.DeltaMergeIntoNotMatchedClause");
   }
 
+  private final boolean notMatchedBySourceSupported;
+
   public MergeIntoDelta24ColumnLineageVisitor(OpenLineageContext context) {
+    this(context, hasNotMatchedBySourceClauses(MergeIntoCommand.class));
+  }
+
+  MergeIntoDelta24ColumnLineageVisitor(
+      OpenLineageContext context, boolean notMatchedBySourceSupported) {
     super(context);
+    this.notMatchedBySourceSupported = notMatchedBySourceSupported;
   }
 
   @Override
   public Stream<Expression> getMergeActions(MergeIntoCommand mergeIntoCommand) {
-    return Stream.of(
-            actions(mergeIntoCommand.matchedClauses()),
-            actions(mergeIntoCommand.notMatchedClauses()),
-            actions(mergeIntoCommand.notMatchedBySourceClauses()))
-        .flatMap(Function.identity());
+    Stream<Expression> actions =
+        Stream.of(
+                actions(mergeIntoCommand.matchedClauses()),
+                actions(mergeIntoCommand.notMatchedClauses()))
+            .flatMap(Function.identity());
+    if (!notMatchedBySourceSupported) {
+      return actions;
+    }
+    return Stream.concat(actions, actions(mergeIntoCommand.notMatchedBySourceClauses()));
+  }
+
+  /**
+   * Delta 2.2 already has {@code DeltaMergeIntoNotMatchedClause}, so this visitor is used with it,
+   * but {@code MergeIntoCommand.notMatchedBySourceClauses()} only exists since Delta 2.3.
+   */
+  static boolean hasNotMatchedBySourceClauses(Class<?> mergeIntoCommandClass) {
+    try {
+      mergeIntoCommandClass.getMethod("notMatchedBySourceClauses");
+      return true;
+    } catch (NoSuchMethodException | SecurityException | LinkageError e) {
+      return false;
+    }
   }
 
   private static Stream<Expression> actions(Seq<? extends DeltaMergeIntoClause> clauses) {

@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -167,6 +168,34 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
             eq(action2ExprId),
             eq(DESCRIPTION_2),
             eq(TransformationInfo.identity(DESCRIPTION_2)));
+  }
+
+  @Test
+  void testDetectsNotMatchedBySourceClauses() {
+    assertThat(
+            MergeIntoDelta24ColumnLineageVisitor.hasNotMatchedBySourceClauses(
+                MergeIntoCommand.class))
+        .isTrue();
+    assertThat(MergeIntoDelta24ColumnLineageVisitor.hasNotMatchedBySourceClauses(Object.class))
+        .isFalse();
+  }
+
+  @Test
+  void testGetMergeActionsWithoutNotMatchedBySourceClauses() {
+    when(command.matchedClauses())
+        .thenReturn(
+            ScalaConversionUtils.<DeltaMergeIntoMatchedClause>fromList(
+                Collections.singletonList(deltaMergeIntoMatchedClause)));
+    when(command.notMatchedClauses())
+        .thenReturn(
+            ScalaConversionUtils.<DeltaMergeIntoNotMatchedClause>fromList(
+                Collections.singletonList(deltaMergeIntoNotMatchedClause)));
+
+    MergeIntoDelta24ColumnLineageVisitor delta22Visitor =
+        new MergeIntoDelta24ColumnLineageVisitor(olContext, false);
+
+    assertThat(delta22Visitor.getMergeActions(command)).containsExactly(action1, action2);
+    verify(command, never()).notMatchedBySourceClauses();
   }
 
   @Test
