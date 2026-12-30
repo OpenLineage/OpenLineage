@@ -6,6 +6,7 @@
 package io.openlineage.flink.listener;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -19,6 +20,7 @@ import io.openlineage.client.OpenLineage.RunEvent.EventType;
 import io.openlineage.client.OpenLineageClientUtils;
 import io.openlineage.flink.api.OpenLineageContext;
 import io.openlineage.flink.api.OpenLineageContextFactory;
+import io.openlineage.flink.client.CheckpointFacet;
 import io.openlineage.flink.client.EventEmitter;
 import io.openlineage.flink.config.FlinkConfigParser;
 import io.openlineage.flink.tracker.OpenLineageContinousJobTracker;
@@ -33,6 +35,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import lombok.SneakyThrows;
 import org.apache.flink.api.common.JobID;
@@ -44,6 +47,9 @@ import org.apache.flink.streaming.runtime.execution.JobCreatedEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 
 class OpenLineageDetachedJobStatusChangedListenerTest {
   private static final Instant JOB_START_TIME = Instant.parse("2026-01-01T00:00:00Z");
@@ -194,6 +200,59 @@ class OpenLineageDetachedJobStatusChangedListenerTest {
 
     assertThat(Files.exists(Path.of(eventFileLocation))).isFalse();
     verify(tracker, times(0)).startTracking(any(OpenLineageContext.class), any());
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = JobStatus.class,
+      names = {"FINISHED", "FAILED", "CANCELED"})
+  @SneakyThrows
+  void testCheckpointAndTerminalEventsContainRunTags(JobStatus status) {
+    Configuration configuration = context.getConfiguration();
+    configuration.setString("openlineage.run.tags", "label;key:value:SOURCE");
+    OpenLineageContext openLineageContext =
+        OpenLineageContextFactory.fromConfig(FlinkConfigParser.parse(configuration)).build();
+    OpenLineageContinousJobTracker tracker = mock(OpenLineageContinousJobTracker.class);
+    listener =
+        new OpenLineageDetachedJobStatusChangedListener(
+            openLineageContext, factory, tracker, jobId -> Optional.of(JOB_START_TIME));
+    JobID jobId = new JobID(1, 2);
+
+    listener.onEvent(
+        new DefaultJobExecutionStatusEvent(
+            jobId, "runtime-job-name", JobStatus.CREATED, JobStatus.RUNNING, null));
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Consumer<CheckpointFacet>> checkpointCallback =
+        ArgumentCaptor.forClass(Consumer.class);
+    verify(tracker).startTracking(eq(openLineageContext), checkpointCallback.capture());
+    checkpointCallback.getValue().accept(new CheckpointFacet(1, 2, 3, 4, 5));
+    listener.onEvent(
+        new DefaultJobExecutionStatusEvent(
+            jobId, "runtime-job-name", JobStatus.RUNNING, status, null));
+
+    EventType terminalType =
+        status == JobStatus.FINISHED
+            ? EventType.COMPLETE
+            : status == JobStatus.FAILED ? EventType.FAIL : EventType.ABORT;
+    List<RunEvent> eventsEmitted =
+        Files.readAllLines(Path.of(eventFileLocation)).stream()
+            .map(OpenLineageClientUtils::runEventFromJson)
+            .collect(Collectors.toList());
+    assertThat(eventsEmitted)
+        .extracting(RunEvent::getEventType)
+        .containsExactly(EventType.RUNNING, terminalType);
+    assertThat(eventsEmitted)
+        .allSatisfy(
+            event -> {
+              assertThat(event.getRun().getRunId()).isEqualTo(openLineageContext.getRunUuid());
+              assertThat(event.getRun().getFacets().getTags()).isNotNull();
+              assertThat(event.getRun().getFacets().getTags().getTags())
+                  .extracting("key", "value", "source")
+                  .containsExactly(
+                      tuple("label", "true", "CONFIG"), tuple("key", "value", "SOURCE"));
+            });
+    verify(tracker).stopTracking();
   }
 
   @Test
