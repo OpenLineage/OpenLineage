@@ -40,7 +40,7 @@ from openlineage.client.transport import (
 )
 from openlineage.client.transport.http import HttpConfig, HttpTransport
 from openlineage.client.transport.noop import NoopConfig, NoopTransport
-from openlineage.client.utils import EnvFloat, EnvInt, deep_merge_dicts, split_into_list
+from openlineage.client.utils import EnvFloat, EnvInt, merge_configs, split_into_list
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
@@ -253,9 +253,9 @@ class OpenLineageClient:
             if self.user_defined_config:
                 config_dict = self.user_defined_config
             if config_path := self._find_yaml_config_path():
-                config_dict = deep_merge_dicts(self._get_config_file_content(config_path), config_dict)
+                config_dict = merge_configs(self._get_config_file_content(config_path), config_dict)
             if config_from_env_vars := self._load_config_from_env_variables():
-                config_dict = deep_merge_dicts(config_from_env_vars, config_dict)
+                config_dict = merge_configs(config_from_env_vars, config_dict)
             try:
                 self._config = OpenLineageConfig.from_dict(config_dict)
             except TypeError as e:
