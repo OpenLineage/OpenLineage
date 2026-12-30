@@ -28,4 +28,15 @@ public interface JdbcExtractor {
       DatasetIdentifier identifier, JdbcLocation location, Properties properties) {
     return identifier;
   }
+
+  /**
+   * Gives the namespace for a URL that {@link #extract} could not parse. Connection parameters can
+   * carry credentials, so by default all of them are dropped.
+   *
+   * @param uri the URL, without its {@code jdbc:} prefix
+   * @return the namespace
+   */
+  default String fallbackNamespace(String uri) {
+    return JdbcUrlSanitizer.dropSensitiveData(uri);
+  }
 }

@@ -17,17 +17,45 @@ public class GenericJdbcExtractor implements JdbcExtractor {
       Pattern.compile(
           "^(?<scheme>\\w+)://(?<authority>[\\w\\d\\.\\[\\]:,-]+)/?(?<database>[\\w\\d.]+)?(?:\\?.*)?");
 
+  private static final Pattern PATH_PARAMETER = Pattern.compile(":[A-Za-z0-9_.\\-]+=");
+
   @Override
   public boolean isDefinedAt(String jdbcUri) {
     return true;
   }
 
+  /**
+   * Builds the location from the scheme, host(s), port and database only. Connection parameters,
+   * which can carry credentials, are left out: everything from the first {@code ;}, {@code :k=v}
+   * parameters after the database and the query string.
+   */
   @Override
   public JdbcLocation extract(String rawUri, Properties properties) throws URISyntaxException {
-    if (!rawUri.contains(",")) {
-      return extractOneHost(rawUri);
+    String uri = dropPathParameters(dropSemicolonParameters(rawUri));
+    if (!uri.contains(",")) {
+      return extractOneHost(uri);
     }
-    return extractMultipleHosts(rawUri);
+    return extractMultipleHosts(uri);
+  }
+
+  private static String dropSemicolonParameters(String uri) {
+    int index = uri.indexOf(';');
+    return index < 0 ? uri : uri.substring(0, index);
+  }
+
+  /**
+   * Drops 'db:key=value' parameters, e.g. jdbc:db2://host:50000/DB:user=u. Done before the path is
+   * decoded, so an encoded colon (%3A) stays part of the database name. So does a colon that
+   * doesn't start a parameter.
+   */
+  private static String dropPathParameters(String uri) {
+    int authority = uri.indexOf("://");
+    int path = authority < 0 ? -1 : uri.indexOf('/', authority + 3);
+    if (path < 0) {
+      return uri;
+    }
+    Matcher parameter = PATH_PARAMETER.matcher(uri);
+    return parameter.find(path) ? uri.substring(0, parameter.start()) : uri;
   }
 
   private JdbcLocation extractOneHost(String rawUri) throws URISyntaxException {
