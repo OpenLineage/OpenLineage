@@ -45,17 +45,39 @@ def get_from_multiple_chains(source: dict[str, Any], chains: list[list[str]]) ->
     return None
 
 
+# Known dbt options that take a value, so the token after one is its value and
+# not another option. Boolean flags are not listed: they take no value. This
+# is the common set, not every dbt option.
+DBT_VALUE_OPTIONS = frozenset(
+    [
+        "--log-path",
+        "--target-path",
+        "--profiles-dir",
+        "--project-dir",
+        "--profile",
+        "-t",
+        "--target",
+        "--vars",
+    ]
+)
+
+
 def parse_single_arg(args, keys: list[str], default=None) -> str | None:
     """
     In provided argument list, find the last occurrence of any of the keys and return its value.
     Values can be passed as one argument {key}={value}, as two: {key} {value}, or attached
     to a short key: -tprod. The last occurrence wins, matching how dbt (click) resolves a
     repeated single-value option, so an override appended after a default takes effect.
+    A value belonging to another known dbt option is not read as an option itself, so
+    `--log-path -tmp` does not overwrite the target with `mp`.
     """
     result = default
     i = 0
     while i < len(args):
         arg = args[i]
+        if arg in DBT_VALUE_OPTIONS and arg not in keys:
+            i += 2
+            continue
         for key in keys:
             if arg == key:
                 if i + 1 < len(args):

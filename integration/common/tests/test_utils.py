@@ -75,6 +75,24 @@ def test_parse_single_arg_concatenated_short_option():
     assert parse_single_arg(["dbt", "run", "--target", "dev", "-tprod"], ["-t", "--target"]) == "prod"
 
 
+def test_parse_single_arg_other_option_value_not_attached_target():
+    # -tmp is the value of --log-path, not -t with value mp.
+    assert (
+        parse_single_arg(["dbt", "run", "--target", "prod", "--log-path", "-tmp"], ["-t", "--target"])
+        == "prod"
+    )
+    assert (
+        parse_single_arg(["dbt", "run", "--target", "prod", "--log-path=-tmp"], ["-t", "--target"]) == "prod"
+    )
+    # A boolean flag takes no value, so an attached target after it still counts.
+    assert parse_single_arg(["dbt", "run", "--fail-fast", "-tprod"], ["-t", "--target"]) == "prod"
+    assert parse_single_arg(["dbt", "run", "--debug", "--target", "prod"], ["-t", "--target"]) == "prod"
+    # The equals form consumes no following token, and a real target after
+    # another option's value still counts.
+    assert parse_single_arg(["dbt", "run", "--log-path=-tmp", "-tprod"], ["-t", "--target"]) == "prod"
+    assert parse_single_arg(["dbt", "run", "--log-path", "-tmp", "-tprod"], ["-t", "--target"]) == "prod"
+
+
 def test_parse_single_arg_default():
     assert parse_single_arg(["dbt", "run"], ["-t", "--target"]) is None
     assert parse_single_arg(["dbt", "run"], ["-t", "--target"], default="prod") == "prod"
