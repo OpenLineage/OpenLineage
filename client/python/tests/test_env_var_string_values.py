@@ -11,6 +11,7 @@ file paths, ...) must still end up with the text that was written, while non-str
 from __future__ import annotations
 
 import copy
+import datetime
 import json
 import logging
 import os
@@ -21,7 +22,7 @@ from unittest.mock import patch
 import pytest
 from openlineage.client import event_v2
 from openlineage.client.client import OpenLineageClient, OpenLineageConfig
-from openlineage.client.filter import create_filter
+from openlineage.client.filter import FilterConfig, create_filter
 from openlineage.client.serde import Serde
 from openlineage.client.tags import TagsConfig
 from openlineage.client.transport.composite import CompositeTransport
@@ -591,3 +592,50 @@ def test_filter_scalars_become_strings() -> None:
     )
     assert create_filter(config.filters[2]) is not None
     assert OpenLineageConfig.from_dict({"filters": [{"type": 42}]}).filters[0].type == "42"
+
+
+def test_unquoted_yaml_date_becomes_text() -> None:
+    # YAML parses an unquoted `tag: 2024-01-01` into a date; it worked on
+    # main and must keep working, as must a date filter match
+    config = OpenLineageConfig.from_dict(
+        {
+            "facets": {"source_code_location": {"tag": datetime.date(2024, 1, 1)}},
+            "filters": [{"type": "exact", "match": datetime.date(2024, 1, 1)}],
+        }
+    )
+    assert config.facets.source_code_location.tag == "2024-01-01"
+    assert config.filters[0].match == "2024-01-01"
+    assert config_value_to_str(datetime.datetime(2024, 1, 1, 12, 30)) == "2024-01-01T12:30:00"
+
+
+@pytest.mark.parametrize("value", [["a"], {"a": "s3cret"}])
+def test_non_scalar_optional_value_is_skipped_with_warning(value: Any, caplog: Any) -> None:
+    with caplog.at_level(logging.WARNING, logger="openlineage.client.utils"):
+        config = OpenLineageConfig.from_dict({"facets": {"source_code_location": {"tag": value}}})
+    assert config.facets.source_code_location.tag is None
+    assert "Ignoring invalid config value" in caplog.text
+    assert "s3cret" not in caplog.text
+    # the client is still created with such a value
+    client = OpenLineageClient(
+        config={
+            "transport": {"type": "console"},
+            "facets": {"source_code_location": {"tag": ["a"]}},
+        }
+    )
+    assert client.config.facets.source_code_location.tag is None
+
+
+@pytest.mark.parametrize(
+    ("conf", "missing"),
+    [
+        (FilterConfig(type="exact"), "match"),
+        (FilterConfig(type="exact", match=""), "match"),
+        (FilterConfig(type="regex"), "regex"),
+        (FilterConfig(type="regex", regex=""), "regex"),
+    ],
+)
+def test_filter_without_value_logs_missing_value(conf: FilterConfig, missing: str, caplog: Any) -> None:
+    with caplog.at_level(logging.WARNING, logger="openlineage.client.filter"):
+        assert create_filter(conf) is None
+    assert f"must have a `{missing}` value" in caplog.text
+    assert "Unsupported" not in caplog.text
