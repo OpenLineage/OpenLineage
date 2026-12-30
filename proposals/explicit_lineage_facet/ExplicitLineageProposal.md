@@ -197,7 +197,12 @@ During the transition, one event may carry a lineage facet, CLL, and `inputs`/`o
 These constraints are documented in spec text rather than enforced by JSON Schema. They are intentionally conservative — motivated by keeping lineage cohesive within a single event and avoiding the need to define interaction/precedence rules between multiple lineage facets. Any of these restrictions may be relaxed in a future version if use cases emerge; the current goal is to keep the initial proposal simple and unambiguous.
 
 1. **One lineage facet per event type**: A RunEvent or JobEvent carries lineage in `LineageJobFacet` (on the job); a DatasetEvent carries it in `LineageDatasetFacet` (on the dataset). An event MUST NOT mix the two. `LineageDatasetFacet` MUST NOT appear on a RunEvent or JobEvent, and `LineageJobFacet` MUST NOT appear on a DatasetEvent.
-2. **Producers MUST include datasets referenced in lineage facets in the event's inputs/outputs arrays** when applicable. These arrays are the carrier for dataset facets, the fallback for older consumers, and the source of implicit event-job boundary relationships for dangling inputs/outputs.
+2. **Producers MUST include datasets referenced in lineage facets in the event's `inputs` and `outputs` arrays** when those datasets belong to the event's own job:
+   - Target datasets in a `LineageDatasetEntry` are datasets written by the event and belong in `event.outputs`.
+   - Source datasets (`LineageDatasetInput`) that feed a `LineageDatasetEntry`, or that feed a `LineageJobEntry` referring to the event's own job, belong in `event.inputs`.
+   - Source datasets referenced only by a `LineageJobEntry` that names a *different* job do not belong in the emitting event's `event.inputs`. For example, if an orchestrator job `airflow.dag` emits a `LineageJobEntry` stating that job `daily.load` reads `staging.orders`, `staging.orders` is an input of `daily.load`, not of `airflow.dag`.
+
+   These arrays remain the carrier for dataset facets, the fallback for older consumers, and the source of implicit event-job boundary relationships for dangling inputs and outputs.
 3. **Absence of lineage facet**: When no lineage facet is present on an event, the existing behavior applies unchanged — lineage is derived from CLL on output datasets if available, otherwise from the cartesian product of inputs x outputs.
 4. At least one of `inputs` or `fields` SHOULD be present on a LineageDatasetEntry (or on LineageDatasetFacet directly). For LineageJobEntry, `inputs` SHOULD be present.
 5. An **empty `inputs: []` array is semantically meaningful**: "this entity has no upstream source" (distinct from the entity not appearing in lineage at all).
@@ -269,31 +274,71 @@ The translation happens transparently in the client library's event emission pat
 | Entity-level inputs (no field on source)                               | dropped                       | CLL has no dataset-level concept                                        |
 | Entity-level inputs (field on source)                                  | -> `dataset[]` array          | None                                                                    |
 | `fields.{col}.inputs` (field on source)                                | -> `fields.{col}.inputFields` | None                                                                    |
+| `fields.{col}.inputs: []` (explicitly empty)                           | -> `fields.{col}.inputFields: []` | None                                                                |
 | `fields.{col}.inputs` (no field on source)                             | dropped                       | CLL requires field on source                                            |
 | `fields.{col}.inputs` (identity-less JOB source, transformations only) | dropped                       | CLL has no notion of a field produced by the job with no dataset source |
 
 
 For `LineageJobFacet`: extract entries by target dataset, generate a CLL facet per output dataset, attach to the corresponding output in `outputs[]`. Same lossy mapping as above.
 
-### Forward translation: lineage facets -> inputs/outputs/CLL
+### Forward translation: `LineageJobFacet` -> `event.inputs`, `event.outputs`, and `ColumnLineageDatasetFacet`
 
-When a producer emits lineage facets but the downstream consumer only understands the old model, the client automatically generates the old representation:
+When a producer emits `LineageJobFacet` and a downstream consumer only understands the legacy model (`event.inputs`, `event.outputs`, and `ColumnLineageDatasetFacet`), the client generates the legacy fields as follows:
 
-1. **Populate inputs/outputs**: Scan all entries in the lineage facet. For each target dataset, add to `outputs[]` if not present. For each source dataset in inputs, add to `inputs[]` if not present.
-2. **Generate CLL facets**: For each target dataset with a `fields` map, construct a ColumnLineageDatasetFacet.
-3. **Attach CLL to output datasets**: The generated CLL facet is attached to the corresponding OutputDataset in `outputs[]`.
+1. **Populate `event.inputs` and `event.outputs`**:
+   - For each `LineageDatasetEntry`, add its target dataset to `event.outputs` if it is not already present, and add each `LineageDatasetInput` from `entry.inputs` and `entry.fields.{col}.inputs` to `event.inputs` if it is not already present.
+   - For each `LineageJobEntry`, add its `LineageDatasetInput` sources to `event.inputs` **only** when the entry refers to the event's own job — meaning either both `namespace` and `name` are omitted, or both match `event.job.namespace` and `event.job.name`. Do not copy sources from a `LineageJobEntry` that targets another job into `event.inputs`.
+2. **Generate `ColumnLineageDatasetFacet` facets**: For each target dataset that has at least one column-level entry (`fields.{col}.inputs` containing a `LineageDatasetInput` with a `field`, or an explicitly empty `fields.{col}.inputs: []`) or a dataset-wide source (`entry.inputs` containing a `LineageDatasetInput` with a `field`), construct a `ColumnLineageDatasetFacet`. Set `_producer` from `LineageJobFacet._producer`, falling back to `event.producer`.
+3. **Attach or merge onto `OutputDataset` entries**:
+   - If the matching `OutputDataset` in `event.outputs` does not have a `columnLineage` facet, attach the generated `ColumnLineageDatasetFacet`.
+   - If it already has a `ColumnLineageDatasetFacet`, merge only missing `dataset` and `fields.{col}.inputFields` entries and keep existing facet metadata (such as `_producer`, `_schemaURL`, `transformationDescription`, and `transformationType`). Compare `InputField` entries by `(namespace, name, field, transformations)`, ignoring extension properties so producer-supplied `InputField` entries with custom properties are not duplicated.
+   - Never overwrite a `columnLineage` facet that is marked `_deleted: true` or uses a custom non-`ColumnLineageDatasetFacet` facet type.
 
-This translation is lossy — dataset-level inputs without a field, fields entries where source has no field, and dataset-to-dataset entries with no column detail cannot be represented in CLL.
+**Example — `LineageJobEntry` for the event's own job vs. another job:**
 
-### Reverse translation: inputs/outputs/CLL -> lineage facets
+Suppose event `job = (scheduler, orchestrator)` carries two `LineageJobEntry` items in `job.facets.lineage`:
 
-When a producer only emits the old model but the downstream consumer expects lineage facets:
+```json
+{
+  "entries": [
+    {
+      "type": "JOB",
+      "inputs": [{ "namespace": "db", "name": "config.runs", "type": "DATASET" }]
+    },
+    {
+      "type": "JOB",
+      "namespace": "etl",
+      "name": "daily.load",
+      "inputs": [{ "namespace": "db", "name": "staging.orders", "type": "DATASET" }]
+    }
+  ]
+}
+```
 
-1. **Output datasets with CLL**: Create a lineage entry from each CLL facet.
-2. **Output datasets without CLL**: Create a lineage entry with inputs containing ALL input datasets (the cartesian product — making implicit dataset-to-dataset inference explicit). If there are no input datasets, create the entry with `inputs: []` to state that the output has no tracked upstream dataset.
-3. **Construct the facet**: Wrap all entries in a `LineageJobFacet` on the job.
+Forward translation adds `db/config.runs` to `event.inputs` (the first entry omits `namespace` and `name`, so it refers to `scheduler/orchestrator`), and does **not** add `db/staging.orders` (the second entry describes `etl/daily.load`, not the emitting job).
 
-This translation is lossless — CLL is a strict subset of what lineage facets can express.
+This translation is lossy: dataset-level inputs without a `field`, field entries whose source has no `field`, identity-less `JOB` sources, and `LineageJobEntry` entries targeting other jobs cannot be represented in `ColumnLineageDatasetFacet` or the emitting job's legacy arrays.
+
+### Reverse translation: `event.inputs`, `event.outputs`, and `ColumnLineageDatasetFacet` -> `LineageJobFacet`
+
+When a producer emits only the legacy model and a downstream consumer expects `LineageJobFacet`, the client generates `job.facets.lineage` as follows:
+
+1. **Determine whether an output has usable column lineage**: Ignore any `columnLineage` facet that is marked `_deleted: true`, uses a custom non-`ColumnLineageDatasetFacet` facet type, is empty (`fields: {}` with no `dataset` entries), or contains only malformed references missing `namespace` or `name`. Treat such outputs as having no column lineage.
+2. **Build one `LineageDatasetEntry` per unique output dataset**:
+   - **Single unique output dataset**: When `event.outputs` contains only one unique dataset and `event.inputs` is non-empty, include all datasets from `event.inputs` in `entry.inputs` even when `ColumnLineageDatasetFacet` is present, combined with any `columnLineage.dataset` entries and `columnLineage.fields` mappings. With only one output there is no risk of creating a false Cartesian product across unrelated outputs, and input datasets missed by partial column lineage (for example, a table read by an unsupported SQL operator) keep their dataset-level link to the output. If `event.inputs` is empty and `ColumnLineageDatasetFacet` has only `fields`, omit `entry.inputs` rather than emitting `"inputs": []`.
+   - **Multiple unique output datasets**:
+     - **Outputs with usable `ColumnLineageDatasetFacet`**: Populate the entry from `columnLineage.dataset` and `columnLineage.fields` only. Do not copy `event.inputs` into `entry.inputs`, because doing so would re-introduce a Cartesian product across outputs. If `columnLineage.dataset` is absent or empty, **omit** `entry.inputs` rather than emitting `"inputs": []`, because `"inputs": []` asserts that the output has no upstream sources at all, which contradicts `entry.fields`.
+     - **Outputs without usable `ColumnLineageDatasetFacet`**: Set `entry.inputs` to all datasets in `event.inputs`. If `event.inputs` is empty, emit `"inputs": []` to state explicitly that the output has no tracked upstream dataset.
+3. **Attach `LineageJobFacet`**: Wrap the generated entries in a `LineageJobFacet` on `job.facets.lineage` with `_producer` set to `event.producer`. In `both` mode, if `ColumnLineageDatasetFacet` references input datasets that are missing from `event.inputs`, also add those datasets to `event.inputs` so running translation a second time produces the same event.
+
+**Example — single output with partial column lineage vs. multiple outputs:**
+
+- *Single output:* A job reads `raw.orders` and `raw.exchange_rates` and writes one table, `analytics.orders`. Its `ColumnLineageDatasetFacet` maps `analytics.orders.id` from `raw.orders.id`, but does not capture `raw.exchange_rates`. Reverse translation produces one `LineageDatasetEntry` for `analytics.orders` that keeps both `raw.orders` and `raw.exchange_rates` in `inputs` alongside `fields.id`.
+- *Multiple outputs:* A job reads `raw.orders` and `raw.customers` and writes `analytics.orders` (with `ColumnLineageDatasetFacet` referencing only `raw.orders.id`) and `analytics.audit_log` (without column lineage). Reverse translation creates:
+  - an entry for `analytics.orders` with `fields.id` pointing to `raw.orders.id` and **no** `inputs` property (neither `raw.customers` nor `"inputs": []`), and
+  - an entry for `analytics.audit_log` with `inputs` listing both `raw.orders` and `raw.customers`.
+
+Reverse translation is lossless for single-output events and for multi-output events with complete column lineage. On multi-output events with partial column lineage, event inputs not referenced by any `ColumnLineageDatasetFacet` remain implicit job-boundary inputs rather than being linked to every output.
 
 ### Configuration
 
@@ -310,13 +355,17 @@ openlineage.lineage.compatibility = none | legacy | modern | both
 | `both`   | Either or both     | Whichever is missing | Transition period — everything works |
 
 
-**Default during transition**: `both`.
+**Default**: Client libraries may start with `none` while the feature is being rolled out, and transition to `both` once adoption matures.
 
 ### Translation scope
 
-Translation applies to RunEvent and JobEvent only. For DatasetEvent, the LineageDatasetFacet is the primary and only representation.
+Translation applies to `RunEvent` and `JobEvent` only. On a `DatasetEvent`, `LineageDatasetFacet` is the primary and only representation.
 
-Translation is idempotent: if both representations are already present, the client does not overwrite them. Producer-provided data always takes precedence.
+Client translation MUST follow these invariants:
+- **Idempotency**: Translating an already-translated event again in the same mode produces no further changes and never overwrites producer-provided data.
+- **Deleted facets**: A `LineageJobFacet` with `_deleted: true` is neither overwritten in `modern`/`both` mode nor used as a source in `legacy`/`both` mode.
+- **Disabled facets**: When a client supports disabling facets by name, a disabled `columnLineage` facet is neither read into `LineageJobFacet` nor synthesized from it, and a disabled `lineage` facet disables translation entirely.
+- **Immutability and preservation**: Translation does not mutate the caller's event object and preserves unrelated run, job, and dataset facets (including custom facet types and custom `_schemaURL` values).
 
 ### Producer strategy
 

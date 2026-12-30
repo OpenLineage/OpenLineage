@@ -56,11 +56,15 @@ product.
 }
 ```
 
-Dataset targets may also contain a `fields` map for field-level lineage. Job
-targets and inputs make job-to-job relationships possible when there is no
-tracked dataset between the jobs. Omitting `namespace` and `name` from a
-job-typed target or input refers to the event's own job; producers should
-provide both identity fields or neither.
+Each `LineageDatasetEntry` describes a dataset written by the event and may
+include a `fields` map for field-level lineage. `LineageJobEntry` targets and
+`LineageJobInput` sources represent direct job-to-job data flow when there is
+no tracked dataset between jobs. Omitting both `namespace` and `name` on a job
+target or job input refers to the event's own job; producers should provide
+both identity fields or neither. When a `LineageJobEntry` names a different
+job (for example, an orchestrator reporting that `daily.load` reads
+`staging.orders`), those sources are inputs of that target job, not inputs of
+the event's own job.
 
 The event's `inputs` and `outputs` remain useful for carrying dataset facets,
 supporting older consumers, and describing the implicit boundary of the event's
