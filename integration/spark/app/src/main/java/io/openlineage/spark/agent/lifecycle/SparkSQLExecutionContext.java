@@ -61,6 +61,16 @@ class SparkSQLExecutionContext implements ExecutionContext {
   private Integer activeJobId;
   private AtomicBoolean finished = new AtomicBoolean(false);
 
+  /**
+   * Present when this execution corresponds to Spark materializing a {@code checkpoint()}/{@code
+   * localCheckpoint()} call rather than a user query. Such executions run under their own {@code
+   * SQLExecution} (wrapping the plan of the dataset being checkpointed), so they must not produce
+   * OpenLineage events of their own - instead, their lineage is captured and stashed in {@link
+   * io.openlineage.spark.api.CheckpointContext} to be reattached once the checkpointed RDD is read
+   * downstream.
+   */
+  private Optional<CheckpointExecution> checkpoint = Optional.empty();
+
   private SparkSQLQueryParser sqlRecorder = new SparkSQLQueryParser();
 
   public SparkSQLExecutionContext(
@@ -78,6 +88,12 @@ class SparkSQLExecutionContext implements ExecutionContext {
   public void start(SparkListenerSQLExecutionStart startEvent) {
     if (log.isDebugEnabled()) {
       log.debug("SparkListenerSQLExecutionStart - executionId: {}", startEvent.executionId());
+    }
+
+    if (checkpoint.isPresent()) {
+      log.debug(
+          "Not emitting OpenLineage events for checkpoint execution: {}", startEvent.description());
+      return;
     }
     if (!olContext.getQueryExecution().isPresent()) {
       log.info(NO_EXECUTION_INFO, olContext);
@@ -120,6 +136,10 @@ class SparkSQLExecutionContext implements ExecutionContext {
   public void end(SparkListenerSQLExecutionEnd endEvent) {
     if (log.isDebugEnabled()) {
       log.debug("SparkListenerSQLExecutionEnd - executionId: {}", endEvent.executionId());
+    }
+    if (checkpoint.isPresent()) {
+      captureCheckpointLineage(endEvent, checkpoint.get());
+      return;
     }
     olContext.setActiveJobId(activeJobId);
     if (!olContext.getQueryExecution().isPresent()) {
@@ -296,7 +316,10 @@ class SparkSQLExecutionContext implements ExecutionContext {
   public void start(SparkListenerJobStart jobStart) {
     log.debug("SparkListenerJobStart - executionId: {}", executionId);
     olContext.setActiveJobId(jobStart.jobId());
-
+    if (checkpoint.isPresent()) {
+      // the job is recorded onto the checkpoint by the listener
+      return;
+    }
     if (!olContext.getQueryExecution().isPresent()) {
       log.info(NO_EXECUTION_INFO, olContext);
       return;
@@ -339,6 +362,10 @@ class SparkSQLExecutionContext implements ExecutionContext {
     try {
       log.debug("SparkListenerJobEnd - executionId: {}", executionId);
       olContext.setActiveJobId(jobEnd.jobId());
+      if (checkpoint.isPresent()) {
+        // the job is recorded onto the checkpoint by the listener
+        return;
+      }
       if (!finished.compareAndSet(false, true)) {
         log.debug("Event already finished, returning");
         return;
@@ -416,6 +443,58 @@ class SparkSQLExecutionContext implements ExecutionContext {
 
   @Override
   public void end(SparkListenerApplicationEnd applicationEnd) {}
+
+  @Override
+  public void setCheckpointExecution(CheckpointExecution checkpoint) {
+    this.checkpoint = Optional.of(checkpoint);
+  }
+
+  @Override
+  public Optional<CheckpointExecution> getCheckpointExecution() {
+    return checkpoint;
+  }
+
+  /**
+   * Captures the input datasets and column lineage of the plan being checkpointed - while it is
+   * still available through {@link OpenLineageContext#getQueryExecution()} - and stashes it in
+   * {@link io.openlineage.spark.api.CheckpointContext} for later use by {@link
+   * io.openlineage.spark.agent.lifecycle.plan.LogicalRDDVisitor} and the column lineage collectors
+   * once the checkpointed RDD is read in a downstream query.
+   */
+  private void captureCheckpointLineage(
+      SparkListenerSQLExecutionEnd endEvent, CheckpointExecution checkpoint) {
+    Optional<Integer> rddId =
+        checkpoint.resolveRdd(olContext.getSparkContext(), olContext.getCheckpointContext());
+    if (!rddId.isPresent()) {
+      log.debug(
+          "Not capturing checkpoint lineage for executionId: {} as the checkpointed RDD can't be "
+              + "resolved (e.g. lazy non-local or failed checkpoint)",
+          endEvent.executionId());
+      return;
+    }
+    if (checkpoint.isFailed()) {
+      // the checkpoint can't be read, the lineage would only take the place of a readable one
+      log.debug(
+          "Not capturing checkpoint lineage for executionId: {} as materializing it failed",
+          endEvent.executionId());
+      return;
+    }
+    if (!olContext.getQueryExecution().isPresent()) {
+      log.debug(
+          "No query execution available to capture checkpoint lineage for executionId: {}",
+          endEvent.executionId());
+      return;
+    }
+    try {
+      runEventBuilder
+          .buildCheckpoint(endEvent, olContext.getQueryExecution().get())
+          .ifPresent(
+              lineage -> olContext.getCheckpointContext().addCheckpoint(rddId.get(), lineage));
+    } catch (RuntimeException e) {
+      log.warn(
+          "Failed to capture lineage for checkpoint executionId: {}", endEvent.executionId(), e);
+    }
+  }
 
   private OpenLineage.ParentRunFacet buildApplicationParentFacet() {
     return PlanUtils.parentRunFacet(

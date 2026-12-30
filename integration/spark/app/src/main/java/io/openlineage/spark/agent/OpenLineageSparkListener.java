@@ -19,16 +19,19 @@ import io.openlineage.client.circuitBreaker.CircuitBreakerFactory;
 import io.openlineage.client.circuitBreaker.NoOpCircuitBreaker;
 import io.openlineage.client.metrics.MicrometerProvider;
 import io.openlineage.client.utils.RuntimeUtils;
+import io.openlineage.spark.agent.lifecycle.CheckpointExecution;
 import io.openlineage.spark.agent.lifecycle.ContextFactory;
 import io.openlineage.spark.agent.lifecycle.ExecutionContext;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.agent.util.SparkVersionUtils;
+import io.openlineage.spark.api.CheckpointContext;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URISyntaxException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
@@ -52,6 +55,7 @@ import org.apache.spark.scheduler.SparkListenerEvent;
 import org.apache.spark.scheduler.SparkListenerJobEnd;
 import org.apache.spark.scheduler.SparkListenerJobStart;
 import org.apache.spark.scheduler.SparkListenerTaskEnd;
+import org.apache.spark.scheduler.SparkListenerUnpersistRDD;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.plans.logical.Command;
 import org.apache.spark.sql.execution.QueryExecution;
@@ -75,6 +79,7 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
 
   private static final String SQL_EXECUTION_ID_KEY = "spark.sql.execution.id";
   private static final String SQL_EXECUTION_ROOT_ID_KEY = "spark.sql.execution.root.id";
+  private static final int MAX_PENDING_CHECKPOINT_EXECUTIONS = 100;
 
   // These are used only in integration tests to override default factory,
   // before SparkSession creates new listener object
@@ -91,6 +96,24 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
       Collections.synchronizedMap(new HashMap<>());
   private final Map<Long, Boolean> commandChildExecutions =
       Collections.synchronizedMap(new HashMap<>());
+
+  /**
+   * Checkpoint executions whose start event was handled once their {@code QueryExecution} was gone
+   * already - when the listener falls behind and a checkpoint (e.g. a lazy one, running no job)
+   * completes before its start event is handled - so no context could be created for them. Kept
+   * until their end event, when a context is created from the end event instead. Bounded, so that
+   * entries of executions whose end event got dropped (e.g. on a listener bus overflow) don't
+   * accumulate.
+   */
+  private final Map<Long, CheckpointExecution> pendingCheckpointExecutions =
+      Collections.synchronizedMap(
+          new LinkedHashMap<Long, CheckpointExecution>() {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Long, CheckpointExecution> eldest) {
+              return size() > MAX_PENDING_CHECKPOINT_EXECUTIONS;
+            }
+          });
+
   private final Map<Integer, ExecutionContext> rddExecutionRegistry =
       Collections.synchronizedMap(new HashMap<>());
   private final JobMetricsHolder jobMetrics = JobMetricsHolder.getInstance();
@@ -140,6 +163,10 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
     registerStateGauges();
   }
 
+  void setCircuitBreakerForTests(CircuitBreaker circuitBreaker) {
+    this.circuitBreaker = circuitBreaker;
+  }
+
   @Override
   public void onOtherEvent(SparkListenerEvent event) {
     if (checkIfDisabled()) {
@@ -164,28 +191,93 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
         rootId ->
             commandChildExecutions.put(
                 startEvent.executionId(), isCommandChild(startEvent.executionId(), rootId)));
-    getSparkSQLExecutionContext(startEvent.executionId())
+    Optional<ExecutionContext> executionContext =
+        getSparkSQLExecutionContext(startEvent.executionId());
+    if (!executionContext.isPresent()) {
+      recordPendingCheckpointExecution(startEvent);
+    }
+    executionContext.ifPresent(
+        context -> {
+          // outside the circuit breaker, so that a checkpoint isn't taken for a regular execution
+          // if
+          // the breaker skips its start event
+          detectCheckpointExecution(startEvent).ifPresent(context::setCheckpointExecution);
+          jobMetricsLifecycle.registerExecution(
+              startEvent.executionId(), rootExecutionId.orElse(startEvent.executionId()));
+          meterRegistry.counter("openlineage.spark.event.sql.start").increment();
+          circuitBreaker.run(
+              () -> {
+                activeJobId.ifPresent(context::setActiveJobId);
+                context.start(startEvent);
+                return null;
+              });
+        });
+  }
+
+  /**
+   * Keeps a checkpoint execution no context could be created for, see {@link
+   * #pendingCheckpointExecutions}.
+   */
+  private void recordPendingCheckpointExecution(SparkListenerSQLExecutionStart startEvent) {
+    detectCheckpointExecution(startEvent)
         .ifPresent(
-            context -> {
-              jobMetricsLifecycle.registerExecution(
-                  startEvent.executionId(), rootExecutionId.orElse(startEvent.executionId()));
-              meterRegistry.counter("openlineage.spark.event.sql.start").increment();
-              circuitBreaker.run(
-                  () -> {
-                    activeJobId.ifPresent(context::setActiveJobId);
-                    context.start(startEvent);
-                    return null;
-                  });
+            checkpoint -> {
+              log.debug(
+                  "Checkpoint execution {} started with no query execution available, keeping it "
+                      + "until it ends",
+                  startEvent.executionId());
+              pendingCheckpointExecutions.put(startEvent.executionId(), checkpoint);
             });
+  }
+
+  /**
+   * Detects a checkpoint execution from its start event, if capturing lineage across checkpoints is
+   * enabled.
+   */
+  private Optional<CheckpointExecution> detectCheckpointExecution(
+      SparkListenerSQLExecutionStart startEvent) {
+    boolean checkpointLineageEnabled =
+        Optional.ofNullable(contextFactory)
+            .map(ContextFactory::getConfig)
+            .map(config -> config.getCheckpointConfig().getEnabled())
+            .orElse(false);
+    return checkpointLineageEnabled
+        ? CheckpointExecution.detect(startEvent.details())
+        : Optional.empty();
+  }
+
+  /**
+   * Resolves - and claims, if local - the RDD of a checkpoint execution that ended. It's done here,
+   * outside the circuit breaker and whether or not a context exists to capture the checkpoint's
+   * lineage (e.g. on Spark versions whose end events carry no {@code QueryExecution}), so that the
+   * RDD isn't resolved by the next checkpoint execution created at the same call site instead.
+   */
+  private void resolveCheckpointRdd(CheckpointExecution checkpoint, long executionId) {
+    CheckpointContext checkpointContext = contextFactory.getCheckpointContext();
+    if (checkpointContext == null) {
+      return;
+    }
+    try {
+      checkpoint.resolveRdd(asJavaOptional(activeSparkContext.apply()), checkpointContext);
+    } catch (RuntimeException e) {
+      log.warn("Failed to resolve the RDD of checkpoint executionId: {}", executionId, e);
+    }
   }
 
   /** called by the SparkListener when a spark-sql (Dataset api) execution ends */
   private void sparkSQLExecEnd(SparkListenerSQLExecutionEnd endEvent) {
     log.debug("sparkSQLExecEnd with activeJobId {}", activeJobId);
     ExecutionContext context = sparkSqlExecutionRegistry.remove(endEvent.executionId());
+    CheckpointExecution pendingCheckpoint =
+        pendingCheckpointExecutions.remove(endEvent.executionId());
     Optional<Boolean> commandChildExecution =
         Optional.ofNullable(commandChildExecutions.get(endEvent.executionId()));
     meterRegistry.counter("openlineage.spark.event.sql.end").increment();
+    CheckpointExecution checkpoint =
+        context != null ? context.getCheckpointExecution().orElse(null) : pendingCheckpoint;
+    if (checkpoint != null) {
+      resolveCheckpointRdd(checkpoint, endEvent.executionId());
+    }
     try {
       if (context != null) {
         commandChildExecution.ifPresent(context::setCommandChildExecution);
@@ -201,6 +293,9 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
             .ifPresent(
                 c -> {
                   commandChildExecution.ifPresent(c::setCommandChildExecution);
+                  if (pendingCheckpoint != null) {
+                    c.setCheckpointExecution(pendingCheckpoint);
+                  }
                   circuitBreaker.run(
                       () -> {
                         activeJobId.ifPresent(c::setActiveJobId);
@@ -254,6 +349,12 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
         executionId
             .map(id -> getExecutionContext(jobStart.jobId(), id))
             .orElseGet(() -> getExecutionContext(jobStart.jobId()));
+    // outside the circuit breaker, so that the checkpoint's jobs are tracked even if it skips some
+    Optional<CheckpointExecution> checkpoint =
+        executionContext.isPresent()
+            ? executionContext.flatMap(ExecutionContext::getCheckpointExecution)
+            : executionId.map(pendingCheckpointExecutions::get);
+    checkpoint.ifPresent(c -> c.recordJobStart(jobStart));
     executionContext.ifPresent(
         context -> {
           executionId.ifPresent(
@@ -324,19 +425,42 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
     log.debug("onJobEnd called [{}].", jobEnd);
     meterRegistry.counter("openlineage.spark.event.job.end").increment();
     try {
-      circuitBreaker.run(
-          () -> {
-            if (context != null) {
+      // outside the circuit breaker, so that a failed checkpoint isn't taken for a successful one
+      if (context != null) {
+        context.getCheckpointExecution().ifPresent(checkpoint -> checkpoint.recordJobEnd(jobEnd));
+      } else {
+        synchronized (pendingCheckpointExecutions) {
+          pendingCheckpointExecutions
+              .values()
+              .forEach(checkpoint -> checkpoint.recordJobEnd(jobEnd));
+        }
+      }
+      if (context != null) {
+        circuitBreaker.run(
+            () -> {
               context.end(jobEnd);
-            }
-            return null;
-          });
+              return null;
+            });
+      }
     } finally {
       if (context != null) {
         context.evictJob(jobEnd.jobId());
       }
       jobMetricsLifecycle.completeJob(jobEnd.jobId());
     }
+  }
+
+  /**
+   * Locally checkpointed RDDs are persisted, so they get unpersisted - either explicitly or by
+   * Spark's {@code ContextCleaner} once the RDD is garbage collected - after which the checkpoint
+   * can't be read anymore and the lineage captured for it can be dropped.
+   */
+  @Override
+  public void onUnpersistRDD(SparkListenerUnpersistRDD unpersistRDD) {
+    if (checkIfDisabled() || contextFactory == null) {
+      return;
+    }
+    contextFactory.getCheckpointContext().removeRdd(unpersistRDD.rddId());
   }
 
   @Override
@@ -386,6 +510,10 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
     executionContexts().forEach(ExecutionContext::clearRetainedState);
     sparkSqlExecutionRegistry.clear();
     commandChildExecutions.clear();
+    pendingCheckpointExecutions.clear();
+    Optional.ofNullable(contextFactory)
+        .map(ContextFactory::getCheckpointContext)
+        .ifPresent(CheckpointContext::clear);
     rddExecutionRegistry.clear();
     jobMetricsLifecycle.cleanUpAll();
   }
