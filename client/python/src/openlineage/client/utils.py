@@ -111,7 +111,9 @@ def config_value_to_str(value: Any) -> str:
         return json.dumps(value)
     if isinstance(value, date):  # YAML turns unquoted dates and timestamps into these
         return value.isoformat()
-    msg = f"Expected a string, boolean or number, got {type(value).__name__}: {value!r}"
+    # Name only the type: the value can be a secret, such as an API key given
+    # as a dict, and must not end up in an error message or log.
+    msg = f"Expected a string, boolean, number or date, got {type(value).__name__}"
     raise TypeError(msg)
 
 

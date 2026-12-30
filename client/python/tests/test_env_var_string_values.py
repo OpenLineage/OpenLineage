@@ -626,6 +626,28 @@ def test_non_scalar_optional_value_is_skipped_with_warning(value: Any, caplog: A
 
 
 @pytest.mark.parametrize(
+    "conf",
+    [
+        {"type": "regex", "regex": ["private.*"]},
+        {"type": "exact", "match": ["private"]},
+        {"type": ["exact"], "match": "private"},
+        {"type": "exact", "match": {"name": "s3cret"}},
+    ],
+)
+def test_invalid_filter_value_raises_instead_of_dropping_filter(conf: dict[str, Any]) -> None:
+    # A filter with an invalid value type must not be silently dropped:
+    # events it was meant to exclude would be sent. Unlike an optional
+    # facet setting, this raises, and the value is not in the message.
+    with pytest.raises(TypeError) as excinfo:
+        OpenLineageConfig.from_dict({"filters": [conf]})
+    assert "s3cret" not in str(excinfo.value)
+    assert "private" not in str(excinfo.value)
+    # Client construction fails too, rather than running without the filter.
+    with pytest.raises(ValueError, match="Failed to parse OpenLineage config"):
+        OpenLineageClient(config={"transport": {"type": "console"}, "filters": [conf]})
+
+
+@pytest.mark.parametrize(
     ("conf", "missing"),
     [
         (FilterConfig(type="exact"), "match"),
