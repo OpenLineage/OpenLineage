@@ -1871,6 +1871,9 @@ All fields can be provided explicitly, or omitted to let the client auto-detect 
 | `version` | string | Commit SHA. Auto-detected from `HEAD` if omitted. |
 | `branch` | string | Branch name. Auto-detected from `HEAD` if omitted. Returns `None` in detached HEAD state. |
 | `tag` | string | Tag name. Auto-detected from `refs/tags/` and `packed-refs` if omitted. |
+| `pull_request_number` | string | Pull request number the code was built from, if any. |
+
+In YAML, put quotes around values that look like numbers, for example `version: "1.10"`, so they are kept as written.
 
 :::note
 - Only `RunEvent` events receive the facet — `JobEvent` and `DatasetEvent` are unaffected.

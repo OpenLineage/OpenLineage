@@ -11,6 +11,7 @@ file paths, ...) must still end up with the text that was written, while non-str
 from __future__ import annotations
 
 import copy
+import datetime
 import json
 import logging
 import os
@@ -20,7 +21,8 @@ from unittest.mock import patch
 
 import pytest
 from openlineage.client import event_v2
-from openlineage.client.client import OpenLineageClient
+from openlineage.client.client import OpenLineageClient, OpenLineageConfig
+from openlineage.client.filter import FilterConfig, create_filter
 from openlineage.client.serde import Serde
 from openlineage.client.tags import TagsConfig
 from openlineage.client.transport.composite import CompositeTransport
@@ -516,3 +518,157 @@ def test_config_value_to_str() -> None:
 
 def test_file_config_from_dict_converts_path() -> None:
     assert FileConfig.from_dict({"log_file_path": 20261005}).log_file_path == "20261005"
+
+
+def test_source_code_location_scalars_become_strings() -> None:
+    config = OpenLineageConfig.from_dict(
+        {
+            "facets": {
+                "source_code_location": {
+                    "disabled": False,
+                    "repo_url": "https://example.com/repo",
+                    "version": 1.0,
+                    "tag": 2024,
+                    "branch": True,
+                    "pull_request_number": 456,
+                }
+            }
+        }
+    )
+    scl = config.facets.source_code_location
+    assert scl.repo_url == "https://example.com/repo"
+    assert scl.version == "1.0"
+    assert scl.tag == "2024"
+    assert scl.branch == "true"
+    assert scl.pull_request_number == "456"
+
+
+def test_source_code_location_scalars_from_env_keep_text() -> None:
+    client = _client_from_env(
+        {
+            "OPENLINEAGE__FACETS__SOURCE_CODE_LOCATION__DISABLED": "false",
+            "OPENLINEAGE__FACETS__SOURCE_CODE_LOCATION__VERSION": "1.10",
+            "OPENLINEAGE__FACETS__SOURCE_CODE_LOCATION__PULL_REQUEST_NUMBER": "456",
+        }
+    )
+    scl = client.config.facets.source_code_location
+    assert scl.version == "1.10"
+    assert scl.pull_request_number == "456"
+
+
+def test_filter_scalars_become_strings() -> None:
+    config = OpenLineageConfig.from_dict(
+        {
+            "filters": [
+                {"type": "exact", "match": 42},
+                {"type": "exact", "match": 0},
+                {"type": "regex", "regex": 42},
+            ]
+        }
+    )
+    assert [f.match for f in config.filters] == ["42", "0", None]
+    assert config.filters[2].regex == "42"
+    exact = create_filter(config.filters[0])
+    assert exact is not None
+    event = event_v2.RunEvent(
+        eventType=event_v2.RunState.COMPLETE,
+        eventTime="2026-10-05T00:00:00+00:00",
+        run=event_v2.Run(runId="0199b2c6-7b4b-7d6e-9a5e-1f2c3d4e5f60"),
+        job=event_v2.Job(namespace="ns", name="42"),
+    )
+    assert exact.filter_event(event) is None
+    zero = create_filter(config.filters[1])
+    assert zero is not None
+    assert (
+        zero.filter_event(
+            event_v2.RunEvent(
+                eventType=event_v2.RunState.COMPLETE,
+                eventTime="2026-10-05T00:00:00+00:00",
+                run=event_v2.Run(runId="0199b2c6-7b4b-7d6e-9a5e-1f2c3d4e5f60"),
+                job=event_v2.Job(namespace="ns", name="0"),
+            )
+        )
+        is None
+    )
+    assert create_filter(config.filters[2]) is not None
+    assert OpenLineageConfig.from_dict({"filters": [{"type": 42}]}).filters[0].type == "42"
+
+
+def test_unquoted_yaml_date_becomes_text() -> None:
+    # YAML parses an unquoted `tag: 2024-01-01` into a date; it worked on
+    # main and must keep working, as must a date filter match
+    config = OpenLineageConfig.from_dict(
+        {
+            "facets": {"source_code_location": {"tag": datetime.date(2024, 1, 1)}},
+            "filters": [{"type": "exact", "match": datetime.date(2024, 1, 1)}],
+        }
+    )
+    assert config.facets.source_code_location.tag == "2024-01-01"
+    assert config.filters[0].match == "2024-01-01"
+    assert config_value_to_str(datetime.datetime(2024, 1, 1, 12, 30)) == "2024-01-01T12:30:00"
+
+
+@pytest.mark.parametrize("value", [["a"], {"a": "s3cret"}])
+def test_non_scalar_optional_value_is_skipped_with_warning(value: Any, caplog: Any) -> None:
+    with caplog.at_level(logging.WARNING, logger="openlineage.client.utils"):
+        config = OpenLineageConfig.from_dict({"facets": {"source_code_location": {"tag": value}}})
+    assert config.facets.source_code_location.tag is None
+    assert "Ignoring invalid config value" in caplog.text
+    assert "s3cret" not in caplog.text
+    # the client is still created with such a value
+    client = OpenLineageClient(
+        config={
+            "transport": {"type": "console"},
+            "facets": {"source_code_location": {"tag": ["a"]}},
+        }
+    )
+    assert client.config.facets.source_code_location.tag is None
+
+
+@pytest.mark.parametrize(
+    "conf",
+    [
+        {"type": "regex", "regex": ["private.*"]},
+        {"type": "exact", "match": ["private"]},
+        {"type": ["exact"], "match": "private"},
+        {"type": "exact", "match": {"name": "s3cret"}},
+    ],
+)
+def test_invalid_filter_value_raises_instead_of_dropping_filter(conf: dict[str, Any]) -> None:
+    # A filter with an invalid value type must not be silently dropped:
+    # events it was meant to exclude would be sent. Unlike an optional
+    # facet setting, this raises, and the value is not in the message.
+    with pytest.raises(TypeError) as excinfo:
+        OpenLineageConfig.from_dict({"filters": [conf]})
+    assert "s3cret" not in str(excinfo.value)
+    assert "private" not in str(excinfo.value)
+    # Client construction fails too, rather than running without the filter.
+    with pytest.raises(ValueError, match="Failed to parse OpenLineage config"):
+        OpenLineageClient(config={"transport": {"type": "console"}, "filters": [conf]})
+
+
+@pytest.mark.parametrize("value", [["s3cret"], {"name": "s3cret"}])
+def test_invalid_kafka_message_key_raises_instead_of_dropping_key(value: Any) -> None:
+    # Warn-and-skip is only for descriptive facet settings. Dropping a
+    # messageKey would silently change Kafka keying, so it raises like a
+    # filter value, without naming the value.
+    with pytest.raises(TypeError) as excinfo:
+        KafkaConfig.from_dict({"config": {}, "topic": "events", "messageKey": value})
+    assert "s3cret" not in str(excinfo.value)
+    assert KafkaConfig.from_dict({"config": {}, "topic": "events"}).messageKey is None
+
+
+@pytest.mark.parametrize(
+    ("conf", "missing"),
+    [
+        (FilterConfig(type="exact"), "match"),
+        (FilterConfig(type="exact", match=""), "match"),
+        (FilterConfig(type="regex"), "regex"),
+        (FilterConfig(type="regex", regex=""), "regex"),
+    ],
+)
+def test_filter_without_value_logs_missing_value(conf: FilterConfig, missing: str, caplog: Any) -> None:
+    with caplog.at_level(logging.WARNING, logger="openlineage.client.filter"):
+        assert create_filter(conf) is None
+    assert f"must have a `{missing}` value" in caplog.text
+    assert "Unsupported" not in caplog.text

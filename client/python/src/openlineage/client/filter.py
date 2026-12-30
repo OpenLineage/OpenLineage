@@ -8,6 +8,7 @@ import warnings
 
 import attr
 from openlineage.client.event_v2 import RunEvent as RunEvent_v2
+from openlineage.client.utils import strict_optional_config_value_to_str
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
@@ -17,11 +18,13 @@ log = logging.getLogger(__name__)
 RunEventType = RunEvent | RunEvent_v2
 
 
+# Strict converter, unlike optional facet settings: dropping a filter with
+# an invalid value would silently send events it was configured to exclude.
 @attr.define
 class FilterConfig:
-    type: str | None = None
-    match: str | None = None
-    regex: str | None = None
+    type: str | None = attr.field(default=None, converter=strict_optional_config_value_to_str)
+    match: str | None = attr.field(default=None, converter=strict_optional_config_value_to_str)
+    regex: str | None = attr.field(default=None, converter=strict_optional_config_value_to_str)
 
 
 class Filter:
@@ -54,10 +57,16 @@ def create_filter(conf: FilterConfig) -> Filter | None:
     if not conf.type:
         log.warning("OpenLineage filter config must have a `type`.")
         return None
-    if conf.type == "exact" and conf.match:
+    if conf.type == "exact":
+        if not conf.match:
+            log.warning("OpenLineage filter of type `exact` must have a `match` value.")
+            return None
         log.debug("Creating ExactMatchFilter with match='%s'", conf.match)
         return ExactMatchFilter(match=conf.match)
-    if conf.type == "regex" and conf.regex:
+    if conf.type == "regex":
+        if not conf.regex:
+            log.warning("OpenLineage filter of type `regex` must have a `regex` value.")
+            return None
         log.debug("Creating RegexFilter with regex='%s'", conf.regex)
         return RegexFilter(regex=conf.regex)
     log.warning("Unsupported OpenLineage filter type: `%s`", conf.type)

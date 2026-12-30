@@ -7,6 +7,7 @@ import json
 import logging
 import sys
 from collections import OrderedDict
+from datetime import date
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 import attr
@@ -94,7 +95,9 @@ def config_value_to_str(value: Any) -> str:
     Booleans become ``"true"``/``"false"`` and numbers their JSON text, which matches what
     was written in the environment variable, the YAML file, and what the Java client emits.
     Numbers decoded from environment variables whose JSON text differs from what was written
-    (:class:`EnvFloat`, :class:`EnvInt`) return the text as written.
+    (:class:`EnvFloat`, :class:`EnvInt`) return the text as written. Dates and datetimes,
+    which YAML produces for unquoted values such as ``tag: 2024-01-01``, become their ISO
+    format text.
 
     Raises:
         TypeError: for ``None`` and non-scalar values (dicts, lists, objects); callers decide
@@ -106,13 +109,46 @@ def config_value_to_str(value: Any) -> str:
         return value.text
     if isinstance(value, (bool, int, float)):
         return json.dumps(value)
-    msg = f"Expected a string, boolean or number, got {type(value).__name__}: {value!r}"
+    if isinstance(value, date):  # YAML turns unquoted dates and timestamps into these
+        return value.isoformat()
+    # Name only the type: the value can be a secret, such as an API key given
+    # as a dict, and must not end up in an error message or log.
+    msg = f"Expected a string, boolean, number or date, got {type(value).__name__}"
     raise TypeError(msg)
 
 
-def optional_config_value_to_str(value: Any) -> str | None:
-    """Like :func:`config_value_to_str`, but passes ``None`` through."""
+def strict_optional_config_value_to_str(value: Any) -> str | None:
+    """Like :func:`config_value_to_str`, but passes ``None`` through.
+
+    Use this for optional settings where dropping an invalid value would
+    change behaviour, such as a filter or a Kafka ``messageKey``: the
+    ``TypeError`` fails config load instead of silently running without
+    the setting. Only an absent value is ``None``.
+    """
     return None if value is None else config_value_to_str(value)
+
+
+def optional_config_value_to_str(value: Any) -> str | None:
+    """Like :func:`config_value_to_str`, but passes ``None`` through.
+
+    A value that cannot be read as text, such as a list or dict, is skipped
+    with a warning instead of raising, so a bad config value cannot stop the
+    client from being created. The value itself is not logged. Use this
+    only for descriptive settings, such as ``sourceCodeLocation`` fields,
+    where dropping the value loses metadata and nothing else; settings
+    that change whether or where events are sent use
+    :func:`strict_optional_config_value_to_str`.
+    """
+    if value is None:
+        return None
+    try:
+        return config_value_to_str(value)
+    except TypeError:
+        log.warning(
+            "Ignoring invalid config value of type %s: expected a string, boolean, number or date.",
+            type(value).__name__,
+        )
+        return None
 
 
 def config_values_to_str(values: dict[Any, Any] | None) -> dict[Any, Any]:
