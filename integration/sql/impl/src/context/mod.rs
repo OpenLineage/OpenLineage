@@ -571,12 +571,13 @@ impl<'a> Context<'a> {
     fn expand_ancestors(ancestor: ColumnMeta, old: &ContextFrame) -> Vec<ColumnMeta> {
         let mut result = Vec::new();
         let mut stack = vec![ancestor];
-        let mut max_iter = 40;
+        // Columns that read each other (a recursive CTE) form a cycle, so
+        // each column is followed once.
+        let mut visited = HashSet::new();
 
         while let Some(current) = stack.pop() {
-            max_iter -= 1;
-            if max_iter <= 0 {
-                break;
+            if !visited.insert(current.clone()) {
+                continue;
             }
 
             let column_ancestors = old

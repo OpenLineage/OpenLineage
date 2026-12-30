@@ -217,3 +217,17 @@ fn test_union_by_name_keeps_quoted_names_that_differ_in_case_apart() {
         vec!["X <- X@c", "x <- x@b", "y <- y@b, y@c"]
     );
 }
+
+#[test]
+fn test_recursive_cte_columns_that_feed_each_other_give_a_stable_lineage() {
+    // `a` and `b` of the recursive arm read each other, so their ancestry
+    // is a cycle. Both columns end up with both sources on every run.
+    let sql = "WITH RECURSIVE r AS (\
+                 SELECT x AS a, y AS b FROM s \
+                 UNION ALL \
+                 SELECT r.b, r.a + r.b FROM r\
+               ) SELECT r.a, r.b FROM r";
+    for _ in 0..20 {
+        assert_eq!(lineage_lines(sql), vec!["a <- x@s, y@s", "b <- x@s, y@s"]);
+    }
+}
