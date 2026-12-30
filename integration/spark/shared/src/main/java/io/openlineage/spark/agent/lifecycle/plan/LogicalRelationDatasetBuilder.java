@@ -70,7 +70,7 @@ import org.apache.spark.sql.sources.BaseRelation;
 public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
     extends AbstractQueryPlanDatasetBuilder<SparkListenerEvent, LogicalRelation, D> {
 
-  private final DatasetFactory<D> datasetFactory;
+  protected final DatasetFactory<D> datasetFactory;
 
   public LogicalRelationDatasetBuilder(
       OpenLineageContext context, DatasetFactory<D> datasetFactory, boolean searchDependencies) {
@@ -95,7 +95,7 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
             || ((LogicalRelation) x).catalogTable().isDefined());
   }
 
-  private boolean isSingleNodeLogicalPlan(LogicalPlan x) {
+  protected boolean isSingleNodeLogicalPlan(LogicalPlan x) {
     return context
             .getQueryExecution()
             .map(qe -> qe.optimizedPlan())
@@ -128,7 +128,12 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
             + logRel);
   }
 
-  private List<D> handleCatalogTable(LogicalRelation logRel) {
+  protected List<D> handleCatalogTable(LogicalRelation logRel) {
+    return handleCatalogTable(logRel, datasetFactory.sparkDatasetBuilder());
+  }
+
+  protected List<D> handleCatalogTable(
+      LogicalRelation logRel, SparkDatasetBuilder<D> sparkBuilder) {
     if (!context.getSparkSession().isPresent()) {
       return Collections.emptyList();
     }
@@ -138,8 +143,7 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
     DatasetIdentifier di =
         PathUtils.fromCatalogTable(catalogTable, context.getSparkSession().get());
 
-    SparkDatasetBuilder<D> sparkBuilder =
-        datasetFactory.sparkDatasetBuilder().dataset(di).schema(logRel.schema());
+    sparkBuilder.dataset(di).schema(logRel.schema());
     DatasetCompositeFacetsBuilder datasetFacetsBuilder = sparkBuilder.getInner();
 
     if (!isFacetDisabled(context, "inputStatistics")) {
@@ -158,10 +162,7 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
               });
       if (catalogTable.stats() == null || catalogTable.stats().isEmpty()) {
         Optional.ofNullable(logRel.relation())
-            .filter(
-                relation ->
-                    !(relation instanceof HadoopFsRelation)
-                        || ((HadoopFsRelation) relation).location() instanceof InMemoryFileIndex)
+            .filter(this::canReadRelationSize)
             .map(BaseRelation::sizeInBytes)
             .ifPresent(
                 size -> {
@@ -181,6 +182,16 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
 
     addCatalogAndStorageFacets(catalogTable, datasetFacetsBuilder);
     return Collections.singletonList(sparkBuilder.build());
+  }
+
+  /**
+   * Whether {@link BaseRelation#sizeInBytes()} can be called on the listener bus. Dynamic file
+   * indexes (notably Delta's) list files or run Spark jobs to compute it, so only relations backed
+   * by an {@link InMemoryFileIndex}, or not file based at all, are asked.
+   */
+  protected boolean canReadRelationSize(BaseRelation relation) {
+    return !(relation instanceof HadoopFsRelation)
+        || ((HadoopFsRelation) relation).location() instanceof InMemoryFileIndex;
   }
 
   private List<D> handleHadoopFsRelation(LogicalRelation x) {
