@@ -58,6 +58,8 @@ public class InputFieldsCollector {
   private static final Pattern WILDCARD_PROJECTION =
       Pattern.compile("(?is)(?:\\bselect\\s+(?:distinct\\s+|all\\s+)?|,\\s*)(?:[\\w$]+\\.)?\\*");
   private static final Pattern JOIN = Pattern.compile("(?is)\\bjoin\\b");
+  private static final char OPEN_PAREN = '(';
+  private static final char CLOSE_PAREN = ')';
 
   public static void collect(ColumnLevelLineageContext context, LogicalPlan plan) {
     discoverInputsFromNode(context, plan);
@@ -165,9 +167,9 @@ public class InputFieldsCollector {
     int depth = 0;
     for (int i = 0; i < sql.length(); i++) {
       char c = sql.charAt(i);
-      if (c == '(') {
+      if (c == OPEN_PAREN) {
         depth++;
-      } else if (c == ')' && depth > 0) {
+      } else if (c == CLOSE_PAREN && depth > 0) {
         depth--;
       } else if (depth == 0) {
         result.append(c);
