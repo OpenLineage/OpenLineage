@@ -85,6 +85,11 @@ def test_parse_single_arg_grouped_short_flags():
     assert parse_single_arg(["dbt", "run", "-qt", "prod"], ["-t", "--target"]) == "prod"
     assert parse_single_arg(["dbt", "run", "-dxftprod"], ["-t", "--target"]) == "prod"
     assert parse_single_arg(["dbt", "run", "--target", "dev", "-qtprod"], ["-t", "--target"]) == "prod"
+    # Grouped, the rest after t is the value as written, leading = included,
+    # matching dbt (click): -qt=prod targets "=prod", unlike direct -t=prod.
+    assert parse_single_arg(["dbt", "run", "-qt=prod"], ["-t", "--target"]) == "=prod"
+    assert parse_single_arg(["dbt", "run", "-dxft=prod"], ["-t", "--target"]) == "=prod"
+    assert parse_single_arg(["dbt", "run", "-t=prod"], ["-t", "--target"]) == "prod"
 
 
 def test_parse_single_arg_other_option_value_not_attached_target():

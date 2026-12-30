@@ -88,8 +88,18 @@ def parse_single_arg(args, keys: list[str], default=None) -> str | None:
             continue
         if "-t" in keys:
             # Grouped short flags, e.g. -qtprod for -q -t prod. Only dbt's
-            # short on/off flags (q, d, x, f) can precede the t.
-            arg = re.sub(r"^-[qdxf]+(?=t)", "-", arg)
+            # short on/off flags (q, d, x, f) can precede the t. The rest
+            # after the t is the value as written, so -qt=prod reads
+            # "=prod" like dbt (click), unlike the direct form -t=prod.
+            grouped = re.match(r"^-[qdxf]+t([\s\S]*)$", arg)
+            if grouped:
+                if grouped.group(1):
+                    result = grouped.group(1)
+                elif i + 1 < len(args):
+                    result = args[i + 1]
+                    i += 1
+                i += 1
+                continue
         for key in keys:
             if arg == key:
                 if i + 1 < len(args):
