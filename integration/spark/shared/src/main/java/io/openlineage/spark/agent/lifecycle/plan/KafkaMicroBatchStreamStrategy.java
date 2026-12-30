@@ -6,6 +6,7 @@
 package io.openlineage.spark.agent.lifecycle.plan;
 
 import io.openlineage.client.OpenLineage.InputDataset;
+import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.api.DatasetFactory;
 import java.util.ArrayList;
@@ -36,18 +37,44 @@ public final class KafkaMicroBatchStreamStrategy extends StreamStrategy {
     super(inputDatasetDatasetFactory, schema, stream, offsetOption);
   }
 
+  /** For identifier-only use, e.g. column lineage; getInputDatasets needs the factory. */
+  public KafkaMicroBatchStreamStrategy(
+      StructType schema, SparkDataStream stream, Optional<Offset> offsetOption) {
+    super(null, schema, stream, offsetOption);
+  }
+
   @Override
   public List<InputDataset> getInputDatasets() {
+    List<InputDataset> datasets = new ArrayList<>();
+    for (DatasetIdentifier identifier : getDatasetIdentifiers()) {
+      datasets.add(
+          datasetFactory
+              .sparkDatasetBuilder()
+              .dataset(identifier.getName(), identifier.getNamespace())
+              .schema(schema)
+              .build());
+    }
+    return datasets;
+  }
+
+  /** Identifiers of the subscribed topics, for column lineage input registration. */
+  public List<DatasetIdentifier> getDatasetIdentifiers() {
     Optional<String> bootstrapServersOpt = getBootstrapServers();
     Set<String> topics = getTopics();
 
     if (!bootstrapServersOpt.isPresent() || topics.isEmpty()) {
       log.warn(
-          "Could not generate an input dataset because bootstrapServers need to be present and at least one topic must exist");
+          "Could not generate an input dataset because bootstrapServers need to be present and at"
+              + " least one topic must exist");
       return Collections.emptyList();
     }
 
-    return generateInputDatasets(bootstrapServersOpt, topics);
+    String namespace = KafkaBootstrapServerResolver.resolve(bootstrapServersOpt);
+    List<DatasetIdentifier> identifiers = new ArrayList<>();
+    for (String topic : topics) {
+      identifiers.add(new DatasetIdentifier(topic, namespace));
+    }
+    return identifiers;
   }
 
   private Optional<String> getBootstrapServers() {
@@ -75,19 +102,6 @@ public final class KafkaMicroBatchStreamStrategy extends StreamStrategy {
     } else {
       return Collections.emptySet();
     }
-  }
-
-  private List<InputDataset> generateInputDatasets(
-      Optional<String> bootstrapServers, Collection<String> topics) {
-    String namespace = KafkaBootstrapServerResolver.resolve(bootstrapServers);
-
-    List<InputDataset> datasets = new ArrayList<>();
-    for (String topic : topics) {
-      InputDataset dataset =
-          datasetFactory.sparkDatasetBuilder().dataset(topic, namespace).schema(schema).build();
-      datasets.add(dataset);
-    }
-    return datasets;
   }
 
   private <T> Optional<T> tryReadField(Object target, String fieldName) {
