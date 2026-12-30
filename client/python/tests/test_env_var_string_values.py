@@ -647,6 +647,17 @@ def test_invalid_filter_value_raises_instead_of_dropping_filter(conf: dict[str, 
         OpenLineageClient(config={"transport": {"type": "console"}, "filters": [conf]})
 
 
+@pytest.mark.parametrize("value", [["s3cret"], {"name": "s3cret"}])
+def test_invalid_kafka_message_key_raises_instead_of_dropping_key(value: Any) -> None:
+    # Warn-and-skip is only for descriptive facet settings. Dropping a
+    # messageKey would silently change Kafka keying, so it raises like a
+    # filter value, without naming the value.
+    with pytest.raises(TypeError) as excinfo:
+        KafkaConfig.from_dict({"config": {}, "topic": "events", "messageKey": value})
+    assert "s3cret" not in str(excinfo.value)
+    assert KafkaConfig.from_dict({"config": {}, "topic": "events"}).messageKey is None
+
+
 @pytest.mark.parametrize(
     ("conf", "missing"),
     [

@@ -117,12 +117,27 @@ def config_value_to_str(value: Any) -> str:
     raise TypeError(msg)
 
 
+def strict_optional_config_value_to_str(value: Any) -> str | None:
+    """Like :func:`config_value_to_str`, but passes ``None`` through.
+
+    Use this for optional settings where dropping an invalid value would
+    change behaviour, such as a filter or a Kafka ``messageKey``: the
+    ``TypeError`` fails config load instead of silently running without
+    the setting. Only an absent value is ``None``.
+    """
+    return None if value is None else config_value_to_str(value)
+
+
 def optional_config_value_to_str(value: Any) -> str | None:
     """Like :func:`config_value_to_str`, but passes ``None`` through.
 
     A value that cannot be read as text, such as a list or dict, is skipped
     with a warning instead of raising, so a bad config value cannot stop the
-    client from being created. The value itself is not logged.
+    client from being created. The value itself is not logged. Use this
+    only for descriptive settings, such as ``sourceCodeLocation`` fields,
+    where dropping the value loses metadata and nothing else; settings
+    that change whether or where events are sent use
+    :func:`strict_optional_config_value_to_str`.
     """
     if value is None:
         return None

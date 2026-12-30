@@ -14,7 +14,7 @@ from openlineage.client.transport.transport import Config, Transport
 from openlineage.client.utils import (
     config_value_to_str,
     get_only_specified_fields,
-    optional_config_value_to_str,
+    strict_optional_config_value_to_str,
 )
 from packaging.version import Version
 
@@ -38,7 +38,7 @@ class KafkaConfig(Config):
     topic: str = attr.field(converter=config_value_to_str)
 
     # Explicit key for Kafka producer
-    messageKey: str | None = attr.field(default=None, converter=optional_config_value_to_str)  # noqa: N815
+    messageKey: str | None = attr.field(default=None, converter=strict_optional_config_value_to_str)  # noqa: N815
 
     # Set to true if Kafka should flush after each event. The process that emits can be killed in
     # some cases - for example in Airflow integration, so flushing is desirable there.

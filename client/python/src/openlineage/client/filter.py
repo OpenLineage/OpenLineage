@@ -8,7 +8,7 @@ import warnings
 
 import attr
 from openlineage.client.event_v2 import RunEvent as RunEvent_v2
-from openlineage.client.utils import config_value_to_str
+from openlineage.client.utils import strict_optional_config_value_to_str
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
@@ -18,20 +18,13 @@ log = logging.getLogger(__name__)
 RunEventType = RunEvent | RunEvent_v2
 
 
-def _filter_value_to_str(value: object) -> str | None:
-    # Unlike optional facet settings, an invalid filter value raises instead
-    # of being skipped with a warning: dropping the filter would silently
-    # send events it was configured to exclude. Only an absent value is None.
-    if value is None:
-        return None
-    return config_value_to_str(value)
-
-
+# Strict converter, unlike optional facet settings: dropping a filter with
+# an invalid value would silently send events it was configured to exclude.
 @attr.define
 class FilterConfig:
-    type: str | None = attr.field(default=None, converter=_filter_value_to_str)
-    match: str | None = attr.field(default=None, converter=_filter_value_to_str)
-    regex: str | None = attr.field(default=None, converter=_filter_value_to_str)
+    type: str | None = attr.field(default=None, converter=strict_optional_config_value_to_str)
+    match: str | None = attr.field(default=None, converter=strict_optional_config_value_to_str)
+    regex: str | None = attr.field(default=None, converter=strict_optional_config_value_to_str)
 
 
 class Filter:
