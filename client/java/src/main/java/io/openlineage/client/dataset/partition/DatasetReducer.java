@@ -16,7 +16,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
-import java.util.ListIterator;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -70,9 +69,11 @@ public class DatasetReducer {
         .map(
             r -> {
               InputDataset source = (InputDataset) r.getDataset();
+              boolean generatedSubset =
+                  !r.isContainsWholeDataset() && !r.getNonTrimmedNames().isEmpty();
               InputDatasetInputFacetsBuilder facetsBuilder =
-                  FacetUtils.toBuilder(openLineage, source.getInputFacets());
-              if (!r.getNonTrimmedNames().isEmpty()) {
+                  FacetUtils.toBuilder(openLineage, source.getInputFacets(), generatedSubset);
+              if (generatedSubset) {
                 facetsBuilder.subset(
                     openLineage
                         .newInputSubsetInputDatasetFacetBuilder()
@@ -119,7 +120,7 @@ public class DatasetReducer {
               OutputDataset source = (OutputDataset) r.getDataset();
               OutputDatasetOutputFacetsBuilder facetsBuilder =
                   FacetUtils.toBuilder(openLineage, source.getOutputFacets());
-              if (!r.getNonTrimmedNames().isEmpty()) {
+              if (!r.isContainsWholeDataset() && !r.getNonTrimmedNames().isEmpty()) {
                 facetsBuilder.put(
                     "subset",
                     openLineage
@@ -148,7 +149,7 @@ public class DatasetReducer {
             .map(d -> ReducedDataset.of(datasetConfig, d))
             .collect(
                 Collectors.toMap(
-                    ReducedDataset::getTrimmedDatasetName,
+                    r -> r.getDataset().getNamespace() + "\0" + r.getTrimmedDatasetName(),
                     d -> new ArrayList<>(Collections.singleton(d)),
                     (l1, l2) -> {
                       l1.addAll(l2);
@@ -161,20 +162,16 @@ public class DatasetReducer {
     // one with each other
     List<ReducedDataset> reducedDatasets = new ArrayList<>();
     for (List<ReducedDataset> sameNameList : toReduce.values()) {
-      Boolean reducedSomething = true;
-
-      // repeat as long as we reduce something
-      while (reducedSomething) {
-        reducedSomething = false;
-        ListIterator<ReducedDataset> iterator = sameNameList.listIterator();
-        while (iterator.hasNext()) {
-          ReducedDataset r1 = iterator.next();
-          while (iterator.hasNext()) {
-            ReducedDataset r2 = iterator.next();
-            if (r1.reduce(r2).isPresent()) {
-              iterator.remove();
-              reducedSomething = true;
-            }
+      // Compare every pair, not just pairs involving the first element: an
+      // element that does not reduce with the first one may still reduce
+      // with a later one.
+      for (int i = 0; i < sameNameList.size(); i++) {
+        int j = i + 1;
+        while (j < sameNameList.size()) {
+          if (sameNameList.get(i).reduce(sameNameList.get(j)).isPresent()) {
+            sameNameList.remove(j);
+          } else {
+            j++;
           }
         }
       }
