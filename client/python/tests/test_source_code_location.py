@@ -346,6 +346,255 @@ class TestGetGitRepoUrl:
         (git_dir / "config").write_text('[remote "origin"]\n\turl = https://gitlab.com/team/project.git\n')
         assert get_git_repo_url(repo_url=None, git_dir=git_dir) == "https://gitlab.com/team/project.git"
 
+    def test_explicit_url_credentials_stripped(self):
+        assert (
+            get_git_repo_url(repo_url="https://x-access-token:secret@github.com/org/repo.git")
+            == "https://github.com/org/repo.git"
+        )
+
+    def test_explicit_url_token_as_username_stripped(self):
+        assert get_git_repo_url(repo_url="https://secret@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+
+    def test_autodetect_url_credentials_stripped(self, tmp_path):
+        git_dir = tmp_path / ".git"
+        git_dir.mkdir()
+        (git_dir / "config").write_text(
+            '[remote "origin"]\n\turl = https://x-access-token:secret@github.com/org/repo.git\n'
+        )
+        assert get_git_repo_url(git_dir=git_dir) == "https://github.com/org/repo.git"
+
+    def test_ssh_url_keeps_username_strips_password(self):
+        assert get_git_repo_url(repo_url="ssh://git:secret@github.com:2222/org/repo.git") == (
+            "ssh://git@github.com:2222/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="ssh://git@github.com/org/repo.git") == (
+            "ssh://git@github.com/org/repo.git"
+        )
+
+    def test_credentials_stripped_preserves_ipv6_port_and_path(self):
+        assert get_git_repo_url(repo_url="https://user:secret@[::1]:8443/repo%2Fname.git") == (
+            "https://[::1]:8443/repo%2Fname.git"
+        )
+
+    def test_credentials_stripped_with_whitespace_and_git_prefix_scheme(self):
+        assert get_git_repo_url(repo_url=" https://secret@github.com/org/repo.git ") == (
+            "https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="git+https://secret@github.com/org/repo.git") == (
+            "git+https://github.com/org/repo.git"
+        )
+
+    def test_credentials_stripped_with_remote_helper_prefix(self):
+        assert get_git_repo_url(repo_url="https::https://secret@github.com:8443/org/repo.git") == (
+            "https::https://github.com:8443/org/repo.git"
+        )
+
+    def test_credentials_stripped_with_nested_and_mixed_helper_prefixes(self):
+        assert get_git_repo_url(repo_url="a::b::https://secret@github.com/org/repo.git") == (
+            "a::b::https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="helper::git+https://secret@github.com/org/repo.git") == (
+            "helper::git+https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="HTTPS::HTTPS://secret@github.com/org/repo.git") == (
+            "HTTPS::HTTPS://github.com/org/repo.git"
+        )
+        # An ssh transport under a helper keeps the username, drops the password.
+        assert get_git_repo_url(repo_url="helper::ssh://git:secret@github.com/org/repo.git") == (
+            "helper::ssh://git@github.com/org/repo.git"
+        )
+
+    def test_credentials_stripped_for_other_scheme_shapes(self):
+        # A token may be the username itself in any non-ssh scheme, so
+        # userinfo is dropped unless the transport is ssh.
+        assert get_git_repo_url(repo_url="https+git://secret@github.com/org/repo.git") == (
+            "https+git://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="custom://secret@github.com/org/repo.git") == (
+            "custom://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="git://secret@github.com/org/repo.git") == (
+            "git://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="//secret@github.com/org/repo.git") == ("//github.com/org/repo.git")
+        assert get_git_repo_url(repo_url="git+ssh://git:secret@github.com/org/repo.git") == (
+            "git+ssh://git@github.com/org/repo.git"
+        )
+
+    def test_query_and_fragment_credentials_stripped(self):
+        assert get_git_repo_url(repo_url="https://github.com/org/repo.git?access_token=secret") == (
+            "https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https://secret@github.com/org/repo.git?token=secret#secret") == (
+            "https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https::https://github.com/org/repo.git?token=secret") == (
+            "https::https://github.com/org/repo.git"
+        )
+
+    def test_autodetect_helper_url_credentials_stripped(self, tmp_path):
+        git_dir = tmp_path / ".git"
+        git_dir.mkdir()
+        (git_dir / "config").write_text(
+            '[remote "origin"]\n\turl = https::https://secret@github.com/org/repo.git\n'
+        )
+        assert get_git_repo_url(git_dir=git_dir) == "https::https://github.com/org/repo.git"
+
+    def test_scp_like_at_sign_in_path_unchanged(self):
+        assert get_git_repo_url(repo_url="myhost:team@2x/repo.git") == "myhost:team@2x/repo.git"
+        assert get_git_repo_url(repo_url="helper::myhost:team@2x/repo") == "helper::myhost:team@2x/repo"
+
+    def test_codecommit_profile_dropped_and_control_chars_removed(self):
+        assert get_git_repo_url(repo_url="codecommit::us-east-1://profile@repo") == (
+            "codecommit::us-east-1://repo"
+        )
+        assert get_git_repo_url(repo_url="https://to\nk@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="file:///srv/repos/c#/x.git") == "file:///srv/repos/c#/x.git"
+
+    def test_credentials_stripped_with_extra_slashes(self):
+        assert get_git_repo_url(repo_url="https:///user:secret@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https::https:///secret@github.com/org/repo.git") == (
+            "https::https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="ssh:///git:secret@github.com/org/repo.git") == (
+            "ssh://git@github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="///secret@github.com/org/repo.git") == ("//github.com/org/repo.git")
+        assert get_git_repo_url(repo_url="file:///srv/repos/x.git") == "file:///srv/repos/x.git"
+
+    def test_ext_helper_command_unchanged(self):
+        assert get_git_repo_url(repo_url="ext::ssh -i key git@github.com") == "ext::ssh -i key git@github.com"
+        # A command argument that merely contains "://" is still a command.
+        command = "ext::ssh -i /keys/https://team/key#blue git@github.com"
+        assert get_git_repo_url(repo_url=command) == command
+
+    def test_deeply_nested_helper_prefixes_keep_transport_rules(self):
+        prefixes = "::".join(f"h{i}" for i in range(20)) + "::"
+        assert get_git_repo_url(repo_url=f"{prefixes}ssh://git:secret@github.com/org/repo.git") == (
+            f"{prefixes}ssh://git@github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url=f"{prefixes}file:///srv/repos/x.git?rev=1#frag") == (
+            f"{prefixes}file:///srv/repos/x.git?rev=1#frag"
+        )
+        assert get_git_repo_url(repo_url=f"{prefixes}https://secret@github.com/org/repo.git") == (
+            f"{prefixes}https://github.com/org/repo.git"
+        )
+
+    def test_malformed_password_with_slash_is_stripped(self):
+        # The "/" ends the authority, so the "@" lands in the path; the
+        # secret-shaped fragment must not survive into the facet.
+        assert get_git_repo_url(repo_url="https://user:pa/ss@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="ssh://git:pa/ss@github.com/org/repo.git") == (
+            "ssh://git@github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https://user:p/a/ss@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https://user:pa?ss@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+        # IPv6 literals and an empty port are not userinfo either.
+        assert get_git_repo_url(repo_url="https://[::1]/repo@2x.git") == "https://[::1]/repo@2x.git"
+        assert get_git_repo_url(repo_url="ssh://[::1]/repo@2x.git") == "ssh://[::1]/repo@2x.git"
+        assert (
+            get_git_repo_url(repo_url="https://github.com:/repo@2x.git") == "https://github.com:/repo@2x.git"
+        )
+        # A numeric port with an "@" in the path is not userinfo.
+        assert get_git_repo_url(repo_url="https://github.com:8443/org/repo@2x.git") == (
+            "https://github.com:8443/org/repo@2x.git"
+        )
+
+    def test_plus_signed_port_is_not_malformed_userinfo(self):
+        # git/OpenSSH accept "+22" as a port; it is not a password.
+        assert get_git_repo_url(repo_url="ssh://github.com:+22/org/repo@2x.git") == (
+            "ssh://github.com:+22/org/repo@2x.git"
+        )
+        assert get_git_repo_url(repo_url="https://github.com:+8443/org/repo@2x.git") == (
+            "https://github.com:+8443/org/repo@2x.git"
+        )
+        # A bare "+" is not a port; it is a malformed password.
+        assert get_git_repo_url(repo_url="https://user:+/secret@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+
+    def test_scp_like_with_url_in_path_unchanged(self):
+        url = "git@github.com:org/https://token@subdir/repo.git"
+        assert get_git_repo_url(repo_url=url) == url
+
+    def test_scheme_charset_and_empty_scheme(self):
+        assert get_git_repo_url(repo_url="my_scheme://secret@github.com/org/repo.git") == (
+            "my_scheme://github.com/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="://secret@github.com/org/repo.git") == ("//github.com/org/repo.git")
+        assert get_git_repo_url(repo_url="//secret@github.com/org/repo.git") == ("//github.com/org/repo.git")
+        assert get_git_repo_url(repo_url="helper::://secret@github.com/org/repo.git") == (
+            "helper:://github.com/org/repo.git"
+        )
+
+    def test_malformed_recovery_boundaries(self):
+        # "@" in query/fragment is not the recovery host separator.
+        assert get_git_repo_url(repo_url="https://github.com:notes/repo?email=a@b.example") == (
+            "https://github.com:notes/repo"
+        )
+        assert get_git_repo_url(repo_url="https://user:pa#ss@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+        # "?" / "#" inside the password, with a path after the "@".
+        assert get_git_repo_url(repo_url="https://secret-token:pa/ss?word@github.com/repo.git") == (
+            "https://github.com/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https://secret:pa/ss#frag@github.com/repo.git") == (
+            "https://github.com/repo.git"
+        )
+        # Extra slashes, port and query on the reconstructed authority.
+        assert get_git_repo_url(repo_url="https:///user:pa/ss@github.com:8443/org/repo.git?token=x") == (
+            "https://github.com:8443/org/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https://user[name:pa/ss@github.com/org/repo.git") == (
+            "https://github.com/org/repo.git"
+        )
+
+    def test_malformed_recovery_empty_user_bracket_and_layers(self):
+        assert get_git_repo_url(repo_url="https://:pa/ss@github.com/repo.git") == (
+            "https://github.com/repo.git"
+        )
+        assert get_git_repo_url(repo_url="ssh://:pa/ss@github.com/repo.git") == ("ssh://github.com/repo.git")
+        assert get_git_repo_url(repo_url="https://[user:pa/ss@github.com/repo.git") == (
+            "https://github.com/repo.git"
+        )
+        assert get_git_repo_url(repo_url="https://[::1]:notes/repo@2x.git") == (
+            "https://[::1]:notes/repo@2x.git"
+        )
+        assert get_git_repo_url(repo_url="https://user:pa/ss@user2:pb/tt@github.com/repo.git") == (
+            "https://github.com/repo.git"
+        )
+        layers = "u:p/a@" * 5000
+        assert get_git_repo_url(repo_url=f"https://{layers}github.com/repo.git") == (
+            "https://github.com/repo.git"
+        )
+
+    def test_colon_and_helper_heavy_inputs(self):
+        assert get_git_repo_url(repo_url="https://" + ":" * 50000 + "/repo@2x.git") == (
+            "https://" + ":" * 50000 + "/repo@2x.git"
+        )
+        prefixes = "a::" * 20000
+        assert get_git_repo_url(repo_url=f"{prefixes}https://secret@github.com/org/repo.git") == (
+            f"{prefixes}https://github.com/org/repo.git"
+        )
+
+    def test_at_sign_in_path_is_not_userinfo(self):
+        assert get_git_repo_url(repo_url="https://github.com/org/repo@2x.git") == (
+            "https://github.com/org/repo@2x.git"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Config parsing
@@ -443,6 +692,24 @@ class TestAddSourceCodeLocationFacet:
         assert facet.url == "https://github.com/org/repo"
         assert facet.repoUrl == "https://github.com/org/repo"
 
+    def test_config_url_credentials_stripped_from_facet(self):
+        client = _make_client(repo_url="https://x-access-token:secret@github.com/org/repo.git")
+        event = _make_run_event()
+        with patch("openlineage.client.client._git_dir_from_root", return_value=None):
+            result = client.add_source_code_location_facet(event)
+        facet = result.job.facets["sourceCodeLocation"]
+        assert facet.url == "https://github.com/org/repo.git"
+        assert facet.repoUrl == "https://github.com/org/repo.git"
+
+    def test_config_helper_url_credentials_stripped_from_facet(self):
+        client = _make_client(repo_url="https::https://secret@github.com/org/repo.git")
+        event = _make_run_event()
+        with patch("openlineage.client.client._git_dir_from_root", return_value=None):
+            result = client.add_source_code_location_facet(event)
+        facet = result.job.facets["sourceCodeLocation"]
+        assert facet.url == "https::https://github.com/org/repo.git"
+        assert facet.repoUrl == "https::https://github.com/org/repo.git"
+
     def test_skips_job_event(self):
         client = _make_client(repo_url="https://github.com/org/repo")
         event = _make_job_event()
@@ -490,6 +757,18 @@ class TestAddSourceCodeLocationFacet:
         with patch("openlineage.client.client._git_dir_from_root", return_value=None):
             result = client.add_source_code_location_facet(event)
         assert result.job.facets["sourceCodeLocation"].url == "git@github.com:org/repo.git"
+
+    def test_autodetected_origin_credentials_stripped_from_facet(self, tmp_path):
+        client = _make_client(repo_url=None)
+        git_dir = _make_fake_git_dir(tmp_path, _FAKE_SHA, branch="main")
+        (git_dir / "config").write_text(
+            '[remote "origin"]\n\turl = https://x-access-token:secret@github.com/org/repo.git\n'
+        )
+        with patch("openlineage.client.client._git_dir_from_root", return_value=git_dir):
+            result = client.add_source_code_location_facet(_make_run_event())
+        facet = result.job.facets["sourceCodeLocation"]
+        assert facet.url == "https://github.com/org/repo.git"
+        assert facet.repoUrl == "https://github.com/org/repo.git"
 
     def test_autodetects_version_branch_tag(self, tmp_path):
         client = _make_client(repo_url="https://github.com/org/repo")

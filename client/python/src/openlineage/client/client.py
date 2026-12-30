@@ -30,6 +30,7 @@ from openlineage.client.git import (
     get_git_repo_url,
     get_git_tag,
     get_git_version,
+    strip_url_credentials,
 )
 from openlineage.client.serde import Serde
 from openlineage.client.tags import TagsConfig
@@ -655,7 +656,9 @@ class OpenLineageClient:
             return None
 
         return {
-            "url": url,
+            # A configured repo_url bypasses get_git_repo_url, so strip
+            # embedded credentials here as well.
+            "url": strip_url_credentials(url),
             "version": sha,
             "branch": branch,
             "tag": tag,

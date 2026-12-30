@@ -130,16 +130,185 @@ def _find_tag_in_packed_refs(git_dir: Path, head_sha: str) -> str | None:
     return None
 
 
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+._-")
+
+
+def _scan_scheme(url: str, pos: int) -> int:
+    """End index of the scheme/helper-name token starting at ``pos``."""
+    while pos < len(url) and url[pos] in _SCHEME_CHARS:
+        pos += 1
+    return pos
+
+
+def _is_port(text: str) -> bool:
+    """Port shape only (no int conversion): empty, or digits with an
+    optional leading ``+`` (git/OpenSSH accept ``+22``)."""
+    if text.startswith("+"):
+        text = text[1:]
+        return bool(text) and text.isascii() and text.isdigit()
+    return text == "" or (text.isascii() and text.isdigit())
+
+
+def strip_url_credentials(url: str) -> str:
+    """Remove credentials embedded in a repo URL.
+
+    CI clones often embed a token in the ``origin`` URL
+    (``https://x-access-token:<token>@github.com/org/repo.git``). The
+    sourceCodeLocation facet only needs the repo identity, so userinfo is
+    dropped for every scheme except ssh (a token may be the username
+    itself); for ssh (``ssh://git@host/repo.git``) the username is part
+    of the repo identity and only a password is removed. Remote-helper
+    prefixes (``https::https://...``) are unwrapped so the underlying
+    transport decides, and query/fragment parts are dropped since they
+    can carry a token and are not part of the repo identity; ``file://``
+    URLs keep theirs, as a local path may legitimately contain them.
+    Scp-like URLs (``git@github.com:org/repo.git``) and helper commands
+    (``ext::ssh -i key git@host``) are returned unchanged. Host, port
+    and path are preserved exactly.
+
+    The parse is a single linear scan with an explicit grammar (scheme
+    token, authority, port shape); malformed authorities whose password
+    contains a delimiter are recovered structurally, never by regex.
+    """
+    # URL parsers ignore tab/CR/LF anywhere in the URL, so remove them
+    # before looking for the authority.
+    url = url.strip().translate({ord(c): None for c in "\t\r\n"})
+    # Remote-helper syntax is "<helper>::<address>". Unwrap prefixes by
+    # offset (no copying, no depth cap) while the address itself starts
+    # as a URL or another helper; a command such as
+    # "ext::ssh -i /keys/https://team/key git@host" merely contains
+    # "://" and is left unchanged.
+    pos = 0
+    while True:
+        name_end = _scan_scheme(url, pos)
+        if name_end == pos or url[name_end : name_end + 2] != "::":
+            break
+        addr = name_end + 2
+        addr_end = _scan_scheme(url, addr)
+        if not (
+            url.startswith(("//", "://"), addr)
+            or (addr_end > addr and url[addr_end : addr_end + 3] == "://")
+            or (addr_end > addr and url[addr_end : addr_end + 2] == "::")
+        ):
+            return url
+        pos = addr
+    prefixes, url = url[:pos], url[pos:]
+    # "://" is a scheme separator only after a scheme token (or empty,
+    # keeping the current "://host" -> "//host" behaviour); otherwise
+    # this is scp-like or a local path, returned unchanged even if the
+    # path contains "://".
+    sep = url.find("://")
+    if sep == 0 or (sep > 0 and _scan_scheme(url, 0) == sep):
+        scheme, rest = url[:sep], url[sep + 3 :]
+    elif url.startswith("//"):
+        scheme, rest = "", url[2:]
+    else:
+        return prefixes + url
+    if scheme.lower() != "file":
+        # curl skips extra slashes after the scheme, so
+        # "https:///user:secret@host/repo" still has userinfo in the
+        # authority. file:///path is a real empty-authority form.
+        rest = rest.lstrip("/")
+
+    def split_authority(text: str) -> tuple[str, str]:
+        end = len(text)
+        for delimiter in "/?#":
+            index = text.find(delimiter)
+            if index != -1:
+                end = min(end, index)
+        return text[:end], text[end:]
+
+    netloc, suffix = split_authority(rest)
+    # A password containing "/", "?" or "#" ends the authority early and
+    # pushes the "@" into the suffix ("https://user:pa/ss@host/repo").
+    # Recover only when the authority cannot be host:port (the part
+    # after the first ":" is not a port shape) and the suffix "@" comes
+    # before any whitespace or second "?" / "#", so an "@" in an
+    # ordinary path, query or fragment is not mistaken for userinfo.
+    # Invalid authorities resolve toward stripping, not preserving.
+    # Recovery iterates by offset (a password may contain several
+    # delimiter/@ layers); each layer consumes input through an "@",
+    # so the scan stays linear.
+    if scheme.lower() != "file":
+        base = 0
+        recovered_user = None
+        # Cache each delimiter's next index; re-finding from base on
+        # every layer rescans the tail when a delimiter is absent.
+        next_delimiter = {delimiter: rest.find(delimiter) for delimiter in "/?#"}
+        while True:
+            end = len(rest)
+            for delimiter, index in next_delimiter.items():
+                if index != -1 and index < base:
+                    index = next_delimiter[delimiter] = rest.find(delimiter, base)
+                if index != -1:
+                    end = min(end, index)
+            netloc = rest[base:end]
+            bracketed_host = netloc.startswith("[") and ":" in netloc[1 : netloc.find("]") + 1]
+            if "@" in netloc or bracketed_host:
+                break
+            user, colon, port = netloc.partition(":")
+            if not colon or any(c.isspace() for c in netloc) or _is_port(port):
+                break
+            if not user and ":" in port:
+                # Colon-heavy / unbracketed-IPv6 shape, not empty-user
+                # userinfo (":pa/...@host" has no second colon).
+                break
+            at = rest.find("@", end)
+            if at <= end:
+                break
+            segment = rest[end + 1 : at]
+            if any(c.isspace() for c in rest[end:at]):
+                break
+            if "?" in segment or "#" in segment:
+                # A "?" / "#" inside the password also blocks recovery
+                # unless a path follows the "@" ("...pa/ss?word@host/repo"
+                # is userinfo; ".../repo?email=a@b.example" is not).
+                slash = rest.find("/", at + 1)
+                if (
+                    slash == -1
+                    or rest.find("?", at + 1, slash) != -1
+                    or rest.find("#", at + 1, slash) != -1
+                    or any(c.isspace() for c in rest[at + 1 : slash])
+                ):
+                    break
+            if recovered_user is None:
+                recovered_user = user
+            base = at + 1
+        if base:
+            parts = scheme.lower().split("+")
+            keep_user = "ssh" in parts and not {"http", "https", "ftp", "ftps"} & set(parts)
+            prefix = f"{recovered_user}@" if keep_user and recovered_user else ""
+            rest = prefix + rest[base:]
+            netloc, suffix = split_authority(rest)
+    # Query and fragment are not part of the repo identity and can
+    # carry a token; file:// URLs keep theirs.
+    if scheme.lower() != "file":
+        suffix = suffix.split("?", 1)[0].split("#", 1)[0]
+    if "@" in netloc:
+        userinfo, _, host = netloc.rpartition("@")
+        # "git+ssh" style schemes count as their parts; only a pure ssh
+        # transport keeps the username.
+        parts = scheme.lower().split("+")
+        if "ssh" in parts and not {"http", "https", "ftp", "ftps"} & set(parts):
+            username = userinfo.partition(":")[0]
+            netloc = f"{username}@{host}" if username else host
+        else:
+            netloc = host
+    return prefixes + (f"{scheme}://{netloc}{suffix}" if scheme else f"//{netloc}{suffix}")
+
+
 def get_git_repo_url(repo_url: str | None = None, git_dir: Path | None = None) -> str | None:
     """Return a repo URL suitable for SourceCodeLocationJobFacet.
 
     If *repo_url* is given it is used directly; otherwise the ``origin``
     remote URL is read from ``.git/config`` via :mod:`configparser`.
     Pass *git_dir* to skip the ``.git`` directory search.
-    Returns ``None`` if no URL can be determined.
+    Embedded credentials are stripped either way (see
+    :func:`strip_url_credentials`). Returns ``None`` if no URL can be
+    determined.
     """
     if repo_url:
-        return repo_url
+        return strip_url_credentials(repo_url)
     if git_dir is None:
         git_dir = _find_git_dir()
     if git_dir is None:
@@ -152,7 +321,7 @@ def get_git_repo_url(repo_url: str | None = None, git_dir: Path | None = None) -
     config = configparser.RawConfigParser(strict=False)
     config.read(config_file)
     url: str | None = config.get('remote "origin"', "url", fallback=None)
-    return url
+    return strip_url_credentials(url) if url else None
 
 
 def get_git_version(git_dir: Path) -> str | None:
