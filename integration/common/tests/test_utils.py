@@ -73,6 +73,18 @@ def test_parse_single_arg_concatenated_short_option():
     # click allows the value attached to a short option: -tprod means -t prod.
     assert parse_single_arg(["dbt", "run", "-tprod"], ["-t", "--target"]) == "prod"
     assert parse_single_arg(["dbt", "run", "--target", "dev", "-tprod"], ["-t", "--target"]) == "prod"
+    # Only short options can have an attached value: a long option that merely
+    # starts with the same letters is a different option.
+    assert parse_single_arg(["dbt", "run", "--target-path=x"], ["-t", "--target"]) is None
+    assert parse_single_arg(["dbt", "run", "--profiles-dir=x"], ["--profile"]) is None
+
+
+def test_parse_single_arg_grouped_short_flags():
+    # dbt's short on/off flags can be grouped before -t: -qtprod is -q -t prod.
+    assert parse_single_arg(["dbt", "run", "-qtprod"], ["-t", "--target"]) == "prod"
+    assert parse_single_arg(["dbt", "run", "-qt", "prod"], ["-t", "--target"]) == "prod"
+    assert parse_single_arg(["dbt", "run", "-dxftprod"], ["-t", "--target"]) == "prod"
+    assert parse_single_arg(["dbt", "run", "--target", "dev", "-qtprod"], ["-t", "--target"]) == "prod"
 
 
 def test_parse_single_arg_other_option_value_not_attached_target():
@@ -264,8 +276,23 @@ def test_remove_command_line_option(command_line, command_option, expected_comma
             "--openlineage-dbt-job-name",
             ["dbt", "run", "--select", "orders"],
         ),
+        (
+            # Repeated: the last value wins when reading, and every occurrence
+            # must be removed or dbt fails on the one left behind.
+            [
+                "dbt",
+                "run",
+                "--openlineage-dbt-job-name",
+                "first",
+                "--openlineage-dbt-job-name=second",
+                "--select",
+                "orders",
+            ],
+            "--openlineage-dbt-job-name",
+            ["dbt", "run", "--select", "orders"],
+        ),
     ],
-    ids=["space_form", "equals_form"],
+    ids=["space_form", "equals_form", "repeated"],
 )
 def test_remove_command_line_option_with_value(command_line, command_option, expected_command_line):
     # parse_single_arg accepts both `{key} {value}` and `{key}={value}`, so the

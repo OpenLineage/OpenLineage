@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import logging
 import os
+import re
 from collections.abc import Generator
 from typing import Any, TextIO
 
@@ -75,7 +76,8 @@ def parse_single_arg(args, keys: list[str], default=None) -> str | None:
     to a short key: -tprod. The last occurrence wins, matching how dbt (click) resolves a
     repeated single-value option, so an override appended after a default takes effect.
     A value belonging to another known dbt option is not read as an option itself, so
-    `--log-path -tmp` does not overwrite the target with `mp`.
+    `--log-path -tmp` does not overwrite the target with `mp`. dbt's short on/off
+    flags can be grouped before `-t`, so `-qtprod` and `-qt prod` read `prod`.
     """
     result = default
     i = 0
@@ -84,6 +86,10 @@ def parse_single_arg(args, keys: list[str], default=None) -> str | None:
         if arg in DBT_VALUE_OPTIONS and arg not in keys:
             i += 2
             continue
+        if "-t" in keys:
+            # Grouped short flags, e.g. -qtprod for -q -t prod. Only dbt's
+            # short on/off flags (q, d, x, f) can precede the t.
+            arg = re.sub(r"^-[qdxf]+(?=t)", "-", arg)
         for key in keys:
             if arg == key:
                 if i + 1 < len(args):
@@ -204,28 +210,31 @@ def remove_command_line_option(
         return command_line
 
     command_line = list(command_line)
-    command_option_index = next(
-        i
-        for i, arg in enumerate(command_line)
-        if arg == command_option or arg.startswith(f"{command_option}=")
-    )
+    # Remove every occurrence: a repeated option left behind would reach dbt,
+    # which does not know the OpenLineage-only options removed this way.
+    while has_command_line_option(command_line, command_option):
+        command_option_index = next(
+            i
+            for i, arg in enumerate(command_line)
+            if arg == command_option or arg.startswith(f"{command_option}=")
+        )
 
-    # The inline `{key}={value}` form carries its value in the same token, so
-    # popping the option already removes the value.
-    inline_value = command_line[command_option_index].startswith(f"{command_option}=")
+        # The inline `{key}={value}` form carries its value in the same token, so
+        # popping the option already removes the value.
+        inline_value = command_line[command_option_index].startswith(f"{command_option}=")
 
-    # Remove the option itself
-    command_line.pop(command_option_index)
-
-    # Optionally remove the value if requested and it exists (space-separated form only)
-    if (
-        remove_value
-        and not inline_value
-        and command_option_index < len(command_line)
-        and not command_line[command_option_index].startswith("-")
-    ):
-        # Remove the value as well
+        # Remove the option itself
         command_line.pop(command_option_index)
+
+        # Optionally remove the value if requested and it exists (space-separated form only)
+        if (
+            remove_value
+            and not inline_value
+            and command_option_index < len(command_line)
+            and not command_line[command_option_index].startswith("-")
+        ):
+            # Remove the value as well
+            command_line.pop(command_option_index)
 
     return command_line
 
