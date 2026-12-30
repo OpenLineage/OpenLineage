@@ -24,7 +24,7 @@ metadata-scan hit a non-2xx OData response".
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from openlineage.client.event_v2 import DatasetEvent, StaticDataset
@@ -212,7 +212,7 @@ def build_dataset_event(
     if meta.errors:
         facets["odataError"] = odata_error_facet(meta.errors)
 
-    event_time = event_time or datetime.now(timezone.utc)
+    event_time = event_time or datetime.now(UTC)
     return DatasetEvent(
         eventTime=event_time.isoformat(),
         producer=producer,

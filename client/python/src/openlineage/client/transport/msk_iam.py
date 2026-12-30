@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
-from typing import Any
+from typing import Any, cast
 
 import attr
 from openlineage.client.transport import KafkaConfig, KafkaTransport
@@ -15,16 +15,15 @@ log = logging.getLogger(__name__)
 
 def _detect_running_region() -> None | str:
     """Dynamically determine the region."""
-    import boto3  # type: ignore[import-not-found]
+    import boto3
 
-    checks = [
+    checks: list[str | None] = [
         # check if set through ENV vars
         os.environ.get("AWS_REGION"),
         # else check if set in config or in boto already
         boto3.DEFAULT_SESSION.region_name if boto3.DEFAULT_SESSION else None,
         boto3.Session().region_name,
     ]
-    region: str
     for region in checks:
         if region:
             return region
@@ -44,7 +43,7 @@ class MSKIAMConfig(KafkaConfig):
 
 
 def _oauth_cb(config: MSKIAMConfig, *_: Any) -> tuple[str, float]:
-    from aws_msk_iam_sasl_signer import MSKAuthTokenProvider  # type: ignore[import-not-found]
+    from aws_msk_iam_sasl_signer import MSKAuthTokenProvider
 
     region = config.region
     if config.aws_profile:
@@ -65,7 +64,8 @@ def _oauth_cb(config: MSKIAMConfig, *_: Any) -> tuple[str, float]:
     log.debug("Token expiry time: %s region %s", expiry_ms, region)
     # Note that this library expects oauth_cb to return expiry time in seconds since epoch,
     # while the token generator returns expiry in ms
-    return auth_token, expiry_ms / 1000
+    # aws_msk_iam_sasl_signer is untyped
+    return cast("tuple[str, float]", (auth_token, expiry_ms / 1000))
 
 
 class MSKIAMTransport(KafkaTransport):
@@ -76,7 +76,7 @@ class MSKIAMTransport(KafkaTransport):
         self.msk_config = config
         super().__init__(config)
 
-    def _setup_producer(self, config: dict) -> None:  # type: ignore[type-arg]
+    def _setup_producer(self, config: dict[str, Any]) -> None:
         try:
             log.debug("Use MSK producer with the following config: %s", self.msk_config)
 

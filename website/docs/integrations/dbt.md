@@ -61,7 +61,7 @@ The Artifact Processor enriches OpenLineage events with rich dbt-specific and st
 
 * **Always Present (Core Facets)**:
   * **Job Facet — `jobType`**: Identifies the job type (`jobType="JOB"`, `processingType="BATCH"`, `integration="DBT"`).
-  * **Job Facet — `dbt_node_metadata`**: Contains node details including `unique_id`, `resource_type`, `materialization`, `original_file_path`, and `tags`.
+  * **Job Facet — `dbt_node`**: Contains node details: `unique_id`, `database`, `schema`, `alias` and `original_file_path`.
   * **Run Facet — `dbt_version`**: Contains the dbt core version and active database adapter name.
   * **Run Facet — `dbt_run`**: Contains run-wide execution metadata (e.g. `invocation_id`, `project_name`, `profile_name`, `full_refresh`).
   * **Dataset Facet — `symlink_identifiers`**: Contains the database, schema, and table/view names for input and output datasets.
@@ -128,13 +128,20 @@ Both facets describe a test the same way:
 |---|---|---|
 | `assertion` | `type` | `<package>.<test>` for a generic test, where `<package>` defines it: an installed package (`dbt_utils.accepted_range`) or the project itself (`jaffle_shop.is_even`), whether or not the YAML writes the prefix. dbt Core's tests have no prefix (`not_null`). Package and test names can't contain dots, so the value splits on its first dot. `singular` for singular tests. |
 | `name` | `name` | The test's name in dbt, e.g. `not_null_orders_id` or `assert_positive_amounts`. A singular test's `unique_id` is the job name of its run; generic tests have no run of their own in the Artifact Processor. |
-| `success` | `status` | `true` / `pass` only when dbt reports the test as passed. |
-| `severity` | `severity` | The configured severity in lower case, `error` when not set. |
-| `expected` / `actual` | `expected` / `actual` | The `error_if` (or `warn_if`) threshold, `0` for dbt's default `!= 0`, and the number of failing rows. |
+| `status` | `status` | `pass`, `fail` (including warn-severity failures), `error` (the test query failed) or `skip` (not executed, e.g. after an upstream failure in `dbt build`). |
+| `success` | — | `true` only when the status is `pass`. |
+| `severity` | `severity` | The severity dbt applied to the result: `warn` when dbt reported a warning, `error` when it reported a failure, otherwise the configured severity in lower case (`error` when not set). A `severity: error` test whose failures meet `warn_if` but not `error_if` is `warn`, and a warning promoted by `--warn-error` is `error`. |
+| `expected` / `actual` | `expected` / `actual` | The condition that applied, `0` for dbt's default `!= 0`, and the number of failing rows. The condition is `warn_if` for a test configured to warn or a result dbt reported as a warning, and `error_if` otherwise. A `severity: error` test failed by `--warn-error` on `warn_if` alone gets `warn_if` when dbt's result message names it (dbt Core v1), and `error_if` otherwise. |
 | `description`, `content` (`contentType: sql`), `params` | same | The test's description, its compiled SQL, and the generic test's arguments. |
+
+A skipped test's run ends with an **ABORT** event: in the Artifact Processor a skipped singular test's, in live mode (structured logs and OTEL) any skipped test's, generic ones included. A `<model>.test` job whose tests were all skipped ends with ABORT too. Skipped tests don't make a `<model>.test` job FAIL. A `<model>.test` job fails when one of its tests errored or has `severity: error` and status `fail`, which is when dbt fails the build. An errored or skipped test has no `actual` / `expected`, as it found no failing rows to count.
 
 :::info Changed in 1.56.0
 Before 1.56.0, `assertion` held the name of a singular test, the `test` facet's `name` held the test's `unique_id`, generic tests from installed packages or the project had no package prefix, and `dataQualityAssertions` left `severity` empty when it was not configured. Use `name` to identify a test.
+:::
+
+:::info Changed in 1.57.0
+Before 1.57.0, skipped tests were reported as failed, with a FAIL event in the Artifact Processor, and errored tests as failed with no `status`; live mode gave errored and skipped tests an `actual` and `expected` of `0`. `severity` was always the configured one and `expected` always followed it, so a `<model>.test` job failed on a warning from a `severity: error` test and completed when `--warn-error` failed a `severity: warn` test.
 :::
 
 ## Passing Parent Context from External Orchestrators
@@ -183,13 +190,13 @@ processor = DbtLocalArtifactProcessor(
 
 OpenLineage defines custom facets specifically for dbt metadata. Below are the custom facets attached to OpenLineage jobs, runs, and datasets:
 
-### 1. `dbt_node_metadata` (`DbtNodeJobFacet`)
-Attached to node jobs (models, tests, seeds, snapshots) to capture node properties defined in the dbt manifest.
+### 1. `dbt_node` (`DbtNodeJobFacet`)
+Attached to node jobs (models, tests, seeds, snapshots) to capture node properties defined in the dbt manifest. In live mode (structured logs and OTEL) it also has `test_type` (`generic` or `singular`) for data tests and `tested_node_unique_id`, the node a unit test checks.
 
 ```json
 {
-  "dbt_node_metadata": {
-    "_schemaURL": "https://openlineage.io/spec/facets/1-0-0/dbt-node-job-facet.json",
+  "dbt_node": {
+    "_schemaURL": "https://github.com/OpenLineage/OpenLineage/tree/main/integration/common/openlineage/schema/dbt-node-job-facet.json",
     "unique_id": "model.jaffle_shop.stg_customers",
     "database": "analytics",
     "schema": "staging",

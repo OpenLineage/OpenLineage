@@ -200,7 +200,9 @@ class TestTagValuesFromYamlAndPython:
         assert from_env == from_yaml == from_python_bool == from_python_str == {"adhoc": "true"}
 
     def test_tags_config_converter(self) -> None:
-        tags = TagsConfig(job={"a": True, "b": 0, "c": 2.5, "d": "text", "e": None, 7: "seven"}, run=None)  # type: ignore[arg-type,dict-item]
+        # deliberately untyped input: the converter normalises values coming from env vars and YAML
+        raw_job_tags: dict[Any, Any] = {"a": True, "b": 0, "c": 2.5, "d": "text", "e": None, 7: "seven"}
+        tags = TagsConfig(job=raw_job_tags, run=None)
         assert tags.job == {"a": "true", "b": "0", "c": "2.5", "d": "text", "7": "seven"}
         assert tags.run == {}
 
@@ -466,6 +468,20 @@ def test_parse_env_value_int_too_long_to_convert() -> None:
     error = ValueError("Exceeds the limit (4300 digits) for integer string conversion")
     with patch("openlineage.client.client.json.loads", side_effect=error):
         assert OpenLineageClient._parse_env_value("OPENLINEAGE__X", digits) == digits  # noqa: SLF001
+
+
+class _TaggedEnvFloat(EnvFloat):
+    source: str
+
+
+def test_env_number_subclass_and_extra_state_survive_copy_and_pickle() -> None:
+    number = _TaggedEnvFloat(0.5, "0.50")
+    number.source = "env"
+    for copied in (copy.deepcopy(number), pickle.loads(pickle.dumps(number))):  # noqa: S301
+        assert type(copied) is _TaggedEnvFloat
+        assert copied == number
+        assert copied.text == "0.50"
+        assert copied.source == "env"
 
 
 @pytest.mark.parametrize("number", [EnvFloat(0.5, "0.50"), EnvInt(0, "-0")])

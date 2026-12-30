@@ -3,11 +3,12 @@
 
 import logging
 import traceback
-from typing import Any
+from typing import Any, cast
 
 import attr
 from openlineage.client.facet_v2 import (
     BaseFacet,
+    DatasetFacet,
     error_message_run,
     output_statistics_output_dataset,
 )
@@ -72,7 +73,8 @@ class RedshiftDataDatasetsProvider:
 
         if dataset_stat_facet:
             for ds_output in ds_outputs:
-                ds_output.custom_facets.update({"stats": dataset_stat_facet})
+                # emitted under dataset facets as "stats" too, as it always has been; it is an output facet
+                ds_output.custom_facets.update({"stats": cast("DatasetFacet", dataset_stat_facet)})
                 ds_output.output_facets.update({"outputStatistics": dataset_stat_facet})
 
         return RedshiftFacets(run_facets, ds_inputs, ds_outputs)

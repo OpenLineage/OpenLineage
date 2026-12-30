@@ -1,0 +1,29 @@
+# Copyright 2018-2026 contributors to the OpenLineage project
+# SPDX-License-Identifier: Apache-2.0
+# Four views of the seeded raw_orders for `dbt source freshness`: one passes, one warns, one errors and one's query fails.
+version: 2
+
+sources:
+  - name: raw
+    schema: main
+    config:
+      freshness:
+        warn_after: {count: 1, period: hour}
+        error_after: {count: 1, period: day}
+    tables:
+      - name: orders_fresh
+        identifier: raw_orders
+        config:
+          loaded_at_field: "current_timestamp"
+      - name: orders_warn
+        identifier: raw_orders
+        config:
+          loaded_at_field: "current_timestamp - interval 2 hour"
+      - name: orders_error
+        identifier: raw_orders
+        config:
+          loaded_at_field: "current_timestamp - interval 2 day"
+      - name: orders_broken
+        identifier: raw_orders
+        config:
+          loaded_at_field: "no_such_column"

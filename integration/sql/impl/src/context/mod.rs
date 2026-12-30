@@ -221,6 +221,7 @@ pub struct ContextFrame {
     // isolation applies as usual and only its projection columns
     // register back into the condition's frame.
     pool_subquery_operands: bool,
+    predicate_operand: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +265,7 @@ impl ContextFrame {
             forward_cte_names: HashSet::new(),
             is_main_body: true,
             pool_subquery_operands: false,
+            predicate_operand: false,
         }
     }
 
@@ -383,14 +385,6 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// `add_input` for a table reference that `cte_named_by` has already
-    /// ruled out as a CTE, so only a real alias suppresses it.
-    pub fn add_relation_input(&mut self, table: DbTableMeta) {
-        if !self.is_relation_alias(&table) {
-            self.inputs.insert(table);
-        }
-    }
-
     pub fn add_non_table_input(
         &mut self,
         table: Vec<Ident>,
@@ -460,14 +454,60 @@ impl<'a> Context<'a> {
             .or_insert_with(|| HashSet::from_iter(ancestors));
     }
 
+    /// Whether `ancestor` points at a column of a CTE in scope that the
+    /// CTE's recorded columns do not resolve, e.g. `source.id` when
+    /// `source` is `SELECT * FROM raw.orders` and its columns are not
+    /// known. Such an ancestor names a dataset that does not exist, so
+    /// columns carrying only it are skipped until #5177 can resolve it.
+    fn is_unresolved_cte_ancestor(
+        &self,
+        ancestor: &ColumnMeta,
+        exempt: Option<&DbTableMeta>,
+    ) -> bool {
+        let Some(origin) = &ancestor.origin else {
+            return false;
+        };
+        if origin.database.is_some() || origin.schema.is_some() || Some(origin) == exempt {
+            return false;
+        }
+        let mut ident = Ident::new(origin.name.clone());
+        ident.quote_style = origin.quote_style.as_ref().and_then(|q| q.name);
+        let key = ident_key(&ident, self.dialect.as_base());
+        for frame in self.frames.iter().rev() {
+            if frame
+                .recursive_cte
+                .as_ref()
+                .is_some_and(|(recursive_key, _)| recursive_key == &key)
+            {
+                return true;
+            }
+            if let Some(cte) = frame.cte_dependencies.get(&key) {
+                return !cte.columns.contains_key(&ancestor.name);
+            }
+            if frame.forward_cte_names.contains(&key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Withholds every column the current frame already holds from
+    /// wildcard expansion, as for the filtering side of a RIGHT SEMI or
+    /// RIGHT ANTI join, whose columns are not in the output.
+    pub fn withhold_current_wildcard_columns(&mut self) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.withhold_wildcard_columns();
+        }
+    }
+
     /// Registers column lineage for a wildcard projection (`*` or
     /// `qualifier.*`) using the output columns the FROM frame already knows.
     ///
-    /// Only derived tables contribute known output columns to the frame:
-    /// their select outputs are the frame's column_ancestry keys, stamped
-    /// with the derived table's alias as origin when one is present. Plain
-    /// tables carry no column information at this layer, so a wildcard over
-    /// them registers nothing.
+    /// Only derived tables and CTEs contribute known output columns to the
+    /// frame: their select outputs are the frame's column_ancestry keys,
+    /// stamped with the derived table's alias, or the CTE's name and alias,
+    /// as origin when present. Plain tables carry no column information at
+    /// this layer, so a wildcard over them registers nothing.
     ///
     /// Wildcard modifiers are honored: ILIKE keeps only the columns whose
     /// names match its pattern, EXCLUDE and EXCEPT drop columns, RENAME
@@ -544,7 +584,31 @@ impl<'a> Context<'a> {
                 .find(|(from, _)| ident_matches_column(from, &col.name, self.dialect().as_base()))
                 .map(|(_, alias)| alias.value.clone())
                 .unwrap_or_else(|| col.name.clone());
-            self.add_column_ancestors(ColumnMeta::new(descendant, None), vec![col.clone()]);
+            // A column whose ancestors are only itself (a derived table
+            // named like its source) or a CTE column that cannot be
+            // resolved would report an empty or phantom lineage; skip
+            // it. With some resolved ancestors, register those directly.
+            let ancestors = tables_frame
+                .column_ancestry
+                .get(col)
+                .cloned()
+                .unwrap_or_default();
+            let resolved: Vec<ColumnMeta> = ancestors
+                .iter()
+                .filter(|ancestor| {
+                    *ancestor != col
+                        && !self.is_unresolved_cte_ancestor(ancestor, col.origin.as_ref())
+                })
+                .cloned()
+                .collect();
+            if !ancestors.is_empty() && resolved.is_empty() {
+                continue;
+            }
+            if resolved.len() == ancestors.len() {
+                self.add_column_ancestors(ColumnMeta::new(descendant, None), vec![col.clone()]);
+            } else {
+                self.add_column_ancestors(ColumnMeta::new(descendant, None), resolved);
+            }
         }
     }
 
@@ -556,6 +620,7 @@ impl<'a> Context<'a> {
             frame.table.clone_from(&recent.table);
             frame.column.clone_from(&recent.column);
             frame.is_main_body = recent.is_main_body;
+            frame.predicate_operand = recent.predicate_operand;
         }
         self.frames.push(frame);
     }
@@ -580,6 +645,17 @@ impl<'a> Context<'a> {
         self.frames
             .last()
             .is_some_and(|frame| frame.pool_subquery_operands)
+    }
+
+    pub fn set_predicate_operand(&mut self, value: bool) -> bool {
+        let frame = self.frames.last_mut().unwrap();
+        std::mem::replace(&mut frame.predicate_operand, value)
+    }
+
+    pub fn predicate_operand(&self) -> bool {
+        self.frames
+            .last()
+            .is_some_and(|frame| frame.predicate_operand)
     }
 
     pub fn pop_frame(&mut self) -> Option<ContextFrame> {
@@ -712,7 +788,7 @@ impl<'a> Context<'a> {
 
         if let Some(cte) = self.cte_by_key(&key) {
             let as_written = self.table_meta(qualifier);
-            if self.is_relation_alias(&as_written)
+            if self.is_table_alias(&as_written)
                 || self
                     .correlation_names
                     .iter()
@@ -801,24 +877,6 @@ impl<'a> Context<'a> {
 
     pub fn is_table_alias(&self, name: &DbTableMeta) -> bool {
         self.resolve_table(name) != name
-    }
-
-    /// Whether `name` is an alias for a relation, judged by the innermost
-    /// alias entry for it. Unlike `is_table_alias`, this does not count the
-    /// placeholder entries `With::visit` registers for CTE names, which map
-    /// to an empty table: the alias table matches names without regard to
-    /// quoting, so those entries also catch references that fold to a
-    /// different name than the CTE. Only the first step is checked, because
-    /// an alias of a CTE (`FROM orders AS o`) continues to that CTE's
-    /// placeholder.
-    pub fn is_relation_alias(&self, name: &DbTableMeta) -> bool {
-        let qname = name.qualified_name();
-        self.frames
-            .iter()
-            .rev()
-            .find_map(|frame| frame.aliases.get_table_from_alias(&qname))
-            .is_some_and(|table| !table.name.is_empty())
-            && self.is_table_alias(name)
     }
 
     // --- Synthesize Attributes From Frames ---
@@ -996,7 +1054,18 @@ impl<'a> Context<'a> {
             .extend(frame.dependencies.iter().map(|d| d.table().clone()));
     }
 
-    pub fn collect_with_table(&mut self, mut old: ContextFrame, from_table: DbTableMeta) {
+    /// Collects the frame of a CTE body or derived table as the columns of
+    /// `from_table`. `names_a_cte` is whether `from_table` is the name of a
+    /// CTE: then a column whose ancestor is the same column of `from_table`
+    /// (`d.a <- d.a`) refers to that CTE rather than to the body being
+    /// collected, and is dropped so it does not replace the CTE's own
+    /// lineage for that column. A renamed column (`d.x <- d.a`) is kept.
+    pub fn collect_with_table(
+        &mut self,
+        mut old: ContextFrame,
+        from_table: DbTableMeta,
+        names_a_cte: bool,
+    ) {
         if let Some(frame) = self.frames.last_mut() {
             let old_ancestry = old
                 .column_ancestry
@@ -1012,14 +1081,14 @@ impl<'a> Context<'a> {
                 frame.wildcard_withheld.insert(col);
             }
 
-            let removed_circular_deps =
-                Context::remove_circular_deps(&old_ancestry, frame, from_table);
+            let (ancestry, kept_any) =
+                Context::drop_self_references(old_ancestry, &from_table, names_a_cte);
 
-            if !removed_circular_deps.is_empty() {
+            if kept_any {
                 // Union per key, as in `collect`: replacing the set
                 // would drop ancestors a previous contributor pooled
                 // under the same column key.
-                for (column, ancestors) in old_ancestry {
+                for (column, ancestors) in ancestry {
                     frame
                         .column_ancestry
                         .entry(column)
@@ -1032,29 +1101,37 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn remove_circular_deps(
-        old_ancestry: &HashMap<ColumnMeta, ColumnAncestors>,
-        frame: &ContextFrame,
-        from_table: DbTableMeta,
-    ) -> HashMap<ColumnMeta, ColumnAncestors> {
-        let mut removed_circular_deps: HashMap<ColumnMeta, ColumnAncestors> = HashMap::new();
+    /// `old_ancestry` without the self-references `collect_with_table`
+    /// describes, and whether any ancestor is left. A column whose only
+    /// ancestors were self-references is left out, so the entry it would
+    /// have replaced stays.
+    fn drop_self_references(
+        old_ancestry: HashMap<ColumnMeta, ColumnAncestors>,
+        from_table: &DbTableMeta,
+        names_a_cte: bool,
+    ) -> (HashMap<ColumnMeta, ColumnAncestors>, bool) {
+        let mut kept_any = false;
+        let mut result = HashMap::new();
 
-        for (key_column_meta, column_ancestors) in old_ancestry.iter() {
-            for column_meta in column_ancestors {
-                if let Some(origin) = &column_meta.origin {
-                    if frame.aliases.is_table_alias(origin) && *origin == from_table {
-                        continue;
-                    }
-                }
+        for (column, ancestors) in old_ancestry {
+            let had_ancestors = !ancestors.is_empty();
+            let kept: ColumnAncestors = ancestors
+                .into_iter()
+                .filter(|ancestor| {
+                    !(names_a_cte
+                        && ancestor.origin.as_ref() == Some(from_table)
+                        && ancestor.name == column.name)
+                })
+                .collect();
 
-                removed_circular_deps
-                    .entry(key_column_meta.clone())
-                    .or_default()
-                    .insert(column_meta.clone());
+            kept_any |= !kept.is_empty();
+            if had_ancestors && kept.is_empty() {
+                continue;
             }
+            result.insert(column, kept);
         }
 
-        removed_circular_deps
+        (result, kept_any)
     }
 
     /// Resolves the dependencies collected for CTE `cte_name`. `recursive` is
@@ -1326,6 +1403,29 @@ impl<'a> Context<'a> {
                 offered.extend(renamed);
             }
         }
+        // Leave out a column's reference to itself: a CTE named like the
+        // table it reads records `id <- orders.id`, and offering it would
+        // make the explicit reference resolve to itself and vanish. Skip
+        // the column if nothing else remains, and likewise a column whose
+        // ancestors are CTE columns that cannot be resolved.
+        let cte_origins = origins.clone();
+        let offered: Vec<(String, ColumnAncestors)> = offered
+            .into_iter()
+            .filter_map(|(name, ancestors)| {
+                let kept: ColumnAncestors = ancestors
+                    .into_iter()
+                    .filter(|ancestor| {
+                        !(ancestor.name == name
+                            && ancestor
+                                .origin
+                                .as_ref()
+                                .is_some_and(|origin| cte_origins.contains(origin)))
+                            && !self.is_unresolved_cte_ancestor(ancestor, cte_origins.first())
+                    })
+                    .collect();
+                (!kept.is_empty()).then_some((name, kept))
+            })
+            .collect();
         if let Some(frame) = self.frames.last_mut() {
             for (name, ancestors) in offered {
                 for origin in &origins {
@@ -1514,7 +1614,11 @@ mod tests {
         );
 
         let frame = context.pop_frame().unwrap();
-        context.collect_with_table(frame, DbTableMeta::new_default_dialect("alias".to_string()));
+        context.collect_with_table(
+            frame,
+            DbTableMeta::new_default_dialect("alias".to_string()),
+            false,
+        );
 
         let mut ancestry = Vec::from_iter(context.frames.last().unwrap().column_ancestry.iter());
         ancestry.sort_by(|a, b| a.0.cmp(b.0));

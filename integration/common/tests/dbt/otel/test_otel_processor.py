@@ -303,6 +303,96 @@ def test_tests_report_the_sql_that_ran(build_jobs):
     assert generic["contentType"] == "sql"
 
 
+def _with_test_outcome(unique_id: str, outcome: str, **extra_attributes) -> list[str]:
+    """The recorded build, with the RUN-phase end record of one test node reporting ``outcome``."""
+    lines = []
+    for line in fixture_lines():
+        record = json.loads(line)
+        attributes = record.get("attributes") or {}
+        if (
+            attributes.get("unique_id") == unique_id
+            and record.get("record_type") == "SpanEnd"
+            and record.get("event_type", "").endswith(".NodeEvaluated")
+            and attributes.get("phase") == "EXECUTION_PHASE_RUN"
+        ):
+            attributes["node_outcome"] = outcome
+            attributes.pop("node_test_detail", None)
+            attributes.update(extra_attributes)
+            line = json.dumps(record)
+        lines.append(line)
+    return lines
+
+
+@pytest.mark.parametrize(
+    "outcome, event_type, status",
+    [("NODE_OUTCOME_SKIPPED", "ABORT", "skip"), ("NODE_OUTCOME_ERROR", "FAIL", "error")],
+)
+def test_test_that_did_not_produce_a_result(outcome, event_type, status):
+    generic = "test.otel_jaffle.unique_stg_customers_customer_id.c7614daada"
+    singular = "test.otel_jaffle.assert_positive_amounts"
+
+    generic_jobs = by_job(replay(make_processor(), _with_test_outcome(generic, outcome)))
+    singular_jobs = by_job(replay(make_processor(), _with_test_outcome(singular, outcome)))
+
+    assert generic_jobs[generic][-1]["eventType"] == event_type
+    assertion = _assertion(generic_jobs[generic])
+    assert (assertion["status"], assertion["success"], assertion["actual"]) == (status, False, None)
+
+    assert singular_jobs[singular][-1]["eventType"] == event_type
+    (test,) = singular_jobs[singular][-1]["run"]["facets"]["test"]["tests"]
+    assert (test["name"], test["type"], test["status"]) == ("assert_positive_amounts", "singular", status)
+
+
+@pytest.mark.parametrize(
+    "test_outcome, event_type",
+    [("TEST_OUTCOME_FAILED", "FAIL"), ("TEST_OUTCOME_WARNED", "COMPLETE")],
+)
+def test_failing_test_without_failing_rows_has_no_count(test_outcome, event_type):
+    # Only a passing test's empty node_test_detail means 0 failing rows.
+    generic = "test.otel_jaffle.unique_stg_customers_customer_id.c7614daada"
+    lines = _with_test_outcome(
+        generic, "NODE_OUTCOME_SUCCESS", node_test_detail={"test_outcome": test_outcome}
+    )
+
+    jobs = by_job(replay(make_processor(), lines))
+
+    assert jobs[generic][-1]["eventType"] == event_type
+    assertion = _assertion(jobs[generic])
+    assert (assertion["status"], assertion["success"]) == ("fail", False)
+    assert (assertion["actual"], assertion["expected"]) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "test_outcome, event_type, severity",
+    [("TEST_OUTCOME_WARNED", "COMPLETE", "warn"), ("TEST_OUTCOME_FAILED", "FAIL", "error")],
+)
+def test_failing_test_reports_the_severity_dbt_applied(test_outcome, event_type, severity):
+    # dbt Core v2 reports a warning promoted by --warn-error as FAILED.
+    generic = "test.otel_jaffle.unique_stg_customers_customer_id.c7614daada"
+    lines = _with_test_outcome(
+        generic,
+        "NODE_OUTCOME_SUCCESS",
+        node_test_detail={"test_outcome": test_outcome, "failing_rows": 3},
+    )
+
+    jobs = by_job(replay(make_processor(), lines))
+
+    assert jobs[generic][-1]["eventType"] == event_type
+    assertion = _assertion(jobs[generic])
+    assert (assertion["status"], assertion["severity"], assertion["actual"]) == ("fail", severity, "3")
+
+
+def test_skipped_test_with_no_op_reason_still_aborts():
+    # A no-op skip ends ephemeral models as COMPLETE, never a test.
+    generic = "test.otel_jaffle.unique_stg_customers_customer_id.c7614daada"
+    lines = _with_test_outcome(generic, "NODE_OUTCOME_SKIPPED", node_skip_reason="NODE_SKIP_REASON_NO_OP")
+
+    jobs = by_job(replay(make_processor(), lines))
+
+    assert jobs[generic][-1]["eventType"] == "ABORT"
+    assert _assertion(jobs[generic])["status"] == "skip"
+
+
 def test_unit_tests(build_jobs):
     passing = build_jobs["unit_test.otel_jaffle.stg_customers.ut_stg_customers_renames"]
     failing = build_jobs["unit_test.otel_jaffle.active_customers.ut_active_customers_wrong_expectation"]
@@ -1081,3 +1171,135 @@ def test_engine_probe_without_core_metadata(capsys):
     ):
         exec(_ENGINE_PROBE)
     assert capsys.readouterr().out == "1\n"
+
+
+FRESHNESS_COMMAND = ["dbt", "source", "freshness", "--profiles-dir", PROJECT_DIR]
+
+
+def replay_source_freshness() -> dict[str, list[dict]]:
+    processor = make_processor(command=FRESHNESS_COMMAND)
+    events = replay(
+        processor, fixture_lines("source_freshness.jsonl"), manifest="source_freshness_manifest.json"
+    )
+    return by_job(events)
+
+
+@pytest.mark.parametrize(
+    "source, event_type, status, severity, age_seconds, loaded_at_field",
+    [
+        ("orders_fresh", "COMPLETE", "pass", None, "0", "current_timestamp"),
+        ("orders_warn", "COMPLETE", "fail", "warn", "7200", "current_timestamp - interval 2 hour"),
+        ("orders_error", "FAIL", "fail", "error", "172800", "current_timestamp - interval 2 day"),
+    ],
+)
+def test_source_freshness_reports_each_check_as_a_test(
+    source, event_type, status, severity, age_seconds, loaded_at_field
+):
+    events = replay_source_freshness()[f"source.otel_jaffle.raw.{source}"]
+
+    assert [event["eventType"] for event in events] == ["START", event_type]
+    end = events[-1]
+    assert end["job"]["facets"]["jobType"]["jobType"] == "FRESHNESS"
+    assert end["job"]["facets"]["dbt_node"]["alias"] == "raw_orders"
+    assert dataset_names(end["inputs"]) == ["raw_orders"]
+    assert end["outputs"] == []
+    [test] = end["run"]["facets"]["test"]["tests"]
+    assert test["name"] == f"source.otel_jaffle.raw.{source}"
+    assert test["type"] == "freshness"
+    assert test["status"] == status
+    assert test["severity"] == severity
+    assert test["actual"] == age_seconds
+    assert test["params"] == {
+        "warn_after": {"count": 1, "period": "hour"},
+        "error_after": {"count": 1, "period": "day"},
+        "loaded_at_field": loaded_at_field,
+    }
+
+
+@pytest.mark.parametrize(
+    "source, message",
+    [
+        ("orders_fresh", None),
+        ("orders_warn", None),
+        ("orders_error", "ERROR STALE freshness of raw.orders_error"),
+    ],
+)
+def test_source_freshness_failure_carries_the_dbt_core_v1_message(source, message):
+    end = replay_source_freshness()[f"source.otel_jaffle.raw.{source}"][-1]
+
+    assert (end["run"]["facets"].get("errorMessage") or {}).get("message") == message
+
+
+def test_source_freshness_check_that_could_not_run_fails_with_the_query_error():
+    events = replay_source_freshness()["source.otel_jaffle.raw.orders_broken"]
+
+    assert [event["eventType"] for event in events] == ["START", "FAIL"]
+    assert dataset_names(events[-1]["inputs"]) == ["raw_orders"]
+    assert "Binder Error" in events[-1]["run"]["facets"]["errorMessage"]["message"]
+    [test] = events[-1]["run"]["facets"]["test"]["tests"]
+    assert test["name"] == "source.otel_jaffle.raw.orders_broken"
+    assert test["type"] == "freshness"
+    assert test["status"] == "error"
+    assert test["severity"] is None
+    assert test.get("actual") is None
+    assert test["params"] == {
+        "warn_after": {"count": 1, "period": "hour"},
+        "error_after": {"count": 1, "period": "day"},
+        "loaded_at_field": "no_such_column",
+    }
+
+
+def test_source_freshness_queries_are_sql_runs_of_their_source():
+    jobs = replay_source_freshness()
+
+    for source in ("orders_broken", "orders_error", "orders_fresh", "orders_warn"):
+        name = f"source.otel_jaffle.raw.{source}"
+        start = jobs[f"{name}.sql.1"][0]
+        assert start["job"]["facets"]["jobType"]["jobType"] == "SQL"
+        assert start["job"]["facets"]["sql"]["query"]
+        assert start["run"]["facets"]["parent"]["run"]["runId"] == jobs[name][0]["run"]["runId"]
+    broken = jobs["source.otel_jaffle.raw.orders_broken.sql.1"]
+    assert [event["eventType"] for event in broken] == ["START", "FAIL"]
+    assert "Binder Error" in broken[-1]["run"]["facets"]["errorMessage"]["message"]
+    fresh = jobs["source.otel_jaffle.raw.orders_fresh.sql.1"]
+    assert [event["eventType"] for event in fresh] == ["START", "COMPLETE"]
+
+
+def test_source_freshness_events_share_a_run_per_source():
+    jobs = replay_source_freshness()
+
+    sources = [name for name in jobs if name.startswith("source.") and ".sql." not in name]
+    assert sorted(sources) == [
+        "source.otel_jaffle.raw.orders_broken",
+        "source.otel_jaffle.raw.orders_error",
+        "source.otel_jaffle.raw.orders_fresh",
+        "source.otel_jaffle.raw.orders_warn",
+    ]
+    for name in sources:
+        assert len({event["run"]["runId"] for event in jobs[name]}) == 1
+
+
+def test_source_freshness_without_manifest_names_the_source_from_telemetry():
+    processor = make_processor(command=FRESHNESS_COMMAND)
+    events = by_job(replay(processor, fixture_lines("source_freshness.jsonl"), manifest=None))
+
+    end = events["source.otel_jaffle.raw.orders_warn"][-1]
+    assert dataset_names(end["inputs"]) == ["raw_orders"]
+    [test] = end["run"]["facets"]["test"]["tests"]
+    assert test["params"] == {}
+
+
+def test_source_freshness_without_a_parse_waits_for_the_end_of_run_manifest():
+    processor = make_processor(command=FRESHNESS_COMMAND, skip_parse=True)
+    processor.manifest_path = str(FIXTURES / "source_freshness_manifest.json")
+    jobs = by_job(replay(processor, fixture_lines("source_freshness.jsonl"), manifest=None))
+
+    parsed = replay_source_freshness()
+    sources = [name for name in parsed if name.startswith("source.")]
+    assert sources
+    for name in sources:
+        held, live = jobs[name][-1], parsed[name][-1]
+        assert held["eventType"] == live["eventType"]
+        assert held["eventTime"] == live["eventTime"]
+        assert held["run"]["facets"].get("test") == live["run"]["facets"].get("test")
+        assert held["run"]["facets"].get("errorMessage") == live["run"]["facets"].get("errorMessage")

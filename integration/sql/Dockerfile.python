@@ -1,4 +1,4 @@
-FROM python:3.9
+FROM python:3.11
 
 # This Dockerfile enables easy cross-compilation of SQL artifacts
 # if we need to create, for example, linux rust parser

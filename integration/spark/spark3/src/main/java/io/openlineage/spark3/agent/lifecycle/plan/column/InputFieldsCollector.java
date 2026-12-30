@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.fs.Path;
@@ -72,12 +73,16 @@ public class InputFieldsCollector {
 
   private static void discoverInputsFromNode(ColumnLevelLineageContext context, LogicalPlan node) {
     List<DatasetIdentifier> datasetIdentifiers = extractDatasetIdentifier(context, node);
+    Set<String> jdbcResolved = jdbcResolvedColumns(node);
     if (isQueryRelationNode(node)) {
       QueryRelationColumnLineageCollector.extractExternalInputs(context, node);
-    } else if (hasJdbcSqlColumnLineage(node)) {
-      // Skip: JdbcColumnLineageVisitor handles input collection via SqlCollector, which
-      // correctly resolves alias names to original column names. Using extractInternalInputs
-      // here would add alias names from Spark's output attributes as phantom input fields.
+    } else if (!jdbcResolved.isEmpty()) {
+      // JdbcColumnLineageVisitor handles the resolved columns via SqlCollector, which
+      // correctly resolves alias names to original column names; adding those output
+      // attributes here would create phantom input fields. Columns the parser did not
+      // resolve still get the fallback input, as a join dbtable can now parse to
+      // lineage for only some of its columns.
+      extractInternalInputs(node, context.getBuilder(), datasetIdentifiers, jdbcResolved);
     } else {
       extractInternalInputs(node, context.getBuilder(), datasetIdentifiers);
     }
@@ -95,23 +100,37 @@ public class InputFieldsCollector {
   }
 
   /**
-   * Returns true if the node is a JDBC relation whose SQL query has been parsed and column lineage
-   * is available. In that case, JdbcColumnLineageVisitor/SqlCollector will handle input collection
-   * with correct original column names rather than alias names.
+   * Returns the output column names a JDBC relation's parsed SQL query resolves, or an empty set
+   * when the node is not a JDBC relation or no lineage is available. JdbcColumnLineageVisitor
+   * handles those columns with correct original column names rather than alias names.
    */
-  private static boolean hasJdbcSqlColumnLineage(LogicalPlan node) {
-    if (!(node instanceof LogicalRelation)) return false;
-    if (!(((LogicalRelation) node).relation() instanceof JDBCRelation)) return false;
+  private static Set<String> jdbcResolvedColumns(LogicalPlan node) {
+    if (!(node instanceof LogicalRelation)) return Collections.emptySet();
+    if (!(((LogicalRelation) node).relation() instanceof JDBCRelation)) {
+      return Collections.emptySet();
+    }
     JDBCRelation relation = (JDBCRelation) ((LogicalRelation) node).relation();
     return JdbcSparkUtils.extractQueryFromSpark(relation)
-        .map(meta -> !meta.columnLineage().isEmpty())
-        .orElse(false);
+        .map(
+            meta ->
+                meta.columnLineage().stream()
+                    .map(lineage -> lineage.descendant().name())
+                    .collect(Collectors.toSet()))
+        .orElse(Collections.emptySet());
   }
 
   private static void extractInternalInputs(
       LogicalPlan node,
       ColumnLevelLineageBuilder builder,
       List<DatasetIdentifier> datasetIdentifiers) {
+    extractInternalInputs(node, builder, datasetIdentifiers, Collections.emptySet());
+  }
+
+  private static void extractInternalInputs(
+      LogicalPlan node,
+      ColumnLevelLineageBuilder builder,
+      List<DatasetIdentifier> datasetIdentifiers,
+      Set<String> skipColumns) {
 
     datasetIdentifiers.stream()
         .forEach(
@@ -119,6 +138,7 @@ public class InputFieldsCollector {
               ScalaConversionUtils.fromSeq(node.output()).stream()
                   .filter(attr -> attr instanceof AttributeReference)
                   .map(attr -> (AttributeReference) attr)
+                  .filter(attr -> !skipColumns.contains(attr.name()))
                   .collect(Collectors.toList())
                   .forEach(attr -> builder.addInput(attr.exprId(), di, attr.name()));
             });
@@ -158,6 +178,9 @@ public class InputFieldsCollector {
       // implemented in
       // io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelLineageUtils.collectInputsAndExpressionDependencies
       // requires merging multiple LogicalPlans
+    } else if (CteRelations.isReference(node)) {
+      // not a dataset: inputs are collected from the matching CTERelationDef, and the reference
+      // is linked to it in ExpressionDependencyCollector
     } else if (node instanceof OneRowRelation
         || node instanceof LocalRelation
         || node instanceof ExternalRDD

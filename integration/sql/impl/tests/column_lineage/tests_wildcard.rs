@@ -1755,15 +1755,15 @@ fn test_in_unnest_array_subquery_in_select_list_adds_no_column() {
 }
 
 #[test]
-fn test_star_over_derived_table_with_scalar_subquery_replace_offers_nothing() {
-    // A REPLACE expression is an operand, not a projection of the
-    // derived table: its subquery's inner name b is not an output.
+fn test_star_over_derived_table_with_scalar_subquery_replace_credits_replaced_column() {
+    // A REPLACE expression credits the replaced column; its
+    // subquery's inner name b is not an output of its own.
     let output = test_sql_dialect(
         "SELECT * FROM (SELECT * REPLACE((SELECT b FROM t3) AS a) FROM t1) d",
         "bigquery",
     )
     .unwrap();
-    assert_eq!(output.column_lineage, vec![]);
+    assert_eq!(output.column_lineage, vec![lineage("a", "t3", "b")]);
 }
 
 #[test]
@@ -1815,10 +1815,13 @@ fn test_explicit_reference_to_cte_with_scalar_subquery() {
 
 #[test]
 fn test_function_argument_scalar_subquery_adds_no_column() {
-    // A scalar subquery as a function argument is an operand: its
-    // inner name must not pool into the outer b.
+    // A scalar subquery as a function argument credits the enclosing
+    // column a; its inner name must not pool into the outer b.
     let output = test_sql("SELECT b, coalesce((SELECT b FROM t3), 0) AS a FROM t1").unwrap();
-    assert_eq!(output.column_lineage, vec![lineage("b", "t1", "b")]);
+    assert_eq!(
+        output.column_lineage,
+        vec![lineage("a", "t3", "b"), lineage("b", "t1", "b")]
+    );
     assert_eq!(
         output.table_lineage.in_tables,
         vec![table("t1"), table("t3")]
@@ -1940,5 +1943,206 @@ fn test_star_over_derived_table_with_correlated_scalar_subquery_offers_columns()
     assert_eq!(
         output.table_lineage.in_tables,
         vec![table("t1"), table("t2")]
+    );
+}
+
+fn edges(sql: &str, dialect: &str) -> Vec<String> {
+    let mut result: Vec<String> = test_sql_dialect(sql, dialect)
+        .unwrap()
+        .column_lineage
+        .iter()
+        .flat_map(|c| {
+            c.lineage.iter().map(move |l| {
+                format!(
+                    "{} <- {}.{}",
+                    c.descendant.name,
+                    l.origin
+                        .as_ref()
+                        .map(|t| t.qualified_name())
+                        .unwrap_or_default(),
+                    l.name
+                )
+            })
+        })
+        .collect();
+    result.sort();
+    result
+}
+
+#[test]
+fn test_cte_named_like_source_table_explicit_columns() {
+    assert_eq!(
+        edges(
+            "WITH orders AS (SELECT id, amt FROM orders) SELECT id, amt FROM orders",
+            "postgres"
+        ),
+        vec!["amt <- orders.amt", "id <- orders.id"]
+    );
+    assert_eq!(
+        edges(
+            "INSERT INTO o WITH orders AS (SELECT id FROM orders) SELECT id FROM orders",
+            "postgres"
+        ),
+        vec!["id <- orders.id"]
+    );
+    assert_eq!(
+        edges(
+            "WITH orders AS (SELECT id FROM orders), f AS (SELECT id FROM orders) SELECT id FROM f",
+            "postgres"
+        ),
+        vec!["id <- orders.id"]
+    );
+    assert_eq!(
+        edges(
+            "WITH c AS (SELECT a FROM src) SELECT a FROM c AS src",
+            "postgres"
+        ),
+        vec!["a <- src.a"]
+    );
+}
+
+#[test]
+fn test_scalar_subquery_operands_credit_enclosing_column() {
+    assert_eq!(
+        edges(
+            "SELECT COALESCE((SELECT id FROM dim), -1) AS id FROM f",
+            "postgres"
+        ),
+        vec!["id <- dim.id"]
+    );
+    assert_eq!(
+        edges(
+            "SELECT COALESCE((SELECT x FROM b), a.y) AS c FROM a",
+            "postgres"
+        ),
+        vec!["c <- a.y", "c <- b.x"]
+    );
+    assert_eq!(
+        edges(
+            "SELECT CAST((SELECT v FROM t2) AS int) AS v FROM t1",
+            "postgres"
+        ),
+        vec!["v <- t2.v"]
+    );
+    assert_eq!(
+        edges(
+            "SELECT CASE WHEN a > 1 THEN (SELECT v FROM t2) ELSE 0 END AS v FROM t1",
+            "postgres"
+        ),
+        vec!["v <- t1.a", "v <- t2.v"]
+    );
+    assert_eq!(
+        edges(
+            "SELECT a + (SELECT max(b) FROM t2) AS x FROM t1",
+            "postgres"
+        ),
+        vec!["x <- t1.a", "x <- t2.b"]
+    );
+    assert_eq!(
+        edges("SELECT ARRAY(SELECT id FROM s) AS id FROM t", "bigquery"),
+        vec!["id <- s.id"]
+    );
+}
+
+#[test]
+fn test_dbt_source_wildcard_cte_offers_no_phantom_lineage() {
+    assert_eq!(
+        edges(
+            "WITH source AS (SELECT * FROM raw.orders), renamed AS (SELECT id FROM source) SELECT * FROM renamed",
+            "postgres"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        edges(
+            "WITH source AS (SELECT * FROM raw.orders), renamed AS (SELECT id FROM source), final AS (SELECT * FROM renamed) SELECT * FROM final",
+            "postgres"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        edges(
+            "WITH source AS (SELECT * FROM raw.orders) SELECT s.* FROM (SELECT id FROM source) s",
+            "postgres"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        edges(
+            "WITH source AS (SELECT id FROM raw.orders), renamed AS (SELECT id FROM source) SELECT * FROM renamed",
+            "postgres"
+        ),
+        vec!["id <- raw.orders.id"]
+    );
+}
+
+#[test]
+fn test_star_over_semi_and_anti_joins() {
+    assert_eq!(
+        edges(
+            "SELECT * FROM (SELECT a FROM t1) x LEFT SEMI JOIN (SELECT b FROM t2) y ON x.a = y.b",
+            "postgres"
+        ),
+        vec!["a <- t1.a"]
+    );
+    assert_eq!(
+        edges(
+            "SELECT * FROM (SELECT a FROM t1) x LEFT ANTI JOIN (SELECT b FROM t2) y ON x.a = y.b",
+            "postgres"
+        ),
+        vec!["a <- t1.a"]
+    );
+    assert_eq!(
+        edges(
+            "SELECT * FROM (SELECT a FROM t1) x RIGHT SEMI JOIN (SELECT b FROM t2) y ON x.a = y.b",
+            "postgres"
+        ),
+        vec!["b <- t2.b"]
+    );
+    assert_eq!(
+        edges("WITH x AS (SELECT a FROM t1), y AS (SELECT b FROM t2) SELECT * FROM x LEFT ANTI JOIN y ON x.a = y.b", "postgres"),
+        vec!["a <- t1.a"]
+    );
+}
+
+#[test]
+fn test_unaliased_scalar_subquery_output_name() {
+    assert_eq!(
+        edges(
+            "SELECT s.name FROM (SELECT (SELECT name FROM d) FROM f) s",
+            "postgres"
+        ),
+        vec!["name <- d.name"]
+    );
+    assert_eq!(
+        edges(
+            "WITH s AS (SELECT (SELECT name FROM d) FROM f) SELECT name FROM s",
+            "postgres"
+        ),
+        vec!["name <- d.name"]
+    );
+}
+
+#[test]
+fn test_unnest_array_subquery_explicit_reference() {
+    assert_eq!(
+        edges(
+            "SELECT x FROM UNNEST(ARRAY(SELECT x FROM c)) AS x",
+            "bigquery"
+        ),
+        vec!["x <- c.x"]
+    );
+}
+
+#[test]
+fn test_star_over_derived_table_named_like_source() {
+    // Known limitation: the column looks like its own ancestor, so it is
+    // skipped rather than reporting id <- orders.id or an empty lineage.
+    assert_eq!(
+        edges(
+            "SELECT * FROM (SELECT id FROM orders) AS orders",
+            "postgres"
+        ),
+        Vec::<String>::new()
     );
 }

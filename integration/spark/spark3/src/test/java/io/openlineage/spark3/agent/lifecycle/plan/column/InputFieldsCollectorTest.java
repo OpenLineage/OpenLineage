@@ -26,6 +26,7 @@ import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
 import io.openlineage.spark3.agent.utils.DataSourceV2RelationDatasetExtractor;
 import io.openlineage.sql.ColumnLineage;
+import io.openlineage.sql.ColumnMeta;
 import io.openlineage.sql.DbTableMeta;
 import io.openlineage.sql.SqlMeta;
 import java.net.URI;
@@ -417,6 +418,7 @@ class InputFieldsCollectorTest {
 
     SqlMeta sqlMeta = mock(SqlMeta.class);
     ColumnLineage columnLineage = mock(ColumnLineage.class);
+    when(columnLineage.descendant()).thenReturn(new ColumnMeta(null, "namex"));
     when(sqlMeta.columnLineage()).thenReturn(Collections.singletonList(columnLineage));
     when(sqlMeta.inTables())
         .thenReturn(Collections.singletonList(new DbTableMeta(null, null, "source_table")));
@@ -441,6 +443,62 @@ class InputFieldsCollectorTest {
     // "namex" must never appear as an input field — it is an alias, not a source column.
     // Before the fix, extractInternalInputs() would add it from Spark's output attributes.
     verify(builder, never()).addInput(any(), any(), eq("namex"));
+  }
+
+  @Test
+  void jdbcUnresolvedColumnsStillGetFallbackInput() {
+    JDBCRelation jdbcRelation = createMockJdbcRelation();
+
+    AttributeReference resolvedAttr = mock(AttributeReference.class);
+    when(resolvedAttr.exprId()).thenReturn(ExprId.apply(101));
+    when(resolvedAttr.name()).thenReturn("id");
+    AttributeReference unresolvedAttr = mock(AttributeReference.class);
+    when(unresolvedAttr.exprId()).thenReturn(ExprId.apply(102));
+    when(unresolvedAttr.name()).thenReturn("total");
+
+    LogicalRelation logicalRelation = mock(LogicalRelation.class);
+    when(logicalRelation.catalogTable()).thenReturn(Option.empty());
+    when(logicalRelation.relation()).thenReturn(jdbcRelation);
+    when(logicalRelation.output())
+        .thenReturn(
+            scala.collection.JavaConverters.collectionAsScalaIterableConverter(
+                    Arrays.asList(resolvedAttr, unresolvedAttr))
+                .asScala()
+                .toSeq());
+
+    // A join dbtable can parse to lineage for only some columns: id is
+    // resolved, total from orders is not.
+    SqlMeta sqlMeta = mock(SqlMeta.class);
+    ColumnLineage columnLineage = mock(ColumnLineage.class);
+    when(columnLineage.descendant()).thenReturn(new ColumnMeta(null, "id"));
+    when(sqlMeta.columnLineage()).thenReturn(Collections.singletonList(columnLineage));
+    when(sqlMeta.inTables())
+        .thenReturn(
+            Arrays.asList(
+                new DbTableMeta(null, null, "users"), new DbTableMeta(null, null, "orders")));
+
+    when(context.getNamespaceResolver())
+        .thenReturn(new DatasetNamespaceCombinedResolver(new SparkOpenLineageConfig()));
+    when(openLineageContext.getOpenLineageConfig()).thenReturn(new SparkOpenLineageConfig());
+
+    LogicalPlan plan = createPlanWithGrandChild(logicalRelation);
+
+    try (MockedStatic<JdbcSparkUtils> mockedJdbcUtils = mockStatic(JdbcSparkUtils.class)) {
+      mockedJdbcUtils
+          .when(() -> JdbcSparkUtils.extractQueryFromSpark(jdbcRelation))
+          .thenReturn(Optional.of(sqlMeta));
+      mockedJdbcUtils
+          .when(() -> JdbcSparkUtils.getDatasetIdentifier(any(), any()))
+          .thenCallRealMethod();
+
+      InputFieldsCollector.collect(context, plan);
+    }
+
+    verify(builder, never()).addInput(any(), any(), eq("id"));
+    // The fallback adds an unresolved column to every input dataset, as it
+    // did before partial lineage existed; it cannot tell which table
+    // total came from.
+    verify(builder, times(2)).addInput(any(), any(), eq("total"));
   }
 
   @Test

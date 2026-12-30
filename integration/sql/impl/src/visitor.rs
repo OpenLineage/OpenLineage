@@ -9,14 +9,14 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{anyhow, Result};
 use sqlparser::ast::{
-    AccessExpr, AlterTableOperation, CopyIntoSnowflakeKind, CreateTableLikeKind, Expr, FromTable,
-    Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident,
-    InTarget, Join, JoinConstraint, JoinOperator, MergeAction, MergeInsertKind, MergeUpdateKind,
-    MultiTableInsertIntoClause, ObjectName, ObjectNamePart, Query, RenameTableNameKind, Select,
-    SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Statement, Subscript, Table, TableAlias,
-    TableAliasColumnDef, TableFactor, TableFunctionArgs, TableObject, TableWithJoins,
-    UpdateTableFromKind, Use, Value, ValueWithSpan, WildcardAdditionalOptions, WindowSpec,
-    WindowType, With,
+    AccessExpr, AlterTableOperation, BinaryOperator, CopyIntoSnowflakeKind, CreateTableLikeKind,
+    Expr, FromTable, Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause,
+    FunctionArguments, Ident, InTarget, Join, JoinConstraint, JoinOperator, MergeAction,
+    MergeInsertKind, MergeUpdateKind, MultiTableInsertIntoClause, ObjectName, ObjectNamePart,
+    Query, RenameTableNameKind, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr,
+    Statement, Subscript, Table, TableAlias, TableAliasColumnDef, TableFactor, TableFunctionArgs,
+    TableObject, TableWithJoins, UpdateTableFromKind, Use, Value, ValueWithSpan,
+    WildcardAdditionalOptions, WindowSpec, WindowType, With,
 };
 use sqlparser::dialect::{
     DatabricksDialect, Dialect, MsSqlDialect, MySqlDialect, SnowflakeDialect,
@@ -44,10 +44,6 @@ impl Visit for With {
             if recursive {
                 context.declare_recursive_cte(cte.alias.name.clone());
             }
-            context.add_table_alias(
-                DbTableMeta::new_default_dialect("".to_string()),
-                cte.alias.name.clone(),
-            );
             context.push_frame();
             cte.query.visit(context)?;
             let frame = context.pop_frame();
@@ -176,7 +172,7 @@ impl Visit for With {
                     }
                 }
                 let table = context.table_meta(vec![cte.alias.name.clone()]);
-                context.collect_with_table(f, table);
+                context.collect_with_table(f, table, true);
             }
             let is_dml = matches!(
                 *cte.query.body,
@@ -216,7 +212,7 @@ impl Visit for TableFactor {
                 if context.is_main() {
                     match cte {
                         Some(cte) => context.mark_table_as_used(&cte),
-                        None => context.add_relation_input(table),
+                        None => context.add_input(effective_idents.clone()),
                     }
                 } else {
                     // A dependency keeps the name as written: `adjust_cte_dependencies`
@@ -283,7 +279,10 @@ impl Visit for TableFactor {
                         frame.withhold_wildcard_columns();
                     }
                     let table = context.table_meta(vec![alias.name.clone()]);
-                    context.collect_with_table(frame, table);
+                    let names_a_cte = context
+                        .cte_named_by(std::slice::from_ref(&alias.name))
+                        .is_some();
+                    context.collect_with_table(frame, table, names_a_cte);
                 } else {
                     if !folded {
                         frame.withhold_wildcard_columns();
@@ -314,6 +313,10 @@ impl Visit for TableFactor {
                 // columns of this query and must not reach the wildcard.
                 for array_expr in array_exprs {
                     context.push_frame();
+                    // Pool the subquery's columns in this frame, as a join
+                    // condition does: explicit references resolve through
+                    // them, and collect_withheld keeps them from `*`.
+                    context.set_pool_subquery_operands();
                     array_expr.visit(context)?;
                     let frame = context.pop_frame().unwrap();
                     collect_withheld(context, frame);
@@ -337,24 +340,37 @@ fn is_scalar_subquery(expr: &Expr) -> bool {
     }
 }
 
-/// Visits an operand of a larger expression. A scalar subquery operand -
-/// a comparison against one, `ANY(ARRAY(SELECT ...))`'s array, a
-/// function argument - is not a projection of the enclosing query: its
-/// selected columns must not register in this frame, where they would
-/// pool into an outer column that shares their inner name. It is
-/// visited isolated, as `EXISTS` and `IN` subqueries are; its tables
-/// still count as inputs, and the enclosing expression's other operands
-/// still contribute to the enclosing column. Every composite arm of
-/// `Expr::visit` (and the function and window visits) goes through
-/// here for its child expressions. The exception is a
-/// join condition: its frame is already withheld from wildcard
-/// expansion, and explicit references resolve through the ancestry it
-/// pools, so operands there keep registering as they did before.
+/// Visits a value operand of a larger expression. A scalar subquery
+/// operand - a function argument, a CAST, one side of an arithmetic
+/// expression - contributes its value to the enclosing column, so it
+/// is credited to that column as `visit_projection_expr` does, without
+/// its inner name registering in this frame and pooling into an outer
+/// column that shares it. The exception is a join condition: its frame
+/// is already withheld from wildcard expansion, and explicit references
+/// resolve through the ancestry it pools, so operands there keep
+/// registering as they did before.
 fn visit_operand(expr: &Expr, context: &mut Context) -> Result<()> {
+    if is_scalar_subquery(expr) && !context.pool_subquery_operands() {
+        visit_projection_expr(expr, context)
+    } else {
+        expr.visit(context)
+    }
+}
+
+/// Visits an operand of a predicate: a comparison, a CASE condition, a
+/// BETWEEN bound. Its columns still credit the enclosing column, but a
+/// scalar subquery there only filters, so it is visited isolated, as
+/// `EXISTS` and `IN` subqueries are; its tables still count as inputs.
+fn visit_predicate_operand(expr: &Expr, context: &mut Context) -> Result<()> {
     if is_scalar_subquery(expr) && !context.pool_subquery_operands() {
         visit_isolated(context, |ctx| expr.visit(ctx))
     } else {
-        expr.visit(context)
+        // Mark the predicate so a function over a subquery inside it
+        // (`ANY(ARRAY(SELECT ...))`) isolates that subquery too.
+        let previous = context.set_predicate_operand(true);
+        let result = expr.visit(context);
+        context.set_predicate_operand(previous);
+        result
     }
 }
 
@@ -425,14 +441,31 @@ impl Visit for Expr {
                     // subquery is isolated by the operand visit and by
                     // the function visit inside it.
                     visit_operand(expr, context)?;
-                    visit_operand(array_expr, context)?;
+                    visit_predicate_operand(array_expr, context)?;
                 }
                 // `x IN table_name` (SQLite) is not supported for lineage extraction.
                 InTarget::Table { .. } => {}
             },
-            Expr::BinaryOp { left, op: _, right } => {
-                visit_operand(left, context)?;
-                visit_operand(right, context)?;
+            Expr::BinaryOp { left, op, right } => {
+                if matches!(
+                    op,
+                    BinaryOperator::Eq
+                        | BinaryOperator::NotEq
+                        | BinaryOperator::Lt
+                        | BinaryOperator::Gt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::GtEq
+                        | BinaryOperator::Spaceship
+                        | BinaryOperator::And
+                        | BinaryOperator::Or
+                        | BinaryOperator::Xor
+                ) {
+                    visit_predicate_operand(left, context)?;
+                    visit_predicate_operand(right, context)?;
+                } else {
+                    visit_operand(left, context)?;
+                    visit_operand(right, context)?;
+                }
             }
             Expr::UnaryOp { op: _, expr } => {
                 visit_operand(expr, context)?;
@@ -448,7 +481,7 @@ impl Visit for Expr {
                 }
 
                 for case_when in conditions {
-                    visit_operand(&case_when.condition, context)?;
+                    visit_predicate_operand(&case_when.condition, context)?;
                     visit_operand(&case_when.result, context)?;
                 }
 
@@ -489,7 +522,7 @@ impl Visit for Expr {
             | Expr::IsUnknown(expr)
             | Expr::IsNotUnknown(expr)
             | Expr::IsJson { expr, .. } => {
-                visit_operand(expr, context)?;
+                visit_predicate_operand(expr, context)?;
             }
             Expr::AnyOp {
                 left,
@@ -502,11 +535,11 @@ impl Visit for Expr {
                 compare_op: _,
                 right,
             } => {
-                visit_operand(left, context)?;
+                visit_predicate_operand(left, context)?;
                 // `x = ANY (SELECT ...)` and `x = ANY(ARRAY(SELECT
                 // ...))` are predicates like `IN`: the subquery's
                 // columns are not outputs here.
-                visit_operand(right, context)?;
+                visit_predicate_operand(right, context)?;
             }
             Expr::Between {
                 expr,
@@ -514,9 +547,9 @@ impl Visit for Expr {
                 low,
                 high,
             } => {
-                visit_operand(expr, context)?;
-                visit_operand(low, context)?;
-                visit_operand(high, context)?;
+                visit_predicate_operand(expr, context)?;
+                visit_predicate_operand(low, context)?;
+                visit_predicate_operand(high, context)?;
             }
             Expr::Like {
                 negated: _,
@@ -539,10 +572,10 @@ impl Visit for Expr {
                 escape_char,
                 ..
             } => {
-                visit_operand(expr, context)?;
-                visit_operand(pattern, context)?;
+                visit_predicate_operand(expr, context)?;
+                visit_predicate_operand(pattern, context)?;
                 if let Some(escape) = escape_char {
-                    visit_operand(escape, context)?;
+                    visit_predicate_operand(escape, context)?;
                 }
             }
             Expr::Cast { expr, .. } => {
@@ -659,8 +692,8 @@ impl Visit for Expr {
                 visit_operand(value, context)?;
             }
             Expr::IsDistinctFrom(left, right) | Expr::IsNotDistinctFrom(left, right) => {
-                visit_operand(left, context)?;
-                visit_operand(right, context)?;
+                visit_predicate_operand(left, context)?;
+                visit_predicate_operand(right, context)?;
             }
             _ => {}
         }
@@ -679,8 +712,12 @@ impl Visit for Function {
             FunctionArguments::Subquery(query) => {
                 if context.pool_subquery_operands() {
                     query.visit(context)?
-                } else {
+                } else if context.predicate_operand() {
                     visit_isolated(context, |ctx| query.visit(ctx))?
+                } else {
+                    // `ARRAY(SELECT id FROM s)` contributes its values to
+                    // the enclosing column, like a scalar subquery operand.
+                    visit_projection_expr(&Expr::Subquery(query.clone()), context)?
                 }
             }
             FunctionArguments::List(arguments) => {
@@ -689,13 +726,13 @@ impl Visit for Function {
                 }
                 for clause in &arguments.clauses {
                     if let FunctionArgumentClause::Where(predicate) = clause {
-                        visit_operand(predicate, context)?;
+                        visit_predicate_operand(predicate, context)?;
                     }
                 }
             }
         }
         if let Some(filter) = &self.filter {
-            visit_operand(filter, context)?;
+            visit_predicate_operand(filter, context)?;
         }
         if let Some(spec) = &self.over {
             spec.visit(context)?;
@@ -837,9 +874,9 @@ fn visit_wildcard_replacements(
             let descendant =
                 wildcard_replacement_name(options, &item.column_name, context.dialect().as_base());
             context.set_column_context(Some(ColumnMeta::new(descendant, None)));
-            // The replacement is an operand of the wildcard, not a
-            // projection: a scalar subquery there registers nothing
-            // under its inner name.
+            // The replacement's lineage comes from its expression,
+            // credited to the replaced column set above; a scalar
+            // subquery there registers nothing under its inner name.
             visit_operand(&item.expr, context)?;
         }
         context.set_column_context(None);
@@ -945,11 +982,21 @@ impl Visit for Select {
 /// Visits the FROM items of a SELECT and returns the frame holding their
 /// tables.
 fn visit_from(from: &[TableWithJoins], context: &mut Context) -> Result<ContextFrame> {
-    fn visit_item(item: &impl Visit, relation: &TableFactor, context: &mut Context) -> Result<()> {
+    fn visit_item(
+        item: &impl Visit,
+        relation: &TableFactor,
+        withhold: bool,
+        context: &mut Context,
+    ) -> Result<()> {
         context.push_frame();
         item.visit(context)?;
         offer_cte_columns(context, relation);
-        let frame = context.pop_frame().unwrap();
+        let mut frame = context.pop_frame().unwrap();
+        if withhold {
+            // The filtering side of a semi or anti join is not in the
+            // output, so a wildcard must not expand its columns.
+            frame.withhold_wildcard_columns();
+        }
         context.collect_aliases(&frame);
         context.collect(frame);
         Ok(())
@@ -957,9 +1004,24 @@ fn visit_from(from: &[TableWithJoins], context: &mut Context) -> Result<ContextF
 
     context.push_frame();
     for table in from {
-        visit_item(&table.relation, &table.relation, context)?;
+        visit_item(&table.relation, &table.relation, false, context)?;
         for join in &table.joins {
-            visit_item(join, &join.relation, context)?;
+            let filtering_right = matches!(
+                join.join_operator,
+                JoinOperator::Semi(_)
+                    | JoinOperator::LeftSemi(_)
+                    | JoinOperator::Anti(_)
+                    | JoinOperator::LeftAnti(_)
+            );
+            if matches!(
+                join.join_operator,
+                JoinOperator::RightSemi(_) | JoinOperator::RightAnti(_)
+            ) {
+                // The output is the right side alone; everything
+                // collected so far is the filtering side.
+                context.withhold_current_wildcard_columns();
+            }
+            visit_item(join, &join.relation, filtering_right, context)?;
         }
     }
 
@@ -1039,6 +1101,32 @@ fn visit_select_clauses(
                     Expr::CompoundIdentifier(ids) => context.set_column_context(Some(
                         ColumnMeta::new(ids.last().unwrap().value.clone(), None),
                     )),
+                    // An unaliased scalar subquery keeps its own output
+                    // name when that name is unique in the select list,
+                    // as it did when its columns pooled here; otherwise
+                    // it gets a generated name so it cannot pool into a
+                    // sibling column of the same name.
+                    _ if is_scalar_subquery(expr) => {
+                        match scalar_subquery_output_name(expr).filter(|name| {
+                            select_output_names(select).is_some_and(|names| {
+                                names.iter().filter(|n| n.as_deref() == Some(name)).count() == 0
+                            }) && select
+                                .projection
+                                .iter()
+                                .filter(|item| {
+                                    matches!(item, SelectItem::UnnamedExpr(e)
+                                        if scalar_subquery_output_name(e).as_deref()
+                                            == Some(name.as_str()))
+                                })
+                                .count()
+                                == 1
+                        }) {
+                            Some(name) => {
+                                context.set_column_context(Some(ColumnMeta::new(name, None)))
+                            }
+                            None => context.set_unnamed_column_context(),
+                        }
+                    }
                     _ => context.set_unnamed_column_context(),
                 };
                 visit_projection_expr(expr, context)?;
@@ -1492,8 +1580,23 @@ impl Visit for Statement {
 
 impl Visit for Table {
     fn visit(&self, context: &mut Context) -> Result<()> {
+        // `TABLE c` reads CTE `c` when one is in scope, as `FROM c` does: in
+        // the main body it marks the CTE as used, and in another CTE's body it
+        // records a dependency that `adjust_cte_dependencies` resolves. A
+        // schema-qualified `TABLE s.c` names a table, never a CTE, and keeps
+        // its schema.
         if let Some(name) = &self.table_name {
-            context.add_input(vec![Ident::new(name.to_string())])
+            let idents: Vec<Ident> = self
+                .schema_name
+                .iter()
+                .chain(std::iter::once(name))
+                .map(|part| Ident::new(part.to_string()))
+                .collect();
+            match context.cte_named_by(&idents) {
+                Some(cte) if context.is_main() => context.mark_table_as_used(&cte),
+                Some(_) => context.add_table_dependency(idents),
+                None => context.add_input(idents),
+            }
         }
         Ok(())
     }
@@ -1737,6 +1840,18 @@ fn fold_set_operation_columns(frame: &mut ContextFrame, query: &Query) -> bool {
             .extend(ancestors);
     }
     true
+}
+
+/// The single output name of a scalar subquery, when it is known.
+fn scalar_subquery_output_name(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Subquery(query) => match derived_output_names(query)?.as_slice() {
+            [Some(name)] => Some(name.clone()),
+            _ => None,
+        },
+        Expr::Nested(inner) => scalar_subquery_output_name(inner),
+        _ => None,
+    }
 }
 
 /// The output column names of a query in projection order, or None when

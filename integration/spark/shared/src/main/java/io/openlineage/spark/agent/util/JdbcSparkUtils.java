@@ -118,12 +118,13 @@ public class JdbcSparkUtils {
   }
 
   /**
-   * Parses {@code dbtable} as {@code select * from <dbtable>}. That has no column lineage, so a
-   * single subquery like {@code (SELECT ...) t} is parsed on its own instead: the text between its
-   * first {@code (} and last {@code )}. A dbtable that only starts with a subquery is told apart by
-   * the parser: that text then fails to parse, e.g. for {@code (SELECT ...) a JOIN (SELECT ...) b
-   * ON ...}, or reads fewer tables than the whole dbtable, e.g. for {@code (SELECT ...) a JOIN b ON
-   * ...}. Leaving quoting and comments to the parser keeps every dialect's lexical rules.
+   * Parses {@code dbtable} as {@code select * from <dbtable>}, which gives column lineage for
+   * subqueries in it. A single subquery like {@code (SELECT ...) t} is also parsed on its own: the
+   * text between its first {@code (} and last {@code )}. A dbtable that only starts with a subquery
+   * is told apart by the parser: that text then fails to parse, e.g. for {@code (SELECT ...) a JOIN
+   * (SELECT ...) b ON ...}, or reads fewer tables than the whole dbtable, e.g. for {@code (SELECT
+   * ...) a JOIN b ON ...}. Leaving quoting and comments to the parser keeps every dialect's lexical
+   * rules.
    */
   private static Optional<SqlMeta> parseDbtable(String dbtable, String dialect) {
     Optional<SqlMeta> wholeTable = parse("select * from " + dbtable, dialect);
