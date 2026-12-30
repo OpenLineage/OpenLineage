@@ -17,6 +17,10 @@ from openlineage.common.models import DbColumn, DbTableSchema
 from openlineage.common.sql import DbTableMeta
 
 
+def _ascii_lower(value: str) -> str:
+    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in value)
+
+
 @attr.define
 class RedshiftFacets:
     run_facets: dict[str, BaseFacet]
@@ -88,19 +92,57 @@ class RedshiftDataDatasetsProvider:
         )
 
     def _get_dataset_from_tables(self, tables: list[DbTableMeta], source: Source) -> list[Dataset]:
-        try:
-            return [
+        datasets: list[Dataset] = []
+        for table in tables:
+            # Redshift stores unquoted names in lowercase (quoted names too, unless
+            # case-sensitive identifiers are enabled), so lowercase the
+            # parts taken from the SQL that were not quoted; a successful
+            # lookup returns them in lowercase too. Fold ASCII only, matching
+            # Redshift, so non-ASCII characters keep their case.
+            quote_style = table.quote_style
+            database_name = table.database or self.connection_details.get("database")
+            if table.database and not (quote_style and quote_style.database):
+                database_name = _ascii_lower(table.database)
+            lookup_failed = False
+            try:
+                table_schema = self._get_table(table)
+            except Exception as e:
+                self.logger.warning(f"Could not extract schema for {table.qualified_name} from redshift. {e}")
+                table_schema = None
+                lookup_failed = True
+            if table_schema is None:
+                if not lookup_failed and not table.schema:
+                    # No columns and no schema in the SQL: this can be a
+                    # temporary table from another session, and reporting
+                    # it would connect unrelated jobs that reuse the name.
+                    continue
+                # Keep the dataset even without a schema, whether the lookup
+                # failed or returned no columns, so the table stays in lineage.
+                schema_name = table.schema
+                if schema_name and not (quote_style and quote_style.schema):
+                    schema_name = _ascii_lower(schema_name)
+                table_name = table.name
+                if not (quote_style and quote_style.name):
+                    table_name = _ascii_lower(table_name)
+                datasets.append(
+                    Dataset.from_table(
+                        source,
+                        table_name,
+                        schema_name=schema_name,
+                        # Without a schema, a database prefix would read as
+                        # schema.table; keep the bare name instead.
+                        database_name=database_name if schema_name else None,
+                    )
+                )
+                continue
+            datasets.append(
                 Dataset.from_table_schema(
                     source=source,
                     table_schema=table_schema,
-                    database_name=self.connection_details.get("database"),
+                    database_name=database_name,
                 )
-                for table_schema in self._get_table_schemas(tables)
-                if table_schema is not None
-            ]
-        except Exception as e:
-            self.logger.warning(f"Could not extract schema from redshift. {e}")
-            return [Dataset.from_table(source, table.name) for table in tables]
+            )
+        return datasets
 
     def _get_authority(self) -> str:
         return f"{self.connection_details['cluster_identifier']}.{self.connection_details.get('region')}:5439"
@@ -111,11 +153,6 @@ class RedshiftDataDatasetsProvider:
         except Exception as e:
             self.logger.warning(f"Could not extract output schema from redshift. {e}")
         return None
-
-    def _get_table_schemas(self, tables: list[DbTableMeta]) -> list[DbTableSchema]:
-        if not tables:
-            return []
-        return [schema for table in tables if (schema := self._get_table(table)) is not None]
 
     def _get_table(self, table: DbTableMeta) -> DbTableSchema | None:
         kwargs: dict[str, Any] = {
