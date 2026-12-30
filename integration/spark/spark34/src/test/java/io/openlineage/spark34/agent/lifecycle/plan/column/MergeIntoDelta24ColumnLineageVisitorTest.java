@@ -5,6 +5,7 @@
 
 package io.openlineage.spark34.agent.lifecycle.plan.column;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -12,13 +13,19 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import io.openlineage.client.OpenLineage;
+import io.openlineage.client.utils.DatasetIdentifier;
 import io.openlineage.client.utils.TransformationInfo;
+import io.openlineage.spark.agent.Versions;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilder;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageContext;
+import io.openlineage.spark.agent.lifecycle.plan.column.ExpressionTemplate;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.api.OpenLineageContext;
+import io.openlineage.spark.api.SparkOpenLineageConfig;
 import io.openlineage.spark3.agent.lifecycle.plan.column.InputFieldsCollector;
 import io.openlineage.spark3.agent.lifecycle.plan.column.OutputFieldsCollector;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Optional;
 import org.apache.spark.sql.catalyst.expressions.AttributeReference;
@@ -57,6 +64,7 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
   ExprId action2ExprId = mock(ExprId.class);
   final String DESCRIPTION_1 = "col_1";
   final String DESCRIPTION_2 = "col_2";
+  private static final String TARGET_C = "target_c";
 
   @BeforeEach
   void setup() {
@@ -157,5 +165,79 @@ class MergeIntoDelta24ColumnLineageVisitorTest {
             eq(action2ExprId),
             eq(DESCRIPTION_2),
             eq(TransformationInfo.identity(DESCRIPTION_2)));
+  }
+
+  @Test
+  void testProjectedSourceColumnExpandsWithDescriptionsEnabled() {
+    OpenLineage openLineage = new OpenLineage(Versions.OPEN_LINEAGE_PRODUCER_URI);
+    SparkOpenLineageConfig config = new SparkOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(true);
+    when(olContext.getOpenLineage()).thenReturn(openLineage);
+    when(olContext.getOpenLineageConfig()).thenReturn(config);
+
+    OpenLineage.SchemaDatasetFacet schema =
+        openLineage.newSchemaDatasetFacet(
+            Collections.singletonList(
+                openLineage
+                    .newSchemaDatasetFacetFieldsBuilder()
+                    .name(TARGET_C)
+                    .type("int")
+                    .build()));
+    ColumnLevelLineageBuilder realBuilder = new ColumnLevelLineageBuilder(schema, olContext);
+    ColumnLevelLineageContext realCtx = mock(ColumnLevelLineageContext.class);
+    when(realCtx.getBuilder()).thenReturn(realBuilder);
+    when(realCtx.getOlContext()).thenReturn(olContext);
+
+    ExprId srcA = ExprId.apply(10L);
+    ExprId projectedP = ExprId.apply(11L);
+    ExprId targetC = ExprId.apply(12L);
+    realBuilder.addOutput(targetC, TARGET_C);
+    realBuilder.addInput(srcA, new DatasetIdentifier("src", "db"), "a");
+    // Simulate source projection: SELECT a + 1 AS p
+    realBuilder.addDependency(
+        projectedP,
+        srcA,
+        "p",
+        TransformationInfo.transformation("(src.a + 1) AS p"),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(srcA, "src.a"),
+                new ExpressionTemplate.Text(" + 1) AS p"))));
+
+    when(action1.targetColNameParts())
+        .thenReturn(ScalaConversionUtils.<String>fromList(Collections.singletonList(TARGET_C)));
+    when(action1.child()).thenReturn(actionChild1);
+    when(actionChild1.exprId()).thenReturn(projectedP);
+    when(actionChild1.sql()).thenReturn("p");
+    when(deltaMergeIntoMatchedClause.actions())
+        .thenReturn(ScalaConversionUtils.<Expression>fromList(Collections.singletonList(action1)));
+
+    MergeIntoCommand mergeCommand =
+        new MergeIntoCommand(
+            mock(LogicalPlan.class),
+            mock(LogicalPlan.class),
+            mock(TahoeFileIndex.class),
+            mock(Expression.class),
+            ScalaConversionUtils.<DeltaMergeIntoMatchedClause>fromList(
+                Collections.singletonList(deltaMergeIntoMatchedClause)),
+            ScalaConversionUtils.<DeltaMergeIntoNotMatchedClause>fromList(Collections.emptyList()),
+            ScalaConversionUtils.<DeltaMergeIntoNotMatchedBySourceClause>fromList(
+                Collections.emptyList()),
+            Option.empty());
+
+    visitor.collectExpressionDependencies(realCtx, mergeCommand);
+
+    OpenLineage.ColumnLineageDatasetFacetFields fields = realBuilder.buildFields(true);
+    assertThat(
+            fields
+                .getAdditionalProperties()
+                .get(TARGET_C)
+                .getInputFields()
+                .get(0)
+                .getTransformations()
+                .get(0)
+                .getDescription())
+        .isEqualTo("(src.a + 1) AS p");
   }
 }

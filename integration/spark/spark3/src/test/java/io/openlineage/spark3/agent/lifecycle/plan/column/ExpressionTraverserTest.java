@@ -16,6 +16,7 @@ import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtu
 import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtures.equalTo;
 import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtures.field;
 import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtures.intLiteral;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -23,15 +24,22 @@ import static org.mockito.Mockito.verify;
 
 import io.openlineage.client.utils.TransformationInfo;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilder;
+import io.openlineage.spark.agent.lifecycle.plan.column.ExpressionTemplate;
+import java.util.Collections;
 import org.apache.spark.sql.catalyst.expressions.Add;
 import org.apache.spark.sql.catalyst.expressions.Alias;
 import org.apache.spark.sql.catalyst.expressions.AttributeReference;
+import org.apache.spark.sql.catalyst.expressions.Concat;
 import org.apache.spark.sql.catalyst.expressions.ExprId;
 import org.apache.spark.sql.catalyst.expressions.Expression;
 import org.apache.spark.sql.catalyst.expressions.If;
+import org.apache.spark.sql.catalyst.expressions.Literal;
 import org.apache.spark.sql.catalyst.expressions.Md5;
+import org.apache.spark.sql.types.DataTypes;
+import org.apache.spark.unsafe.types.UTF8String;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import scala.collection.JavaConverters;
 
 class ExpressionTraverserTest {
   static final ExprId OUTPUT_EXPRESSION_ID = EXPR_ID_4;
@@ -151,6 +159,53 @@ class ExpressionTraverserTest {
     verify(builder)
         .addDependency(
             eq(OUTPUT_EXPRESSION_ID), eq(EXPR_ID_1), anyString(), any(TransformationInfo.class));
+  }
+
+  @Test
+  void buildTemplateAvoidsSentinelLiteralCollisionEvenWhenFallbackSqlIsEmpty() {
+    Literal literalNumericSentinel =
+        new Literal(UTF8String.fromString("__ol_ref_0_0_z__"), DataTypes.StringType);
+    Literal literalInvalidSentinel =
+        new Literal(UTF8String.fromString("__ol_ref_0_foo_z__"), DataTypes.StringType);
+    Expression expr =
+        new Concat(
+            JavaConverters.asScalaBuffer(
+                    java.util.Arrays.<Expression>asList(
+                        LEAF_NODE_1, literalNumericSentinel, literalInvalidSentinel))
+                .toSeq());
+
+    ExpressionTemplate tpl = ExpressionTraverser.buildTemplate(expr, "");
+
+    assertThat(tpl.render()).isEqualTo(expr.sql());
+    assertThat(tpl.substitute(EXPR_ID_1, ExpressionTemplate.ref(EXPR_ID_2, "t.x")).render())
+        .contains("t.x", "'__ol_ref_0_0_z__'", "'__ol_ref_0_foo_z__'");
+  }
+
+  @Test
+  void splitTemplateTreatsMalformedOrOutOfBoundsSentinelAsLiteralText() {
+    ExpressionTemplate.Ref ref = new ExpressionTemplate.Ref(EXPR_ID_1, "t.x");
+    String sql =
+        "concat('__ol_ref_0_foo_z__', '__ol_ref_0_99_z__', '__ol_ref_0__z__',"
+            + " '__ol_ref_0_00_z__', '__ol_ref_0_bar' || __ol_ref_0_0_z__)";
+
+    ExpressionTemplate tpl =
+        ExpressionTraverser.splitTemplate(sql, "__ol_ref_0_", Collections.singletonList(ref));
+
+    assertThat(tpl.substitute(EXPR_ID_1, ExpressionTemplate.ref(EXPR_ID_2, "t.replaced")).render())
+        .isEqualTo(
+            "concat('__ol_ref_0_foo_z__', '__ol_ref_0_99_z__', '__ol_ref_0__z__',"
+                + " '__ol_ref_0_00_z__', '__ol_ref_0_bar' || t.replaced)");
+  }
+
+  @Test
+  void ofDoesNotCallExtraSqlForCollisionAvoidance() {
+    Expression expr = Mockito.spy(new Add(LEAF_NODE_1, intLiteral(1)));
+    ColumnLevelLineageBuilder descBuilder = Mockito.mock(ColumnLevelLineageBuilder.class);
+    Mockito.when(descBuilder.isDescriptionsEnabled()).thenReturn(true);
+
+    ExpressionTraverser.of(expr, OUTPUT_EXPRESSION_ID, descBuilder).traverse();
+
+    verify(expr, Mockito.times(1)).sql();
   }
 
   ExpressionTraverser aTraverser(Expression expression, ExprId outputExpressionId) {

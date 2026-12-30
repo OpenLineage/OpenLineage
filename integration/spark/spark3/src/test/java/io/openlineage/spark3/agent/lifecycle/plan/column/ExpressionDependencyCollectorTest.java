@@ -5,6 +5,7 @@
 
 package io.openlineage.spark3.agent.lifecycle.plan.column;
 
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -475,6 +476,7 @@ class ExpressionDependencyCollectorTest {
     verify(builder, times(1))
         .addDependency(
             exprId3, exprId2, ALIAS_NAME, TransformationInfo.transformation(description));
+    verify(builder, atLeastOnce()).isDescriptionsEnabled();
     verifyNoMoreInteractions(builder);
   }
 

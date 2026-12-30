@@ -161,6 +161,344 @@ class ColumnLevelLineageBuilderTest {
   }
 
   @Test
+  void testDistinctDescriptionsToSameExprIdAreBothPreserved() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(true);
+    ColumnLevelLineageBuilder descBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    ExprId unionOut = ExprId.apply(10);
+    ExprId branch1 = ExprId.apply(11);
+    ExprId branch2 = ExprId.apply(12);
+    ExprId srcA = ExprId.apply(13);
+    DatasetIdentifier di = new DatasetIdentifier("t", DB);
+
+    descBuilder.addOutput(unionOut, "a");
+    descBuilder.addInput(srcA, di, "a");
+    descBuilder.addDependency(
+        unionOut,
+        branch1,
+        "a",
+        TransformationInfo.identity(""),
+        ExpressionTemplate.ref(branch1, "a"));
+    descBuilder.addDependency(
+        unionOut,
+        branch2,
+        "a",
+        TransformationInfo.identity(""),
+        ExpressionTemplate.ref(branch2, "a"));
+    descBuilder.addDependency(
+        branch1,
+        srcA,
+        "(t.a + 1)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(srcA, "t.a"),
+                new ExpressionTemplate.Text(" + 1)"))));
+    descBuilder.addDependency(
+        branch2,
+        srcA,
+        "(t.a * 2)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(srcA, "t.a"),
+                new ExpressionTemplate.Text(" * 2)"))));
+
+    List<TransformedInput> inputs = descBuilder.getInputsUsedFor("a");
+    assertThat(inputs)
+        .extracting(i -> i.getTransformationInfo().getDescription())
+        .containsExactlyInAnyOrder("(t.a + 1)", "(t.a * 2)");
+  }
+
+  @Test
+  void testTwoNodeIndirectCycleWithDescriptionsTerminatesAndKeepsSiblingInput() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(true);
+    ColumnLevelLineageBuilder descBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    ExprId x = ExprId.apply(20);
+    ExprId y = ExprId.apply(21);
+    ExprId leaf = ExprId.apply(22);
+    DatasetIdentifier di = new DatasetIdentifier("t", DB);
+
+    descBuilder.addOutput(x, "a");
+    descBuilder.addInput(leaf, di, "leaf");
+    descBuilder.addDependency(
+        x,
+        y,
+        "(y + 1)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(y, "y"),
+                new ExpressionTemplate.Text(" + 1)"))));
+    descBuilder.addDependency(
+        y,
+        x,
+        "(x + 2)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(x, "x"),
+                new ExpressionTemplate.Text(" + 2)"))));
+    descBuilder.addDependency(
+        y,
+        leaf,
+        "(leaf + 3)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(leaf, "leaf"),
+                new ExpressionTemplate.Text(" + 3)"))));
+
+    List<TransformedInput> inputs = descBuilder.getInputsUsedFor("a");
+    assertThat(inputs)
+        .extracting(i -> i.getTransformationInfo().getDescription())
+        .containsExactly("((leaf + 3) + 1)");
+  }
+
+  @Test
+  void testThreeNodeIndirectCycleWithDescriptionsTerminates() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(true);
+    ColumnLevelLineageBuilder descBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    ExprId x = ExprId.apply(30);
+    ExprId y = ExprId.apply(31);
+    ExprId z = ExprId.apply(32);
+
+    descBuilder.addOutput(x, "a");
+    descBuilder.addDependency(
+        x,
+        y,
+        "(y + 1)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(y, "y"),
+                new ExpressionTemplate.Text(" + 1)"))));
+    descBuilder.addDependency(
+        y,
+        z,
+        "(z + 2)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(z, "z"),
+                new ExpressionTemplate.Text(" + 2)"))));
+    descBuilder.addDependency(
+        z,
+        x,
+        "(x + 3)",
+        TransformationInfo.transformation(""),
+        ExpressionTemplate.of(
+            Arrays.asList(
+                new ExpressionTemplate.Text("("),
+                new ExpressionTemplate.Ref(x, "x"),
+                new ExpressionTemplate.Text(" + 3)"))));
+
+    assertThat(descBuilder.getInputsUsedFor("a")).isEmpty();
+  }
+
+  @Test
+  void testDepth14DiamondDagTerminatesWithBoundedOutput() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(true);
+    ColumnLevelLineageBuilder descBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    int depth = 14;
+    ExprId[] nodes = new ExprId[depth + 1];
+    for (int i = 0; i <= depth; i++) {
+      nodes[i] = ExprId.apply(100 + i);
+    }
+    descBuilder.addOutput(nodes[0], "a");
+    descBuilder.addInput(nodes[depth], new DatasetIdentifier("t", DB), "x");
+    for (int i = 0; i < depth; i++) {
+      ExprId next = nodes[i + 1];
+      ExpressionTemplate tpl =
+          ExpressionTemplate.of(
+              Arrays.asList(
+                  new ExpressionTemplate.Text("("),
+                  new ExpressionTemplate.Ref(next, "v" + (i + 1)),
+                  new ExpressionTemplate.Text(" + "),
+                  new ExpressionTemplate.Ref(next, "v" + (i + 1)),
+                  new ExpressionTemplate.Text(")")));
+      descBuilder.addDependency(
+          nodes[i],
+          next,
+          "(v" + (i + 1) + " + v" + (i + 1) + ")",
+          TransformationInfo.transformation(""),
+          tpl);
+    }
+
+    List<TransformedInput> inputs = descBuilder.getInputsUsedFor("a");
+    assertThat(inputs).isNotEmpty();
+    assertThat(inputs)
+        .allSatisfy(
+            in ->
+                assertThat(in.getTransformationInfo().getDescription().length())
+                    .isLessThanOrEqualTo(ExpressionTemplate.MAX_RENDERED_LENGTH));
+  }
+
+  @Test
+  void testBfsStateLimitStillResolvesReachableInputWithDescriptionsEnabled() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(true);
+    ColumnLevelLineageBuilder descBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    // 18 diamond layers produce 2^18 = 262,144 distinct non-cyclic paths (> MAX_BFS_STATES = 100k)
+    // using only 72 edges, so BFS hits MAX_BFS_STATES before reaching the leaf input.
+    int layers = 18;
+    ExprId[][] layerNodes = new ExprId[layers][2];
+    long nextId = 10_000L;
+    for (int i = 0; i < layers; i++) {
+      layerNodes[i][0] = ExprId.apply(nextId++);
+      layerNodes[i][1] = ExprId.apply(nextId++);
+    }
+    ExprId root = ExprId.apply(nextId++);
+    ExprId leaf = ExprId.apply(nextId);
+
+    String srcCol = "src_col";
+    descBuilder.addOutput(root, "a");
+    descBuilder.addInput(leaf, new DatasetIdentifier("t", DB), srcCol);
+
+    for (int b = 0; b < 2; b++) {
+      ExprId target = layerNodes[0][b];
+      descBuilder.addDependency(
+          root,
+          target,
+          "r" + b,
+          TransformationInfo.transformation(""),
+          ExpressionTemplate.of(
+              Arrays.asList(
+                  new ExpressionTemplate.Text("("),
+                  new ExpressionTemplate.Ref(target, "r" + b),
+                  new ExpressionTemplate.Text("+" + b + ")"))));
+    }
+    for (int i = 0; i < layers - 1; i++) {
+      for (int from = 0; from < 2; from++) {
+        for (int to = 0; to < 2; to++) {
+          ExprId target = layerNodes[i + 1][to];
+          descBuilder.addDependency(
+              layerNodes[i][from],
+              target,
+              "n" + i + "_" + to,
+              TransformationInfo.transformation(""),
+              ExpressionTemplate.of(
+                  Arrays.asList(
+                      new ExpressionTemplate.Text("("),
+                      new ExpressionTemplate.Ref(target, "n" + i + "_" + to),
+                      new ExpressionTemplate.Text("+" + to + ")"))));
+        }
+      }
+    }
+    descBuilder.addDependency(
+        layerNodes[layers - 1][0],
+        leaf,
+        "leaf",
+        TransformationInfo.aggregation(""),
+        ExpressionTemplate.ref(leaf, srcCol));
+
+    List<TransformedInput> inputs = descBuilder.getInputsUsedFor("a");
+    assertThat(inputs).extracting(TransformedInput::getName).contains(srcCol);
+    assertThat(inputs)
+        .anyMatch(
+            in ->
+                srcCol.equals(in.getName())
+                    && TransformationInfo.Subtypes.AGGREGATION.equals(
+                        in.getTransformationInfo().getSubType()));
+  }
+
+  @Test
+  void testBfsStateLimitStillResolvesReachableInputWithDescriptionsDisabled() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(false);
+    ColumnLevelLineageBuilder noDescBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    // 100,005 depth-1 nodes exceed MAX_BFS_STATES (100,000) before BFS expands depth 2.
+    int fanOut = 100_005;
+    ExprId root = ExprId.apply(1L);
+    ExprId leaf = ExprId.apply(2L);
+    ExprId tail = ExprId.apply(10_000L + fanOut - 1);
+    String srcCol = "src_col";
+
+    noDescBuilder.addOutput(root, "a");
+    noDescBuilder.addInput(leaf, new DatasetIdentifier("t", DB), srcCol);
+    for (int i = 0; i < fanOut; i++) {
+      noDescBuilder.addDependency(
+          root, ExprId.apply(10_000L + i), "", TransformationInfo.identity());
+    }
+    noDescBuilder.addDependency(tail, leaf, "", TransformationInfo.aggregation());
+
+    List<TransformedInput> inputs = noDescBuilder.getInputsUsedFor("a");
+    assertThat(inputs).extracting(TransformedInput::getName).containsExactly(srcCol);
+    assertThat(inputs.get(0).getTransformationInfo().getSubType())
+        .isEqualTo(TransformationInfo.Subtypes.AGGREGATION);
+  }
+
+  @Test
+  void testBfsStateLimitPreservesDistinctMetadataForSameExprId() {
+    SparkOpenLineageConfig config = context.getOpenLineageConfig();
+    config.getColumnLineageConfig().setDescriptionsEnabled(false);
+    ColumnLevelLineageBuilder noDescBuilder = new ColumnLevelLineageBuilder(schema, context);
+
+    // 100,005 depth-1 nodes exceed MAX_BFS_STATES (100,000) before BFS expands depth 2.
+    // Both a queued shared node (covering queue initialization) and a post-limit tail branch
+    // (covering fallback expansion) reach the same leaf with distinct metadata.
+    int fanOut = 100_005;
+    ExprId root = ExprId.apply(1L);
+    ExprId shared = ExprId.apply(2L);
+    ExprId leafQueueInit = ExprId.apply(3L);
+    ExprId leafFallback = ExprId.apply(4L);
+    ExprId tailAgg = ExprId.apply(10_000L + fanOut - 2);
+    ExprId tailMasked = ExprId.apply(10_000L + fanOut - 1);
+
+    noDescBuilder.addOutput(root, "a");
+    noDescBuilder.addInput(leafQueueInit, new DatasetIdentifier("t", DB), "queued_col");
+    noDescBuilder.addInput(leafFallback, new DatasetIdentifier("t", DB), "fallback_col");
+
+    // Two distinct edges to shared added early so both enter dependentInputs before MAX_BFS_STATES
+    noDescBuilder.addDependency(root, shared, "", TransformationInfo.aggregation());
+    noDescBuilder.addDependency(root, shared, "", TransformationInfo.transformation(true));
+    noDescBuilder.addDependency(shared, leafQueueInit, "", TransformationInfo.identity());
+
+    for (int i = 0; i < fanOut; i++) {
+      noDescBuilder.addDependency(
+          root, ExprId.apply(10_000L + i), "", TransformationInfo.identity());
+    }
+    noDescBuilder.addDependency(tailAgg, leafFallback, "", TransformationInfo.aggregation());
+    noDescBuilder.addDependency(
+        tailMasked, leafFallback, "", TransformationInfo.transformation(true));
+
+    List<TransformedInput> inputs = noDescBuilder.getInputsUsedFor("a");
+
+    assertThat(inputs)
+        .filteredOn(in -> "queued_col".equals(in.getName()))
+        .extracting(
+            in -> in.getTransformationInfo().getSubType(),
+            in -> in.getTransformationInfo().getMasking())
+        .containsExactlyInAnyOrder(
+            org.assertj.core.groups.Tuple.tuple(TransformationInfo.Subtypes.AGGREGATION, false),
+            org.assertj.core.groups.Tuple.tuple(TransformationInfo.Subtypes.TRANSFORMATION, true));
+    assertThat(inputs)
+        .filteredOn(in -> "fallback_col".equals(in.getName()))
+        .extracting(
+            in -> in.getTransformationInfo().getSubType(),
+            in -> in.getTransformationInfo().getMasking())
+        .containsExactlyInAnyOrder(
+            org.assertj.core.groups.Tuple.tuple(TransformationInfo.Subtypes.AGGREGATION, false),
+            org.assertj.core.groups.Tuple.tuple(TransformationInfo.Subtypes.TRANSFORMATION, true));
+  }
+
+  @Test
   void testBuildFields() {
     DatasetIdentifier diA = new DatasetIdentifier(TABLE_A, DB);
     DatasetIdentifier diB = new DatasetIdentifier("tableB", DB);

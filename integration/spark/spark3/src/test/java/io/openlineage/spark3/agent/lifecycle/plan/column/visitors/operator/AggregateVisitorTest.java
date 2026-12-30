@@ -24,11 +24,15 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import io.openlineage.client.utils.TransformationInfo;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilder;
+import io.openlineage.spark.agent.lifecycle.plan.column.ExpressionTemplate;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
+import java.util.Arrays;
 import java.util.concurrent.atomic.LongAccumulator;
+import org.apache.spark.sql.catalyst.expressions.Add;
 import org.apache.spark.sql.catalyst.expressions.Attribute;
 import org.apache.spark.sql.catalyst.expressions.AttributeReference;
 import org.apache.spark.sql.catalyst.expressions.ExprId;
@@ -111,9 +115,119 @@ class AggregateVisitorTest {
           .addDependency(
               datasetDependencyExpression,
               EXPR_ID_1,
-              "name1",
-              TransformationInfo.indirect(TransformationInfo.Subtypes.GROUP_BY, "name1"));
+              NAME_1,
+              TransformationInfo.indirect(TransformationInfo.Subtypes.GROUP_BY, NAME_1));
       utilities.verify(NamedExpression::newExprId, times(1));
+    }
+  }
+
+  @Test
+  void testApplyWithDescriptionsEnabledAttachesRefTemplate() {
+    when(builder.isDescriptionsEnabled()).thenReturn(true);
+    try (MockedStatic<NamedExpression> utilities = mockStatic(NamedExpression.class)) {
+      mockNewExprId(exprIdAccumulator, utilities);
+      ExprId datasetDependencyExpression = ExprId.apply(0);
+      ExprId groupExprId = ExprId.apply(1);
+      Aggregate aggregate =
+          new Aggregate(
+              asSeq(field(NAME_1, EXPR_ID_1)),
+              asSeq(alias(count(field(NAME_2, EXPR_ID_2))).as(NAME_3, EXPR_ID_3)),
+              mock(LogicalPlan.class));
+
+      visitor.apply(aggregate, builder);
+
+      TransformationInfo expectedGroupInfo =
+          TransformationInfo.indirect(TransformationInfo.Subtypes.GROUP_BY, NAME_1);
+      ExpressionTemplate expectedRootTemplate =
+          ExpressionTemplate.of(
+              Arrays.asList(
+                  new ExpressionTemplate.Text("GROUP BY "),
+                  new ExpressionTemplate.Ref(groupExprId, NAME_1)));
+      verify(builder, times(1))
+          .addDatasetDependency(
+              datasetDependencyExpression, "GROUP BY name1", expectedRootTemplate);
+      verify(builder, times(1))
+          .addDependency(
+              datasetDependencyExpression,
+              groupExprId,
+              NAME_1,
+              expectedGroupInfo,
+              ExpressionTemplate.ref(groupExprId, NAME_1));
+      verify(builder, times(1))
+          .addDependency(
+              groupExprId,
+              EXPR_ID_1,
+              NAME_1,
+              expectedGroupInfo,
+              ExpressionTemplate.ref(EXPR_ID_1, NAME_1));
+      // 1 root + 1 grouping child + 2 sentinel ids in ExpressionTraverser.buildTemplate
+      utilities.verify(NamedExpression::newExprId, times(4));
+    }
+  }
+
+  @Test
+  void testApplyWithDescriptionsEnabledMultipleGroupingExpressionsUseDistinctRefs() {
+    when(builder.isDescriptionsEnabled()).thenReturn(true);
+    try (MockedStatic<NamedExpression> utilities = mockStatic(NamedExpression.class)) {
+      mockNewExprId(exprIdAccumulator, utilities);
+      ExprId rootExprId = ExprId.apply(0);
+      ExprId groupExprId1 = ExprId.apply(1);
+      ExprId groupExprId2 = ExprId.apply(2);
+      Expression group1 = new Add(field(NAME_1, EXPR_ID_1), intLiteral(1));
+      Expression group2 = new Add(field(NAME_2, EXPR_ID_2), intLiteral(1));
+      Aggregate aggregate =
+          new Aggregate(
+              asSeq(group1, group2),
+              asSeq(alias(count(field(NAME_3, EXPR_ID_3))).as(NAME_4, EXPR_ID_4)),
+              mock(LogicalPlan.class));
+
+      visitor.apply(aggregate, builder);
+
+      String sql1 = group1.sql();
+      String sql2 = group2.sql();
+      ExpressionTemplate expectedRootTemplate =
+          ExpressionTemplate.of(
+              Arrays.asList(
+                  new ExpressionTemplate.Text("GROUP BY "),
+                  new ExpressionTemplate.Ref(groupExprId1, sql1),
+                  new ExpressionTemplate.Text(", "),
+                  new ExpressionTemplate.Ref(groupExprId2, sql2)));
+      verify(builder, times(1))
+          .addDatasetDependency(rootExprId, "GROUP BY " + sql1 + ", " + sql2, expectedRootTemplate);
+      TransformationInfo info1 =
+          TransformationInfo.indirect(TransformationInfo.Subtypes.GROUP_BY, sql1);
+      TransformationInfo info2 =
+          TransformationInfo.indirect(TransformationInfo.Subtypes.GROUP_BY, sql2);
+      verify(builder, times(1))
+          .addDependency(
+              rootExprId, groupExprId1, sql1, info1, ExpressionTemplate.ref(groupExprId1, sql1));
+      verify(builder, times(1))
+          .addDependency(
+              rootExprId, groupExprId2, sql2, info2, ExpressionTemplate.ref(groupExprId2, sql2));
+      verify(builder, times(1))
+          .addDependency(
+              groupExprId1,
+              EXPR_ID_1,
+              sql1,
+              info1,
+              ExpressionTemplate.of(
+                  Arrays.asList(
+                      new ExpressionTemplate.Text("("),
+                      new ExpressionTemplate.Ref(EXPR_ID_1, NAME_1),
+                      new ExpressionTemplate.Text(" + 1)"))));
+      verify(builder, times(1))
+          .addDependency(
+              groupExprId2,
+              EXPR_ID_2,
+              sql2,
+              info2,
+              ExpressionTemplate.of(
+                  Arrays.asList(
+                      new ExpressionTemplate.Text("("),
+                      new ExpressionTemplate.Ref(EXPR_ID_2, NAME_2),
+                      new ExpressionTemplate.Text(" + 1)"))));
+      // 1 root + 2 grouping children + 3 sentinel ids in ExpressionTraverser.buildTemplate
+      utilities.verify(NamedExpression::newExprId, times(6));
     }
   }
 

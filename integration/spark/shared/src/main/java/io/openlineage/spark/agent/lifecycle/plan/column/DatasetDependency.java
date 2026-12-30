@@ -14,6 +14,11 @@ import org.apache.spark.sql.catalyst.expressions.ExprId;
 public class DatasetDependency {
   @Getter private ExprId exprId;
   @Getter private String outputExpression;
+  @Getter private ExpressionTemplate template;
+
+  public DatasetDependency(ExprId exprId, String outputExpression) {
+    this(exprId, outputExpression, null);
+  }
 
   @Override
   public String toString() {
@@ -32,11 +37,12 @@ public class DatasetDependency {
     if (o == null || getClass() != o.getClass()) return false;
     DatasetDependency that = (DatasetDependency) o;
     return Objects.equals(exprId, that.exprId)
-        && Objects.equals(outputExpression, that.outputExpression);
+        && Objects.equals(outputExpression, that.outputExpression)
+        && Objects.equals(template, that.template);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(exprId, outputExpression);
+    return Objects.hash(exprId, outputExpression, template);
   }
 }

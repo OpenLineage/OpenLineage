@@ -42,7 +42,8 @@ public class GenerateVisitor implements OperatorVisitor {
                             ne.exprId(),
                             ((Expression) ne).sql(),
                             TransformationInfo.transformation(((Expression) generator).sql()),
-                            builder)
+                            builder,
+                            (Expression) generator)
                         .traverse()));
   }
 }
