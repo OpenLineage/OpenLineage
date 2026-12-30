@@ -9,7 +9,7 @@ import TabItem from '@theme/TabItem';
 
 ## Intro
 
-The OpenLineage Python client supports four main configuration sections that control how events are emitted and what metadata is included:
+The OpenLineage Python client supports five main configuration sections that control how events are emitted and what metadata is included:
 
 1. **Transports** - Configures how events are sent to OpenLineage backends (HTTP, Kafka, File, Console, etc.)
 2. **Facets** - Configures some facets (e.g., which environment variables are attached to events as facet)
@@ -221,7 +221,7 @@ OPENLINEAGE__TRANSPORT__TRANSPORTS__DEFAULT_HTTP__URL="http://example.com"
 ```sh
 OPENLINEAGE__TRANSPORT__TRANSPORTS__DEFAULT_HTTP__AUTH='{"type": "api_key", "apiKey": "random_key"}'
 ```
-qually with environment variable `OPENLINEAGE_ENDPOINT`="api/v1/lineage", that translates to:
+Equally with environment variable `OPENLINEAGE_ENDPOINT`="api/v1/lineage", that translates to:
 ```sh
 OPENLINEAGE__TRANSPORT__TRANSPORTS__DEFAULT_HTTP__ENDPOINT="api/v1/lineage"
 ```
@@ -693,7 +693,8 @@ transport:
 
 ```python
 from openlineage.client import OpenLineageClient
-from openlineage.client.transport.async_http import ApiKeyTokenProvider, AsyncHttpConfig, HttpCompression, AsyncHttpTransport
+from openlineage.client.transport.async_http import AsyncHttpConfig, AsyncHttpTransport
+from openlineage.client.transport.http import ApiKeyTokenProvider, HttpCompression
 
 async_config = AsyncHttpConfig(
   url="https://backend:5000",
@@ -951,7 +952,7 @@ OPENLINEAGE__TRANSPORT__ASYNC_TRANSPORT_RULES='{"dbt": {"*": true}, "airflow": {
 <TabItem value="env-var-single" label="Single Environment Variable">
 
 ```bash
-OPENLINEAGE__TRANSPORT='{"type": "gcplineage", "project_id": "my-gcp-project", "location": "us-central1", "credentials_path": "/path/to/service-account.json", "async_transport_rules": {"dbt": {"*": true}, "airflow": {"*": true}}'
+OPENLINEAGE__TRANSPORT='{"type": "gcplineage", "project_id": "my-gcp-project", "location": "us-central1", "credentials_path": "/path/to/service-account.json", "async_transport_rules": {"dbt": {"*": true}, "airflow": {"*": true}}}'
 ```
 
 </TabItem>
@@ -1537,29 +1538,29 @@ Transport names are not required for basic functionality. Their primary purpose 
 <TabItem value="env-vars" label="Environment Variables">
 
 ```sh
-OPENLINEAGE__TRANSPORT__TYPE = composite
-OPENLINEAGE__TRANSPORT__CONTINUE_ON_FAILURE = true
-OPENLINEAGE__TRANSPORT__CONTINUE_ON_SUCCESS = true
-OPENLINEAGE__TRANSPORT__SORT_TRANSPORTS = true
+OPENLINEAGE__TRANSPORT__TYPE=composite
+OPENLINEAGE__TRANSPORT__CONTINUE_ON_FAILURE=true
+OPENLINEAGE__TRANSPORT__CONTINUE_ON_SUCCESS=true
+OPENLINEAGE__TRANSPORT__SORT_TRANSPORTS=true
 
 # First transport - transform with http
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TYPE = transform
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__PRIORITY = 1
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSFORMER_CLASS = openlineage.client.transport.transform.JobNamespaceReplaceTransformer
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSFORMER_PROPERTIES = '{"new_job_namespace": "new_namespace_value"}'
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__TYPE = http
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__URL = http://backend:5000
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__ENDPOINT = api/v1/lineage
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__AUTH__TYPE = api_key
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__AUTH__API_KEY = 1500100900
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TYPE=transform
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__PRIORITY=1
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSFORMER_CLASS=openlineage.client.transport.transform.JobNamespaceReplaceTransformer
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSFORMER_PROPERTIES='{"new_job_namespace": "new_namespace_value"}'
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__TYPE=http
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__URL=http://backend:5000
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__ENDPOINT=api/v1/lineage
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__AUTH__TYPE=api_key
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__AUTH__API_KEY=1500100900
 
-# Second transport - http 
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__TYPE = http
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__PRIORITY = 0
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__URL = http://another-backend:5000
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__ENDPOINT = another/endpoint/v2
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__AUTH__TYPE = api_key
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__AUTH__API_KEY = bf6128d06dc2
+# Second transport - http
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__TYPE=http
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__PRIORITY=0
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__URL=http://another-backend:5000
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__ENDPOINT=another/endpoint/v2
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__AUTH__TYPE=api_key
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__AUTH__API_KEY=bf6128d06dc2
 ```
 </TabItem>
 <TabItem value="env-var-single" label="Single Environment Variable">
@@ -1647,7 +1648,7 @@ Together with `CompositeTransport`, it can be used to send different events into
 
 - `type` - string, must be "transform". Required.
 - `transport` - Transport configuration to emit modified events. Required.
-- `transformer_class` - class name of the event transformer. Class has to implement `openlineage.client.transports.transform.EventTransformer` interface and be a fully qualified class name that can be imported. Required.
+- `transformer_class` - class name of the event transformer. Class has to implement `openlineage.client.transport.transform.EventTransformer` interface and be a fully qualified class name that can be imported. Required.
 - `transformer_properties` - Extra properties to be passed as `properties` kwarg into `transformer_class` constructor. Optional, default is `{}`.
 
 #### Behavior
@@ -1679,36 +1680,36 @@ class EventTransformer:
 <TabItem value="env-vars" label="Environment Variables">
 
 ```sh
-OPENLINEAGE__TRANSPORT__TYPE = transform
+OPENLINEAGE__TRANSPORT__TYPE=transform
 
 # Transformer
-OPENLINEAGE__TRANSPORT__TRANSFORMER_CLASS = openlineage.client.transport.transform.JobNamespaceReplaceTransformer
-OPENLINEAGE__TRANSPORT__TRANSFORMER_PROPERTIES = '{"new_job_namespace": "new_namespace"}'
+OPENLINEAGE__TRANSPORT__TRANSFORMER_CLASS=openlineage.client.transport.transform.JobNamespaceReplaceTransformer
+OPENLINEAGE__TRANSPORT__TRANSFORMER_PROPERTIES='{"new_job_namespace": "new_namespace"}'
 
 # Transport
-OPENLINEAGE__TRANSPORT__TRANSPORT__TYPE = http
-OPENLINEAGE__TRANSPORT__TRANSPORT__URL = http://backend:5000
-OPENLINEAGE__TRANSPORT__TRANSPORT__ENDPOINT = api/v1/lineage
-OPENLINEAGE__TRANSPORT__TRANSPORT__VERIFY = false
+OPENLINEAGE__TRANSPORT__TRANSPORT__TYPE=http
+OPENLINEAGE__TRANSPORT__TRANSPORT__URL=http://backend:5000
+OPENLINEAGE__TRANSPORT__TRANSPORT__ENDPOINT=api/v1/lineage
+OPENLINEAGE__TRANSPORT__TRANSPORT__VERIFY=false
 
 # Transport Auth
-OPENLINEAGE__TRANSPORT__TRANSPORT__AUTH__TYPE = api_key
-OPENLINEAGE__TRANSPORT__TRANSPORT__AUTH__API_KEY = 1500100900
+OPENLINEAGE__TRANSPORT__TRANSPORT__AUTH__TYPE=api_key
+OPENLINEAGE__TRANSPORT__TRANSPORT__AUTH__API_KEY=1500100900
 
 # Transport Compression
-OPENLINEAGE__TRANSPORT__TRANSPORT__COMPRESSION = gzip
+OPENLINEAGE__TRANSPORT__TRANSPORT__COMPRESSION=gzip
 
 # Transport Retry settings
-OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__TOTAL = 7
-OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__CONNECT = 3
-OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__READ = 2
-OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__STATUS = 5
-OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__OTHER = 1
-OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__ALLOWED_METHODS = '["POST"]'
-OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__STATUS_FORCELIST = [500, 502, 503, 504]
-OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__BACKOFF_FACTOR = 0.5
-OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__RAISE_ON_REDIRECT = false
-OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__RAISE_ON_STATUS = false
+OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__TOTAL=7
+OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__CONNECT=3
+OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__READ=2
+OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__STATUS=5
+OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__OTHER=1
+OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__ALLOWED_METHODS='["POST"]'
+OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__STATUS_FORCELIST='[500, 502, 503, 504]'
+OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__BACKOFF_FACTOR=0.5
+OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__RAISE_ON_REDIRECT=false
+OPENLINEAGE__TRANSPORT__TRANSPORT__RETRY__RAISE_ON_STATUS=false
 ```
 </TabItem>
 <TabItem value="env-var-single" label="Single Environment Variable">
@@ -1839,7 +1840,7 @@ from openlineage.client import OpenLineageClient
 from openlineage.client.transport.amazon_datazone import AmazonDataZoneTransport, AmazonDataZoneConfig
 
 datazone_config = AmazonDataZoneConfig(
-  domainId="dzd-domain-id",
+  domain_id="dzd-domain-id",
 )
 
 client = OpenLineageClient(transport=AmazonDataZoneTransport(datazone_config))
@@ -1851,7 +1852,7 @@ client = OpenLineageClient(transport=AmazonDataZoneTransport(datazone_config))
 
 ### Custom Transport Type
 
-To implement a custom transport, follow the instructions in [`transport.py`](https://github.com/OpenLineage/OpenLineage/blob/main/client/python/openlineage/client/transport/transport.py).
+To implement a custom transport, follow the instructions in [`transport.py`](https://github.com/OpenLineage/OpenLineage/blob/main/client/python/src/openlineage/client/transport/transport.py).
 
 The `type` property (required) must be a fully qualified class name that can be imported.
 
@@ -1929,6 +1930,8 @@ Environment variables can be included in OpenLineage events, as a facet called `
 This feature allows you to specify the names of environment variables that should be collected and attached to each emitted event.
 
 To enable this, configure the `environment_variables` option within the `facets` section of the configuration.
+`environment_variables` must be a list of names. In an environment variable, use a JSON list, such as `'["VAR1"]'`.
+Any other value is ignored with a warning.
 
 :::note
 While the configuration is read only at client creation time (so the environment variables names can't be changed after 
@@ -1969,7 +1972,7 @@ facets:
 from openlineage.client import OpenLineageClient
 
 config = {
-    "environment_variables": ["VAR1", "VAR2"],
+    "facets": {"environment_variables": ["VAR1", "VAR2"]},
     "transport": {"type": "console"}
 }
 client = OpenLineageClient(config=config)
@@ -2203,8 +2206,8 @@ Dataset reducing is configured under the `dataset` key. The following options ar
 | Option              | Type                         | Default | Description                                                                        |
 |---------------------|------------------------------|---------|------------------------------------------------------------------------------------|
 | `reducing_enabled`  | `bool`                       | `false` | Enables dataset reducing with name trimming.                                       |
-| `disabled_trimmers` | `str` (comma-separated list) |         | Fully qualified class names of [built-in trimmers](#built-in-trimmers) to disable. |
-| `extra_trimmers`    | `str` (comma-separated list) |         | Fully qualified class names of additional custom trimmers to enable.               |
+| `disabled_trimmers` | `str` (`;`-separated list) |         | Fully qualified class names of [built-in trimmers](#built-in-trimmers) to disable. |
+| `extra_trimmers`    | `str` (`;`-separated list) |         | Fully qualified class names of additional custom trimmers to enable.               |
 
 #### Examples
 

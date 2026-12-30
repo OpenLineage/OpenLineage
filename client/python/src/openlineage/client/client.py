@@ -454,11 +454,11 @@ class OpenLineageClient:
             value = json.loads(env_value)
         except ValueError as err:  # JSONDecodeError, or an int too long to convert
             if any(c in env_value for c in "{}[]"):
+                # do not log the raw value: malformed JSON can still carry a secret
                 log.warning(
-                    "OpenLineage failed to parse value of environment variable `%s` as JSON: `%s`. "
+                    "OpenLineage failed to parse value of environment variable `%s` as JSON. "
                     "Treating as plain string. Error: %s",
                     env_key,
-                    env_value,
                     err,
                 )
             return env_value
@@ -511,14 +511,12 @@ class OpenLineageClient:
                 if client_env_var.name in event_env_vars_by_name:
                     event_env_var_value = event_env_vars_by_name[client_env_var.name].value
                     if client_env_var.value != event_env_var_value:
+                        # do not log either value: environment variables can hold secrets
                         log.warning(
-                            "Environment variable `%s` is already present in the event with value `%s`, "
-                            "but the OpenLineage client wanted to set it to `%s`. "
-                            "Keeping the event-supplied value `%s`.",
+                            "Environment variable `%s` is already present in the event, "
+                            "but the OpenLineage client wanted to set it to a different value. "
+                            "Keeping the event-supplied value.",
                             client_env_var.name,
-                            event_env_var_value,
-                            client_env_var.value,
-                            event_env_var_value,
                         )
                 else:
                     additional_env_vars.append(client_env_var)

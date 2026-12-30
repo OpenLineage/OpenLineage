@@ -545,6 +545,72 @@ def test_collect_environment_variables():
     assert env_vars == {"ENV_VAR_1": "value1", "ENV_VAR_2": "value2"}
 
 
+@patch.dict(
+    os.environ,
+    {"MY_SECRET_VAR": "intended", "MY": "a", "SECRET": "b", "VAR": "c", "_": "d"},
+)
+def test_environment_variables_string_is_ignored(caplog):
+    # only the list form is supported; a plain string must not turn the
+    # membership test into substring matching, so it is ignored with a warning
+    with caplog.at_level(logging.WARNING, logger="openlineage.client.facets"):
+        facets = FacetsConfig(environment_variables="MY_SECRET_VAR")  # type: ignore[arg-type]
+    assert facets.environment_variables == []
+    assert "environment_variables" in caplog.text
+    client = OpenLineageClient()
+    client._config = OpenLineageConfig(facets=facets)  # noqa: SLF001
+    assert client._collect_environment_variables() == {}  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (["VAR1", "VAR2"], ["VAR1", "VAR2"]),
+        ([" VAR1 ", "", "VAR2"], ["VAR1", "VAR2"]),
+        # an empty YAML list item parses as None; it must not stop the client
+        (["VAR1", None, "VAR2"], ["VAR1", "VAR2"]),
+        (["VAR1", 1, True, {"VAR2": 1}], ["VAR1"]),
+        ([], []),
+    ],
+)
+def test_environment_variables_config_forms(value, expected):
+    assert FacetsConfig(environment_variables=value).environment_variables == expected
+
+
+@pytest.mark.parametrize("value", ["VAR1;VAR2", "", None, ("VAR1", "VAR2"), 123, True, {"VAR1": 1}, b"VAR1"])
+def test_environment_variables_invalid_config_is_ignored_with_warning(value, caplog):
+    with caplog.at_level(logging.WARNING, logger="openlineage.client.facets"):
+        assert FacetsConfig(environment_variables=value).environment_variables == []
+    assert "environment_variables" in caplog.text
+
+
+@pytest.mark.parametrize("value", ["KEY_s3cret", ["VAR1", {"TOKEN": "s3cret"}]])
+def test_environment_variables_warning_does_not_log_value(value, caplog):
+    with caplog.at_level(logging.WARNING, logger="openlineage.client.facets"):
+        FacetsConfig(environment_variables=value)
+    assert "environment_variables" in caplog.text
+    assert "s3cret" not in caplog.text
+
+
+def test_environment_variables_string_via_config_dict():
+    client = OpenLineageClient(
+        config={"transport": {"type": "console"}, "facets": {"environment_variables": "MY_SECRET_VAR"}}
+    )
+    assert client.config.facets.environment_variables == []
+
+
+@patch.dict(os.environ, {"OPENLINEAGE__FACETS__ENVIRONMENT_VARIABLES": "MY_SECRET_VAR"})
+def test_environment_variables_string_via_env_var():
+    client = OpenLineageClient(config={"transport": {"type": "console"}})
+    assert client.config.facets.environment_variables == []
+
+
+@pytest.mark.parametrize("value", ["true", "123", "1.5", "0.50", '{"VAR1": 1}'])
+def test_environment_variables_invalid_via_env_var_is_ignored(value):
+    with patch.dict(os.environ, {"OPENLINEAGE__FACETS__ENVIRONMENT_VARIABLES": value}):
+        client = OpenLineageClient(config={"transport": {"type": "console"}})
+    assert client.config.facets.environment_variables == []
+
+
 @patch.dict(os.environ, {"ENV_VAR_1": "value1", "SENSITIVE_VAR": "PII"})
 def test_add_environment_facets():
     client = OpenLineageClient()
@@ -629,7 +695,7 @@ def test_add_environment_facets_extends_existing_facet():
 
 @patch.dict(os.environ, {"SHARED_VAR": "client_value"})
 def test_add_environment_facets_event_var_takes_precedence_with_warning():
-    """Pre-existing event var wins over client-collected value; warning names all three details."""
+    """Pre-existing event var wins; the warning names the variable but not its values."""
     client = OpenLineageClient()
     client._config = OpenLineageConfig(  # noqa: SLF001
         facets=FacetsConfig(environment_variables=["SHARED_VAR"])
@@ -655,8 +721,8 @@ def test_add_environment_facets_event_var_takes_precedence_with_warning():
         fmt, *args = mock_log.warning.call_args.args
         rendered = fmt % tuple(args)
         assert "SHARED_VAR" in rendered
-        assert "event_value" in rendered
-        assert "client_value" in rendered
+        assert "event_value" not in rendered
+        assert "client_value" not in rendered
 
     result_vars = modified.run.facets["environmentVariables"].environmentVariables
     assert len(result_vars) == 1
