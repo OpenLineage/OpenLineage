@@ -5,6 +5,7 @@
 
 package io.openlineage.flink.visitor.wrapper;
 
+import io.openlineage.flink.utils.ClassUtils;
 import java.util.Optional;
 import org.apache.avro.Schema;
 import org.apache.flink.api.common.serialization.SerializationSchema;
@@ -13,6 +14,9 @@ import org.apache.flink.formats.avro.RegistryAvroSerializationSchema;
 
 public class AvroUtils {
   public static Optional<Schema> getAvroSchema(Optional<SerializationSchema> serializationSchema) {
+    if (!ClassUtils.hasFlinkAvroSerializers()) {
+      return Optional.empty();
+    }
     // First try to get the RegistryAvroSerializationSchema
     Optional<Schema> registryAvroSchema =
         serializationSchema

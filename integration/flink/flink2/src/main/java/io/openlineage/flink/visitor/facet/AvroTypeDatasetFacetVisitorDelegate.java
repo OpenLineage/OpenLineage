@@ -30,7 +30,7 @@ public class AvroTypeDatasetFacetVisitorDelegate {
   }
 
   public static boolean isApplicable() {
-    return ClassUtils.hasAvroClasses();
+    return ClassUtils.hasAvroClasses() && ClassUtils.hasFlinkAvroTypeInfo();
   }
 
   public boolean isDefinedAt(TypeInformation typeInformation) {
