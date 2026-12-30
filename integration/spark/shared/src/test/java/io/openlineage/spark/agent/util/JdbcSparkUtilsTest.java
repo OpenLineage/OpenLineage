@@ -335,7 +335,8 @@ class JdbcSparkUtilsTest {
             .build(),
         TestCase.builder()
             .dbtable(
-                "(SELECT u.id, u.name, o.total FROM users u JOIN orders o ON u.id = o.user_id) AS t")
+                "(SELECT u.id, u.name, o.total FROM users u JOIN orders o ON u.id = o.user_id) AS"
+                    + " t")
             .schema(
                 new StructType().add("id", DataTypes.IntegerType).add("name", DataTypes.StringType))
             .expectedInputTable("users")
@@ -444,12 +445,15 @@ class JdbcSparkUtilsTest {
             .schema(new StructType().add("id", DataTypes.IntegerType))
             .expectedInputTable("users")
             .expectedInputTable("orders")
+            .expectedColumnLineage(columnLineage("users.id"))
+            .expectedColumnLineage(columnLineage("orders.user_id"))
             .build(),
         TestCase.builder()
             .dbtable("(SELECT id FROM users) t$1 JOIN orders o ON t$1.id = o.user_id")
             .schema(new StructType().add("id", DataTypes.IntegerType))
             .expectedInputTable("users")
             .expectedInputTable("orders")
+            .expectedColumnLineage(columnLineage("users.id"))
             .build(),
         TestCase.builder()
             .dbtable(
@@ -457,12 +461,14 @@ class JdbcSparkUtilsTest {
             .schema(new StructType().add("id", DataTypes.IntegerType))
             .expectedInputTable("users")
             .expectedInputTable("orders")
+            .expectedColumnLineage(columnLineage("users.id"))
             .build(),
         TestCase.builder()
             .dbtable("(SELECT id FROM users) u JOIN orders o ON u.id = o.user_id")
             .schema(new StructType().add("id", DataTypes.IntegerType))
             .expectedInputTable("users")
             .expectedInputTable("orders")
+            .expectedColumnLineage(columnLineage("users.id"))
             .build(),
         TestCase.builder()
             .dbtable(
@@ -470,12 +476,15 @@ class JdbcSparkUtilsTest {
             .schema(new StructType().add("id", DataTypes.IntegerType))
             .expectedInputTable("users")
             .expectedInputTable("orders")
+            .expectedColumnLineage(columnLineage("users.id"))
+            .expectedColumnLineage(columnLineage("orders.user_id"))
             .build(),
         TestCase.builder()
             .dbtable("(SELECT id FROM users WHERE name <> ')') u JOIN orders o ON u.id = o.user_id")
             .schema(new StructType().add("id", DataTypes.IntegerType))
             .expectedInputTable("users")
             .expectedInputTable("orders")
+            .expectedColumnLineage(columnLineage("users.id"))
             .build(),
         TestCase.builder()
             .dbtable("users AS u")
