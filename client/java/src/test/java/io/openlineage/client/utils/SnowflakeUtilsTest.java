@@ -52,6 +52,16 @@ class SnowflakeUtilsTest {
     "https://xy12345.cn-northwest-1.aws.snowflakecomputing.cn, xy12345.cn-northwest-1.aws",
     // A repeated region.cloud (Airflow appends the connection region) collapses
     "xy12345.us-west-2.gcp.us-west-2.gcp, xy12345.us-west-2.gcp",
+    // Each part after the account is kept only once, in any repeated form
+    "xy12345.us-west-2.aws.us-west-2, xy12345.us-west-2.aws",
+    "xy12345.us-west-2.us-west-2, xy12345.us-west-2.aws",
+    "xy12345.us-west-2.us-west-2.aws, xy12345.us-west-2.aws",
+    // The old global account form carries no region or cloud
+    "org-acct.global, org-acct",
+    "acct-abc123.global.snowflakecomputing.com, acct-abc123",
+    "org-acct.privatelink.global, org-acct",
+    "org-acct.global., org-acct",
+    "xy12345.us-east-1.privatelink.us-east-1, xy12345.us-east-1.aws",
     // Hyphenated locator without cloud, and full host name in any case
     "acctlocator-withahyphen.us-west-2, acctlocator-withahyphen.us-west-2.aws",
     "https://myorg-account.SNOWFLAKECOMPUTING.COM, myorg-account"

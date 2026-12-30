@@ -5,8 +5,11 @@
 
 package io.openlineage.client.utils;
 
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 public class SnowflakeUtils {
   public static final String SNOWFLAKE_NAMESPACE_PREFIX = "snowflake://";
@@ -59,26 +62,45 @@ public class SnowflakeUtils {
     }
 
     // Remove the snowflakecomputing domain if present (.com, .cn, ...), and the
-    // privatelink marker that can precede it. Host names are case-insensitive,
-    // so match case-insensitively. This mirrors fix_account_name in the
-    // Python integration-common provider.
+    // privatelink or global marker that can precede it. Host names are
+    // case-insensitive, so match case-insensitively. This mirrors
+    // fix_account_name in the Python integration-common provider.
     int domainIndex = url.toLowerCase(Locale.ROOT).indexOf(".snowflakecomputing.");
     if (domainIndex > 0) {
       url = url.substring(0, domainIndex);
     }
-    if (url.toLowerCase(Locale.ROOT).endsWith(".privatelink")) {
-      url = url.substring(0, url.length() - ".privatelink".length());
+    while (url.endsWith(".")) {
+      url = url.substring(0, url.length() - 1);
+    }
+    boolean stripped = true;
+    while (stripped) {
+      stripped = false;
+      for (String suffix : new String[] {".privatelink", ".global"}) {
+        if (url.toLowerCase(Locale.ROOT).endsWith(suffix)) {
+          url = url.substring(0, url.length() - suffix.length());
+          stripped = true;
+        }
+      }
     }
 
-    String[] parts = url.split("\\.");
+    String[] splitParts = url.split("\\.");
 
-    // Collapse a repeated region.cloud, which Airflow produces when it
-    // appends the connection's region to an account that already has one.
-    while (parts.length >= 5
-        && parts[parts.length - 2].equalsIgnoreCase(parts[parts.length - 4])
-        && parts[parts.length - 1].equalsIgnoreCase(parts[parts.length - 3])) {
-      parts = Arrays.copyOf(parts, parts.length - 2);
+    // Keep each part after the account only once. Airflow appends the
+    // connection's region to an account that may already carry it, in forms
+    // such as xy12345.us-west-2.aws.us-west-2.
+    Map<String, String> rest = new LinkedHashMap<>();
+    for (int i = 1; i < splitParts.length; i++) {
+      // privatelink/global markers are never region or cloud, wherever they
+      // ended up after an appended region
+      String lowerPart = splitParts[i].toLowerCase(Locale.ROOT);
+      if (!"privatelink".equals(lowerPart) && !"global".equals(lowerPart)) {
+        rest.putIfAbsent(lowerPart, splitParts[i]);
+      }
     }
+    List<String> deduped = new ArrayList<>();
+    deduped.add(splitParts[0]);
+    deduped.addAll(rest.values());
+    String[] parts = deduped.toArray(new String[0]);
 
     // First part is the account identifier (either orgname-accountname or account_locator)
     String accountPart = parts[0];
