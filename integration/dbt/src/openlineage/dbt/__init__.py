@@ -32,9 +32,9 @@ from openlineage.common.provider.dbt.utils import (
     OPENLINEAGE_DBT_JOB_NAME_OPTION,
     PRODUCER,
     __version__,
-    bind_dbt_option_values,
     detect_dbt_engine,
     get_dbt_command,
+    get_dbt_env_var,
     get_dbt_project_dir,
     get_parent_run_metadata,
     is_freshness_command,
@@ -157,28 +157,14 @@ def set_up_logger():
     return logger
 
 
-def _last_target(args: list[str]) -> str | None:
-    """dbt uses the last target in command-line order, regardless of the spelling."""
-    for i in range(len(args) - 1, -1, -1):
-        arg = args[i]
-        if arg in ("-t", "--target") and i + 1 < len(args):
-            return args[i + 1]
-        if arg.startswith("--target="):
-            return arg.split("=", 1)[1]
-        if arg.startswith("-t") and len(arg) > 2:
-            return arg[2:]
-    return None
-
-
 def main():
     """Select the project and dispatch to artifact, structured-log, or OpenTelemetry processing."""
     logger = set_up_logger()
 
     logger.info("Running OpenLineage dbt wrapper version %s", __version__)
 
-    args = bind_dbt_option_values(sys.argv[1:])
-    target = _last_target(args)
-    profile_name = parse_single_arg(args, ["--profile"], default=os.getenv("DBT_PROFILE"))
+    args = sys.argv[1:]
+    target = parse_single_arg(args, ["-t", "--target"])
     model_selector = parse_single_arg(args, ["--selector"])
     target_path = parse_single_arg(args, ["--target-path"])
     openlineage_job_name = parse_single_arg(args, [OPENLINEAGE_DBT_JOB_NAME_OPTION])
@@ -205,6 +191,7 @@ def main():
             logger.info("This dbt command produces no lineage; running it without OpenLineage events")
             return run_dbt_untouched(dbt_command_line, logger)
     engine = detect_dbt_engine() if not send_events else (1, None)
+    profile_name = parse_single_arg(args, ["--profile"], default=get_dbt_env_var("PROFILE", engine))
     project_dir = get_dbt_project_dir(args, engine=engine)
     if not send_events:
         dbt_major_version, dbt_version = engine

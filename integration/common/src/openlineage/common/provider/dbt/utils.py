@@ -70,7 +70,6 @@ _DBT_COMMANDS = frozenset(
     + ["clean", "clone", "compile", "debug", "deps", "docs", "init", "list", "ls", "parse"]
     + ["run-operation", "show", "source"]
 )
-_DBT_SHORT_OPTIONS = {"-m": "--models", "-r": "--record-timing-info", "-s": "--select", "-t": "--target"}
 _DBT_VALUE_OPTIONS = frozenset(
     [
         "--log-format",
@@ -78,45 +77,15 @@ _DBT_VALUE_OPTIONS = frozenset(
         "--log-level",
         "--log-level-file",
         "--log-path",
-        "--state",
-        "--defer-state",
-        "--partial-parse-file-path",
         "--target-path",
         "--profiles-dir",
         "--project-dir",
         "--profile",
-        "--selector",
-        "--record-timing-info",
-        "--exclude",
-        "--select",
-        "--model",
-        "--models",
-        *_DBT_SHORT_OPTIONS,
+        "-t",
         "--target",
         "--vars",
-        OPENLINEAGE_DBT_JOB_NAME_OPTION,
     ]
 )
-
-
-def bind_dbt_option_values(args: list[str]) -> list[str]:
-    """Use the inline form for values that look like options or wrapper commands.
-
-    In `--log-path -h run`, `-h` names a directory. Forwarding `--log-path=-h` keeps
-    the wrapper and dbt from interpreting the same token differently.
-    """
-    result: list[str] = []
-    for token in args:
-        if result and result[-1] in _DBT_VALUE_OPTIONS and (token.startswith("-") or token == "send-events"):
-            option = _DBT_SHORT_OPTIONS.get(result[-1], result[-1])
-            result[-1] = f"{option}={token}"
-        elif flags := re.match(r"-[dqxf]+(?=[mrst])", token):
-            # Click stops grouping at the first option that takes a value:
-            # -qtlast means -q -tlast, but the t in -qstlast belongs to -s.
-            result.extend((flags[0], "-" + token[flags.end() :]))
-        else:
-            result.append(token)
-    return result
 
 
 def get_dbt_command(dbt_command_line: list[str]) -> str | None:
@@ -125,24 +94,25 @@ def get_dbt_command(dbt_command_line: list[str]) -> str | None:
     Skip known option values so `dbt --target freshness run` runs `run`. For other options, a
     following subcommand is taken as the command because boolean flags like `--debug` take no value.
     """
-    args = bind_dbt_option_values(dbt_command_line[1:])
-    if "--help" in args or "-h" in args:
-        return None
-
+    command = None
     previous = None
-    for index, token in enumerate(args):
+    for index, token in enumerate(dbt_command_line[1:], start=1):
+        # Help can follow the command, but in `--log-path -h run` it names a directory.
+        if previous in _DBT_VALUE_OPTIONS:
+            previous = None
+            continue
+        if token in ("-h", "--help"):
+            return None
         is_option_value = (
             previous is not None
             and previous.startswith("-")
             and "=" not in previous
-            and (previous in _DBT_VALUE_OPTIONS or token not in _DBT_COMMANDS)
+            and token not in _DBT_COMMANDS
         )
-        if not token.startswith("-") and not is_option_value:
-            if token == "source":
-                token = " ".join(args[index : index + 2])
-            return token if token in HANDLED_COMMANDS else None
+        if command is None and not token.startswith("-") and not is_option_value:
+            command = " ".join(dbt_command_line[index : index + 2]) if token == "source" else token
         previous = token
-    return None
+    return command if command in HANDLED_COMMANDS else None
 
 
 def is_freshness_command(dbt_command_line: list[str]) -> bool:
@@ -220,23 +190,28 @@ def generate_run_event(
     )
 
 
+def get_dbt_env_var(name: str, engine: tuple[int, str | None]) -> str | None:
+    """Core 1.11 introduced DBT_ENGINE_* variables, which take precedence over DBT_*."""
+    legacy = os.getenv(f"DBT_{name}")
+    prefixed = os.getenv(f"DBT_ENGINE_{name}")
+    if prefixed:
+        major, version = engine
+        match = re.match(r"(\d+)\.(\d+)", version or "")
+        if major >= 2 or (match and tuple(map(int, match.groups())) >= (1, 11)):
+            return prefixed
+        if version is None and not legacy:
+            # Artifact replay can run without a dbt executable.
+            return prefixed
+    return legacy
+
+
 def get_dbt_project_dir(command: list[str], engine: tuple[int, str | None] = (1, None)) -> str:
     """Match dbt's project selection: explicit flag, supported environment variable, then parents."""
     from_command = parse_single_arg(command, ["--project-dir"])
     if from_command is not None:
         return os.path.abspath(os.path.expanduser(from_command))
 
-    from_env = os.getenv("DBT_PROJECT_DIR")
-    engine_project_dir = os.getenv("DBT_ENGINE_PROJECT_DIR")
-    if engine_project_dir:
-        major, version = engine
-        # Core 1.11 introduced the engine-prefixed variables; older versions ignore them.
-        match = re.match(r"(\d+)\.(\d+)", version or "")
-        if major >= 2 or (match and tuple(map(int, match.groups())) >= (1, 11)):
-            from_env = engine_project_dir
-        elif version is None and not from_env:
-            # Artifact replay can select a project without a dbt executable.
-            from_env = engine_project_dir
+    from_env = get_dbt_env_var("PROJECT_DIR", engine)
     if from_env:
         return os.path.abspath(os.path.expanduser(from_env))
 

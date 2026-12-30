@@ -133,8 +133,14 @@ def test_parse_multiple_args_equals_form_collects_following_values(args, expecte
             "json",
             ["dbt", "run", "--select", "orders", "--log-format", "json"],
         ),
+        (
+            ["dbt", "--log-path=logs", "run"],
+            "--log-path",
+            "new",
+            ["dbt", "--log-path=new", "run"],
+        ),
     ],
-    ids=["add_new_arg", "replace_arg_value"],
+    ids=["add_new_arg", "replace_arg_value", "replace_inline_value"],
 )
 def test_add_command_line_arg(command_line, arg_name, arg_value, expected_command_line):
     actual_command_line = add_command_line_arg(command_line, arg_name, arg_value)

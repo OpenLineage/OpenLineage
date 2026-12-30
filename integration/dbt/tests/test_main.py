@@ -16,6 +16,7 @@ def dbt_core_v1(monkeypatch):
     monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", lambda: (1, None))
     monkeypatch.delenv("OPENLINEAGE_DBT_SKIP_PARSE", raising=False)
     monkeypatch.delenv("DBT_PROFILE", raising=False)
+    monkeypatch.delenv("DBT_ENGINE_PROFILE", raising=False)
 
 
 @pytest.mark.parametrize(
@@ -610,11 +611,12 @@ def test_skip_parse_flag_is_removed_on_dbt_core_v1(monkeypatch):
     assert consume_local_artifacts.call_args.kwargs["args"] == ["run"]
 
 
-def test_send_events_does_not_detect_the_engine(monkeypatch):
+@pytest.mark.parametrize("args", [[], ["-qtprod"]])
+def test_send_events_does_not_detect_the_engine(args, monkeypatch):
     monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", mock.MagicMock(side_effect=AssertionError))
     consume_local_artifacts = mock.MagicMock(return_value=0)
     monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume_local_artifacts)
-    monkeypatch.setattr("sys.argv", ["dbt-ol", "send-events"])
+    monkeypatch.setattr("sys.argv", ["dbt-ol", *args, "send-events"])
 
     main()
 
@@ -634,106 +636,34 @@ def _consume_otel(args, project_dir):
 
 
 @pytest.mark.parametrize(
-    "args, expected",
-    [([], "from_env"), (["--profile", "from_cli"], "from_cli"), (["--log-path", "--profile"], "from_env")],
+    "engine, engine_profile, args, expected",
+    [
+        ((1, "1.10.23"), "engine", [], "legacy"),
+        ((1, "1.11.0"), None, [], "legacy"),
+        ((1, "1.11.0"), "engine", [], "engine"),
+        ((2, None), "engine", [], "engine"),
+        ((1, "1.11.0"), "engine", ["--profile", "cli"], "cli"),
+    ],
 )
-def test_profile_from_environment_unless_overridden(args, expected, monkeypatch):
-    monkeypatch.setenv("DBT_PROFILE", "from_env")
+def test_profile_from_environment_unless_overridden(engine, engine_profile, args, expected, monkeypatch):
+    monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", lambda: engine)
+    monkeypatch.setenv("DBT_PROFILE", "legacy")
+    if engine_profile:
+        monkeypatch.setenv("DBT_ENGINE_PROFILE", engine_profile)
     monkeypatch.setattr("sys.argv", ["dbt-ol", "--log-level", "debug", "run", *args])
     consume = mock.MagicMock()
     monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume)
+    monkeypatch.setattr("openlineage.dbt.consume_otel", consume)
 
     main()
     assert consume.call_args.kwargs["profile_name"] == expected
 
 
 @pytest.mark.parametrize(
-    "path", ["--project-dir", "--select", "--ol-skip-parse", "--consume-structured-logs", "send-events"]
-)
-def test_log_path_is_not_an_option_or_command(path, monkeypatch, tmp_path):
-    monkeypatch.setenv("DBT_PROJECT_DIR", str(tmp_path))
-    monkeypatch.setattr("sys.argv", ["dbt-ol", "--log-path", path, "run", "--select", "orders"])
-    consume = mock.MagicMock()
-    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume)
-    monkeypatch.setattr("openlineage.dbt.consume_structured_logs", mock.MagicMock(side_effect=AssertionError))
-
-    main()
-    consume.assert_called_once()
-    assert consume.call_args.kwargs["project_dir"] == str(tmp_path)
-    assert consume.call_args.kwargs["models"] == ["orders"]
-    assert consume.call_args.kwargs["args"] == [f"--log-path={path}", "run", "--select", "orders"]
-
-
-@pytest.mark.parametrize(
-    "option, bound",
-    [
-        ("--state", "--state"),
-        ("--defer-state", "--defer-state"),
-        ("--partial-parse-file-path", "--partial-parse-file-path"),
-        ("--record-timing-info", "--record-timing-info"),
-        ("-r", "--record-timing-info"),
-        ("--exclude", "--exclude"),
-        ("--select", "--select"),
-        ("-s", "--select"),
-        ("--models", "--models"),
-        ("--model", "--model"),
-        ("-m", "--models"),
-    ],
-)
-def test_option_owns_its_value_before_model_selection(option, bound, monkeypatch):
-    monkeypatch.setattr("sys.argv", ["dbt-ol", "run", option, "--log-path", "--select", "orders"])
-    consume = mock.MagicMock()
-    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume)
-
-    main()
-
-    assert consume.call_args.kwargs["args"] == ["run", f"{bound}=--log-path", "--select", "orders"]
-    expected = ["--log-path", "orders"] if bound in ("--select", "--models", "--model") else ["orders"]
-    assert consume.call_args.kwargs["models"] == expected
-
-
-@pytest.mark.parametrize(
-    "args, expected",
-    [
-        (["--target", "default", "-t", "send-events"], "send-events"),
-        (["-t", "default", "--target", "--log-path"], "--log-path"),
-        (["--target=first", "--target", "last"], "last"),
-        (["-t", "first", "-t", "last"], "last"),
-        (["--target", "first", "-tlast"], "last"),
-        (["--target", "first", "-qtlast"], "last"),
-        (["--target", "first", "-dtlast"], "last"),
-        (["--target", "first", "-qft", "last"], "last"),
-        (["--target", "first", "-xt", "--log-path"], "--log-path"),
-        (["--target", "first", "-qstlast"], "first"),
-        (["--target", "first", "-dr", "-tlast"], "first"),
-        (["--target", "first", "--state", "-qtlast"], "first"),
-        (["--target", "first", "--state", "-t", "--select", "orders"], "first"),
-    ],
-)
-def test_last_target_wins_across_aliases(args, expected, monkeypatch):
-    monkeypatch.setattr("sys.argv", ["dbt-ol", "run", *args])
-    consume = mock.MagicMock()
-    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume)
-
-    main()
-
-    assert consume.call_args.kwargs["target"] == expected
-
-
-def test_selector_value_does_not_consume_the_profile(monkeypatch):
-    monkeypatch.setattr("sys.argv", ["dbt-ol", "run", "--selector", "--log-path", "--profile", "analytics"])
-    consume = mock.MagicMock()
-    monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume)
-
-    main()
-    assert consume.call_args.kwargs["model_selector"] == "--log-path"
-    assert consume.call_args.kwargs["profile_name"] == "analytics"
-
-
-@pytest.mark.parametrize(
     "args, dbt_args",
     [
         (["init"], ["init"]),
+        (["init", "demo", "-s", "-q"], ["init", "demo", "-s", "-q"]),
         (["deps"], ["deps"]),
         (["debug"], ["debug"]),
         (["--version"], ["--version"]),
