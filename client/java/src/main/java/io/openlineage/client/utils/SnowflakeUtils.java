@@ -101,7 +101,7 @@ public class SnowflakeUtils {
       // account_locator.region, derive the cloud from the region
       return accountPart + "." + parts[1] + "." + cloudForRegion(parts[1]);
     } else if (parts.length == 3
-        && (parts[1].equalsIgnoreCase("fhplus") || parts[1].equalsIgnoreCase("dod"))) {
+        && ("fhplus".equalsIgnoreCase(parts[1]) || "dod".equalsIgnoreCase(parts[1]))) {
       // account_locator.compliance.region (SnowGov), derive the cloud
       return String.join(".", parts) + "." + cloudForRegion(parts[2]);
     } else {
