@@ -17,6 +17,8 @@ public class GenericJdbcExtractor implements JdbcExtractor {
       Pattern.compile(
           "^(?<scheme>\\w+)://(?<authority>[\\w\\d\\.\\[\\]:,-]+)/?(?<database>[\\w\\d.]+)?(?:\\?.*)?");
 
+  private static final Pattern PATH_PARAMETER = Pattern.compile(":[A-Za-z0-9_.\\-]+=");
+
   @Override
   public boolean isDefinedAt(String jdbcUri) {
     return true;
@@ -43,13 +45,17 @@ public class GenericJdbcExtractor implements JdbcExtractor {
 
   /**
    * Drops 'db:key=value' parameters, e.g. jdbc:db2://host:50000/DB:user=u. Done before the path is
-   * decoded, so an encoded colon (%3A) stays part of the database name.
+   * decoded, so an encoded colon (%3A) stays part of the database name. So does a colon that
+   * doesn't start a parameter.
    */
   private static String dropPathParameters(String uri) {
     int authority = uri.indexOf("://");
     int path = authority < 0 ? -1 : uri.indexOf('/', authority + 3);
-    int colon = path < 0 ? -1 : uri.indexOf(':', path);
-    return colon < 0 ? uri : uri.substring(0, colon);
+    if (path < 0) {
+      return uri;
+    }
+    Matcher parameter = PATH_PARAMETER.matcher(uri);
+    return parameter.find(path) ? uri.substring(0, parameter.start()) : uri;
   }
 
   private JdbcLocation extractOneHost(String rawUri) throws URISyntaxException {

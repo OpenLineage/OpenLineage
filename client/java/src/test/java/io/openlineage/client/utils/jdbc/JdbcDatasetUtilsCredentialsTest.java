@@ -56,7 +56,16 @@ class JdbcDatasetUtilsCredentialsTest {
         "jdbc:netsuite:AccountId=1234567;OAuthAccessToken=SECRET;OAuthAccessTokenSecret=SECRET;",
         "jdbc:netsuite:OAuthAccessToken=SECRET;AccountId=1234567;",
         // Unknown driver with a secret as a colon-separated parameter
-        "jdbc:unknown://hostname:token=SECRET;applicationName=MyApp"
+        "jdbc:unknown://hostname:token=SECRET;applicationName=MyApp",
+        // Values with delimiters
+        "jdbc:unknown://host:token=my(SECRET)pass",
+        "jdbc:salesforce:OAuthToken=abc,SECRET",
+        "jdbc:mysql://host:token=my(SECRET)",
+        // Values with newlines
+        "jdbc:unknown:Password=first\nSECRET",
+        "jdbc:unknown://host?token=first\nSECRET",
+        "jdbc:salesforce:User=u;OAuthPvtKey=-----BEGIN PRIVATE KEY-----\nSECRET\n"
+            + "-----END PRIVATE KEY-----"
       })
   void testNoConnectionParametersInDatasetIdentifier(String jdbcUrl) {
     DatasetIdentifier identifier =

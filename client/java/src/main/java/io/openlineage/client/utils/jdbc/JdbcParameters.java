@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
  * Reads {@code key=value} connection parameters of URLs that separate them with {@code ;}, such as
  * {@code awsathena://AwsRegion=us-east-1;S3OutputLocation=s3://bucket/out}. Only top-level
  * parameters are read: a value can contain {@code /}, {@code :} or {@code =} without being taken
- * for another parameter.
+ * for another parameter. Blank values count as missing, and the last of repeated parameters wins.
  */
 final class JdbcParameters {
   private static final Pattern SCHEME_PREFIX = Pattern.compile("^[A-Za-z0-9+.\\-]+:(?://)?");
@@ -28,8 +28,10 @@ final class JdbcParameters {
     for (String parameter : parameters.split(";")) {
       int separator = parameter.indexOf('=');
       if (separator > 0) {
-        url.putIfAbsent(
-            parameter.substring(0, separator).trim(), parameter.substring(separator + 1));
+        String value = parameter.substring(separator + 1).trim();
+        if (!value.isEmpty()) {
+          url.put(parameter.substring(0, separator).trim(), value);
+        }
       }
     }
     this.properties = properties;
@@ -57,7 +59,8 @@ final class JdbcParameters {
     }
     return properties.stringPropertyNames().stream()
         .filter(name -> name.equalsIgnoreCase(key))
-        .findFirst()
-        .map(properties::getProperty);
+        .map(name -> properties.getProperty(name).trim())
+        .filter(value -> !value.isEmpty())
+        .findFirst();
   }
 }

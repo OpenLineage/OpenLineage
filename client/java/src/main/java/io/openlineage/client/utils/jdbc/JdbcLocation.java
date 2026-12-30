@@ -5,6 +5,7 @@
 
 package io.openlineage.client.utils.jdbc;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -37,7 +38,9 @@ public class JdbcLocation {
   public String toName(List<String> parts) {
     // a fully qualified name (database.schema.table) already contains its database
     if (database.isPresent() && parts.size() < FULLY_QUALIFIED_NAME_PARTS) {
-      parts.add(0, database.get());
+      List<String> qualified = new ArrayList<>(parts);
+      qualified.add(0, database.get());
+      return String.join(".", qualified);
     }
     return String.join(".", parts);
   }

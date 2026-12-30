@@ -9,6 +9,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @SuppressWarnings("PMD.AvoidUsingHardCodedIP")
 class JdbcDatasetUtilsTestForUnknown {
@@ -229,5 +231,14 @@ class JdbcDatasetUtilsTestForUnknown {
                 "schema.table1", new Properties()))
         .hasFieldOrPropertyWithValue("namespace", "unknown://hostname1:5432,hostname2:5432")
         .hasFieldOrPropertyWithValue("name", "schema.table1");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"jdbc:unknown://hostname:5432/my:db", "jdbc:unknown://hostname:5432/my:db:user=u"})
+  void testGetDatasetIdentifierWithColonInDatabase(String url) {
+    assertThat(JdbcDatasetUtils.getDatasetIdentifier(url, "schema.table1", new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", "unknown://hostname:5432")
+        .hasFieldOrPropertyWithValue("name", "my:db.schema.table1");
   }
 }

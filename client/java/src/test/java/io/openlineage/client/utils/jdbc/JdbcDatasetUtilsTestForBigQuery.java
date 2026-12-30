@@ -60,4 +60,33 @@ class JdbcDatasetUtilsTestForBigQuery {
         .hasFieldOrPropertyWithValue("namespace", "bigquery")
         .hasFieldOrPropertyWithValue("name", "my-project.my_dataset.my_table");
   }
+
+  @Test
+  void testGetDatasetIdentifierWithoutProject() {
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                URL + "OAuthType=3", "my-project.my_dataset.my_table", new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", "bigquery")
+        .hasFieldOrPropertyWithValue("name", "my-project.my_dataset.my_table");
+  }
+
+  @Test
+  void testGetDatasetIdentifierWithoutProjectUsesDefaultDataset() {
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                URL + "DefaultDataset=my_dataset", "my_table", new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", "bigquery")
+        .hasFieldOrPropertyWithValue("name", "my_dataset.my_table");
+  }
+
+  @Test
+  void testGetDatasetIdentifierWithBlankProjectInUrlUsesProperties() {
+    Properties properties = new Properties();
+    properties.setProperty("ProjectId", " my-project ");
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                URL + "ProjectId=", "my_dataset.my_table", properties))
+        .hasFieldOrPropertyWithValue("namespace", "bigquery")
+        .hasFieldOrPropertyWithValue("name", "my-project.my_dataset.my_table");
+  }
 }

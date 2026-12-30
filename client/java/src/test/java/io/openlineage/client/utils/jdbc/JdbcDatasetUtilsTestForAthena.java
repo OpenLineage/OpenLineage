@@ -7,6 +7,10 @@ package io.openlineage.client.utils.jdbc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,7 +28,11 @@ class JdbcDatasetUtilsTestForAthena {
         "jdbc:athena://Region=us-east-1;OutputLocation=s3://bucket/out",
         "jdbc:athena://OutputLocation=s3://bucket/out;Region=us-east-1",
         "jdbc:awsathena://athena.us-east-1.amazonaws.com:443;S3OutputLocation=s3://bucket/out",
-        "jdbc:athena://athena.us-east-1.amazonaws.com:443;OutputLocation=s3://bucket/out"
+        "jdbc:athena://athena.us-east-1.amazonaws.com:443;OutputLocation=s3://bucket/out",
+        // blank and padded values
+        "jdbc:awsathena://AwsRegion=;Region=us-east-1",
+        "jdbc:awsathena://athena.us-east-1.amazonaws.com:443;AwsRegion=",
+        "jdbc:athena://Region = us-east-1"
       })
   void testGetDatasetIdentifier(String url) {
     assertThat(JdbcDatasetUtils.getDatasetIdentifier(url, TABLE, new Properties()))
@@ -88,7 +96,10 @@ class JdbcDatasetUtilsTestForAthena {
   @ValueSource(
       strings = {
         "jdbc:athena://Region=us-east-1;Database=analytics",
-        "jdbc:awsathena://AwsRegion=us-east-1;Schema=analytics"
+        "jdbc:awsathena://AwsRegion=us-east-1;Schema=analytics",
+        "jdbc:athena://Region=us-east-1;Catalog=;Database=;Schema=analytics",
+        // the last of repeated parameters wins
+        "jdbc:athena://Region=us-east-1;Database=dev;Database=analytics"
       })
   void testGetDatasetIdentifierOfOnePartNameUsesConnectionDatabase(String url) {
     assertThat(JdbcDatasetUtils.getDatasetIdentifier(url, "orders", new Properties()))
@@ -103,5 +114,19 @@ class JdbcDatasetUtilsTestForAthena {
                 "jdbc:athena://Region=us-east-1", "orders", new Properties()))
         .hasFieldOrPropertyWithValue("namespace", NAMESPACE)
         .hasFieldOrPropertyWithValue("name", "AwsDataCatalog.default.orders");
+  }
+
+  @Test
+  void testGetDatasetIdentifierDoesNotModifyNameParts() {
+    String url = "jdbc:athena://Region=us-east-1";
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                url, Collections.singletonList("orders"), new Properties()))
+        .hasFieldOrPropertyWithValue("name", "AwsDataCatalog.default.orders");
+
+    List<String> parts = new ArrayList<>(Arrays.asList("schema", "table1"));
+    assertThat(JdbcDatasetUtils.getDatasetIdentifier(url, parts, new Properties()))
+        .hasFieldOrPropertyWithValue("name", "AwsDataCatalog.schema.table1");
+    assertThat(parts).containsExactly("schema", "table1");
   }
 }

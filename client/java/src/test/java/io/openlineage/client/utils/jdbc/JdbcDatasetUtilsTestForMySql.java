@@ -9,6 +9,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @SuppressWarnings("PMD.AvoidUsingHardCodedIP")
 class JdbcDatasetUtilsTestForMySql {
@@ -218,6 +220,33 @@ class JdbcDatasetUtilsTestForMySql {
                 "schema.table1", new Properties()))
         .hasFieldOrPropertyWithValue(
             "namespace", "mysql://(host=myhost1,port=1111),(host=myhost2,port=2222)")
+        .hasFieldOrPropertyWithValue("name", "schema.table1");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "jdbc:mysql://(host=h,port=3306,trustCertificateKeyStorePassword=SECRET)",
+        "jdbc:mysql://(host=h,port=3306,token=SECRET)",
+        "jdbc:mysql://(token=SECRET,host=h,port=3306)",
+        "jdbc:mysql://(host=h,port=3306,token=a(b)SECRET)",
+        "jdbc:mysql://(host=h,port=3306,token=a,SECRET)",
+        "jdbc:mysql://(host=h,port=3306,token=a\nSECRET)"
+      })
+  void testGetDatasetIdentifierKeepsOnlyLocationInKeyValueFormat(String url) {
+    assertThat(JdbcDatasetUtils.getDatasetIdentifier(url, "schema.table1", new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", "mysql://(host=h,port=3306)")
+        .hasFieldOrPropertyWithValue("name", "schema.table1");
+  }
+
+  @Test
+  void testGetDatasetIdentifierKeepsOnlyLocationInAddressFormat() {
+    assertThat(
+            JdbcDatasetUtils.getDatasetIdentifier(
+                "jdbc:mysql://address=(host=h)(token=SECRET)(port=3306)",
+                "schema.table1",
+                new Properties()))
+        .hasFieldOrPropertyWithValue("namespace", "mysql://address=(host=h)(port=3306)")
         .hasFieldOrPropertyWithValue("name", "schema.table1");
   }
 }

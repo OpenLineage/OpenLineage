@@ -5,6 +5,7 @@
 
 package io.openlineage.client.utils.jdbc;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -28,7 +29,9 @@ class DefaultSchemaJdbcLocation extends JdbcLocation {
   @Override
   public String toName(List<String> parts) {
     if (parts.size() == 1 && defaultSchema.isPresent()) {
-      parts.add(0, defaultSchema.get());
+      List<String> qualified = new ArrayList<>(parts);
+      qualified.add(0, defaultSchema.get());
+      return super.toName(qualified);
     }
     return super.toName(parts);
   }

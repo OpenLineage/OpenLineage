@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
 public class SpannerJdbcExtractor implements JdbcExtractor {
   private static final Pattern URL_FORMAT =
       Pattern.compile(
-          "(?i)^cloudspanner:(?://[^/]*)?/projects/(?<project>[^/;?]+)"
+          "(?is)^cloudspanner:(?://[^/]*)?/projects/(?<project>[^/;?]+)"
               + "/instances/(?<instance>[^/;?]+)/databases/(?<database>[^/;?]+).*");
 
   @Override

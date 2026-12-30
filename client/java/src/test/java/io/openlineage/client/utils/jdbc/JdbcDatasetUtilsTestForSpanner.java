@@ -20,7 +20,9 @@ class JdbcDatasetUtilsTestForSpanner {
             + "credentials=/path/key.json;oauthToken=token",
         "jdbc:cloudspanner:/projects/my-project/instances/my-instance/databases/my-db?lenient=true",
         "jdbc:cloudspanner://localhost:9010/projects/my-project/instances/my-instance/databases/"
-            + "my-db;usePlainText=true"
+            + "my-db;usePlainText=true",
+        "jdbc:cloudspanner:/projects/my-project/instances/my-instance/databases/my-db;"
+            + "credentials=line1\nline2"
       })
   void testGetDatasetIdentifier(String url) {
     assertThat(JdbcDatasetUtils.getDatasetIdentifier(url, "schema.table1", new Properties()))
