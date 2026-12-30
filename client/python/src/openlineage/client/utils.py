@@ -189,24 +189,25 @@ def merge_transport_configs(low: dict[Any, Any], high: dict[Any, Any]) -> dict[A
     """Deep merges two transport configs, with values from `high` taking precedence.
 
     Unlike :func:`deep_merge_dicts`, keys that differ only in case and underscores are the same
-    setting, so `api_key` in `high` replaces `apiKey` in `low`. The spelling from `high` is kept.
+    setting, so `api_key` in `high` also replaces the value of `apiKey` in `low`. Both spellings are
+    kept, because some transports read only one of them.
     User-defined keys, such as Kafka `config` entries or composite transport names, must match exactly.
     """
-    high_names = {_normalize_key(key) for key in high}
-    merged = {key: value for key, value in low.items() if _normalize_key(key) not in high_names}
-    low_values = {_normalize_key(key): value for key, value in low.items()}
-
+    merged = low.copy()
     for key, value in high.items():
         name = _normalize_key(key)
-        low_value = low.get(key, low_values.get(name))
+        low_keys = [low_key for low_key in low if _normalize_key(low_key) == name]
+        low_value = low.get(key, low[low_keys[-1]] if low_keys else None)
         if not isinstance(value, dict) or not isinstance(low_value, dict):
-            merged[key] = value
+            merged_value = value
         elif name in _USER_DEFINED_KEY_SETTINGS:
-            merged[key] = deep_merge_dicts(low_value, value)
+            merged_value = deep_merge_dicts(low_value, value)
         elif name == "transports":
-            merged[key] = _merge_named_transports(low_value, value)
+            merged_value = _merge_named_transports(low_value, value)
         else:
-            merged[key] = merge_transport_configs(low_value, value)
+            merged_value = merge_transport_configs(low_value, value)
+        merged[key] = merged_value
+        merged.update({low_key: merged_value for low_key in low_keys if low_key not in high})
     return merged
 
 
