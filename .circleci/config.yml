@@ -64,11 +64,20 @@ jobs:
             NIGHTLY_RUN: << pipeline.parameters.nightly-run >>
             INTEGRATION_TYPE: << pipeline.parameters.integration-type >>
       - run:
+          name: Attach integration-tests context to default Spark integration job on nightly main runs
+          command: |
+            if [ "<< pipeline.parameters.nightly-run >>" == "active" ] && [ "<< pipeline.git.branch >>" == "main" ]; then
+              yq -i '(.workflows.build.jobs[] | select(has("integration-test-integration-spark")).integration-test-integration-spark.context) = "integration-tests"' complete_config.yml
+            fi
+      - run:
           name: Filter Spark matrix unless running full tests
           command: |
             if [ -n "${CIRCLE_PULL_REQUEST:-}" ]; then
               PR_NUM=$(echo "$CIRCLE_PULL_REQUEST" | cut -d'/' -f7)
-              HAS_FULL_TESTS_LABEL=$(curl -sfL "https://api.github.com/repos/OpenLineage/OpenLineage/issues/${PR_NUM}/labels" | jq 'any(.[]; .name == "full-tests")' 2>/dev/null || echo "false")
+              if ! HAS_FULL_TESTS_LABEL=$(curl -sSfL "https://api.github.com/repos/OpenLineage/OpenLineage/issues/${PR_NUM}/labels" | jq 'any(.[]; .name == "full-tests")'); then
+                echo "WARNING: could not read the PR labels, skipping full tests"
+                HAS_FULL_TESTS_LABEL="false"
+              fi
             else
               HAS_FULL_TESTS_LABEL="false"
             fi
