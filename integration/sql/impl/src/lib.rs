@@ -61,12 +61,17 @@ pub fn parse_multiple_statements_with_default_database(
 
         for stmt in ast {
             stmt.visit(&mut context)?;
-            column_lineage.extend(context.mut_columns().drain().map(|(descendant, lineage)| {
-                ColumnLineage {
-                    descendant,
-                    lineage: Vec::from_iter(lineage),
+            // Keep unresolved leaves throughout scope expansion, but never
+            // publish a source without a dataset to downstream consumers.
+            for (descendant, mut lineage) in context.mut_columns().drain() {
+                lineage.retain(|source| source.origin.is_some());
+                if !lineage.is_empty() {
+                    column_lineage.push(ColumnLineage {
+                        descendant,
+                        lineage: Vec::from_iter(lineage),
+                    });
                 }
-            }));
+            }
         }
     }
     Ok(SqlMeta::new(
