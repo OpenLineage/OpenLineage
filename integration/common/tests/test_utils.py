@@ -50,8 +50,29 @@ def test_parse_single_arg_equals():
     assert parse_single_arg(["python", "--random=yes", "--what=asdf"], ["--what"]) == "asdf"
 
 
-def test_parse_single_arg_gets_first_key():
+def test_parse_single_arg_mixed_forms_last_wins():
     assert parse_single_arg(["dbt", "run", "--target=prod", "-t=a"], ["-t", "--target"]) == "a"
+
+
+def test_parse_single_arg_last_occurrence_wins():
+    # dbt is click-based: a repeated single-value option keeps the last value,
+    # so defaults first and a user override appended must read the override.
+    assert parse_single_arg(["dbt", "run", "-t", "dev", "--target", "prod"], ["-t", "--target"]) == "prod"
+    assert (
+        parse_single_arg(["dbt", "run", "--target", "dev", "--target", "prod"], ["-t", "--target"]) == "prod"
+    )
+    assert parse_single_arg(["dbt", "run", "--target=prod", "-t", "dev"], ["-t", "--target"]) == "dev"
+    assert (
+        parse_single_arg(["dbt", "run", "--project-dir", "a", "--project-dir", "b"], ["--project-dir"]) == "b"
+    )
+    assert parse_single_arg(["dbt", "run", "--target", "prod", "--target"], ["-t", "--target"]) == "prod"
+    assert parse_single_arg(["dbt", "run", "--target-path", "x"], ["-t", "--target"]) is None
+
+
+def test_parse_single_arg_concatenated_short_option():
+    # click allows the value attached to a short option: -tprod means -t prod.
+    assert parse_single_arg(["dbt", "run", "-tprod"], ["-t", "--target"]) == "prod"
+    assert parse_single_arg(["dbt", "run", "--target", "dev", "-tprod"], ["-t", "--target"]) == "prod"
 
 
 def test_parse_single_arg_default():

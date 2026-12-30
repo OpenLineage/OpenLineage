@@ -47,16 +47,30 @@ def get_from_multiple_chains(source: dict[str, Any], chains: list[list[str]]) ->
 
 def parse_single_arg(args, keys: list[str], default=None) -> str | None:
     """
-    In provided argument list, find first key that has value and return that value.
-    Values can be passed either as one argument {key}={value}, or two: {key} {value}
+    In provided argument list, find the last occurrence of any of the keys and return its value.
+    Values can be passed as one argument {key}={value}, as two: {key} {value}, or attached
+    to a short key: -tprod. The last occurrence wins, matching how dbt (click) resolves a
+    repeated single-value option, so an override appended after a default takes effect.
     """
-    for key in keys:
-        for i, arg in enumerate(args):
-            if arg == key and i + 1 < len(args):
-                return args[i + 1]
+    result = default
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        for key in keys:
+            if arg == key:
+                if i + 1 < len(args):
+                    result = args[i + 1]
+                    i += 1
+                break
             if arg.startswith(f"{key}="):
-                return arg.split("=", 1)[1]
-    return default
+                result = arg.split("=", 1)[1]
+                break
+            if len(key) == 2 and key[0] == "-" and key[1] != "-" and arg.startswith(key):
+                # Attached short-option value, e.g. -tprod for -t prod.
+                result = arg[len(key) :]
+                break
+        i += 1
+    return result
 
 
 def parse_multiple_args(args, keys: list[str], default=None) -> list[str]:
