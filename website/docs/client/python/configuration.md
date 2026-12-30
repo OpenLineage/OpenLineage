@@ -9,13 +9,14 @@ import TabItem from '@theme/TabItem';
 
 ## Intro
 
-The OpenLineage Python client supports four main configuration sections that control how events are emitted and what metadata is included:
+The OpenLineage Python client supports six main configuration sections that control how events are emitted and what metadata is included:
 
 1. **Transports** - Configures how events are sent to OpenLineage backends (HTTP, Kafka, File, Console, etc.)
 2. **Facets** - Configures some facets (e.g., which environment variables are attached to events as facet)
 3. **Filters** - Defines rules to selectively exclude certain events from being emitted
 4. **Tags** - Configures custom tags added to jobs and runs entities as custom facet.
 5. **Dataset Reducing** - Configures dataset reducing, including name trimmers that can strip trailing segments from path-like names.
+6. **Lineage Compatibility** - Translates between explicit `LineageJobFacet` entries and legacy `inputs`, `outputs`, and `columnLineage`.
 
 Configuration can be provided in several ways:
 
@@ -2142,6 +2143,9 @@ Datasets are reduced into a single dataset only if:
 1. Their names are trimmed to the same dataset name.
 2. They share identical facets.
 
+Dataset names inside `job.facets.lineage` are also trimmed when dataset reducing is enabled, without
+retaining the original paths.
+
 Dataset reducing is **disabled by default**. It must be explicitly enabled via the `reducing_enabled` flag.
 
 The list of enabled trimmers can be managed using `disabled_trimmers` and `extra_trimmers` configuration parameters.
@@ -2280,3 +2284,69 @@ Custom trimmers must respect two constraints:
   For example, a trimmer that toggles a name between `/data/table/a` and `/data/table/b`
   on successive calls would never converge.
   If convergence is not reached, the reducer falls back to the original name.
+
+## Lineage Compatibility
+
+:::note
+Lineage compatibility translation applies to `openlineage.client.event_v2` `RunEvent` and `JobEvent`
+instances only. `DatasetEvent` and deprecated `openlineage.client.run` events are left unchanged.
+:::
+
+The Python client can translate between explicit `LineageJobFacet` entries and legacy
+`inputs`, `outputs`, and `ColumnLineageDatasetFacet` fields before emitting an event.
+
+| Mode | Behavior |
+| --- | --- |
+| `none` (default) | Do not translate events. |
+| `legacy` | Populate missing legacy `inputs`, `outputs`, and `columnLineage` from `job.facets.lineage`. |
+| `modern` | Generate `job.facets.lineage` from `inputs`, `outputs`, and `columnLineage` when outputs exist. |
+| `both` | Generate whichever representation is missing without overwriting producer-provided data. |
+
+In `legacy` mode (and the legacy projection in `both`), `LineageDatasetEntry` targets are added to
+event `outputs` (along with field-level `columnLineage` mappings), except targets whose non-null
+entity-level and field-level inputs are all foreign `LineageJobInput` references (which are skipped;
+entries with no inputs still create outputs). `LineageJobEntry` inputs are added to event `inputs`
+only when the entry is for the event's own job (omits `namespace`/`name`, or matches `event.job`, and
+matches `event.run.runId` when `runId` is specified). Entries for other jobs or runs are left
+untouched.
+
+In `modern` mode, single-output events keep all event `inputs` on the generated dataset entry even
+when column lineage is partial. Multi-output events with column lineage omit event-level `inputs` on
+outputs that have column lineage (any dataset-wide `columnLineage.dataset` dependencies are still
+recorded in `entry.inputs`). The deprecated `transformationType` and `transformationDescription`,
+and any additional properties on column lineage fields, are not copied to the generated `lineage`
+facet.
+
+### Examples
+
+<Tabs groupId="lineage-compatibility">
+<TabItem value="env-vars" label="Environment Variables">
+
+```sh
+OPENLINEAGE__LINEAGE__COMPATIBILITY=both
+```
+
+</TabItem>
+<TabItem value="yaml" label="YAML Config">
+
+```yaml
+lineage:
+  compatibility: both
+```
+
+</TabItem>
+<TabItem value="python" label="Python Code">
+
+```python
+from openlineage.client import OpenLineageClient
+
+client = OpenLineageClient(
+    config={
+        "lineage": {"compatibility": "both"},
+        "transport": {"type": "console"},
+    }
+)
+```
+
+</TabItem>
+</Tabs>

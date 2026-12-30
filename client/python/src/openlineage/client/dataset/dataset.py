@@ -15,8 +15,8 @@ from openlineage.client.dataset.trimmers import (
     MultiDirDateTrimmer,
     YearMonthTrimmer,
 )
-from openlineage.client.event_v2 import Dataset, InputDataset, OutputDataset
-from openlineage.client.facet_v2 import base_subset_dataset, column_lineage_dataset
+from openlineage.client.event_v2 import Dataset, InputDataset, Job, OutputDataset
+from openlineage.client.facet_v2 import base_subset_dataset, column_lineage_dataset, lineage
 from openlineage.client.utils import LogDeduplicationFilter, import_from_string
 
 log = logging.getLogger(__name__)
@@ -29,6 +29,135 @@ BUILTIN_TRIMMERS = (
     MultiDirDateTrimmer,
     YearMonthTrimmer,
 )
+
+
+def _lineage_input_key(inp: lineage.LineageInput) -> tuple[Any, ...] | None:
+    if type(inp) is lineage.LineageDatasetInput:
+        tx: tuple[Any, ...] | None = None
+        if inp.transformations is not None:
+            tx_items: list[Any] = []
+            for t in inp.transformations:
+                if type(t) is lineage.LineageTransformation:
+                    tx_items.append((t.type, t.subtype, t.description, t.masking))
+                elif t is None:
+                    tx_items.append(None)
+                else:
+                    return None
+            tx = tuple(tx_items)
+        return ("DATASET", inp.namespace, inp.name, inp.field, tx)
+    if type(inp) is lineage.LineageJobInput:
+        tx = None
+        if inp.transformations is not None:
+            tx_items = []
+            for t in inp.transformations:
+                if type(t) is lineage.LineageTransformation:
+                    tx_items.append((t.type, t.subtype, t.description, t.masking))
+                elif t is None:
+                    tx_items.append(None)
+                else:
+                    return None
+            tx = tuple(tx_items)
+        return ("JOB", inp.namespace, inp.name, inp.runId, tx)
+    return None
+
+
+class _LineageInputSet:
+    """Order-preserving deduplicating list for LineageInput with O(1) lookup for standard inputs."""
+
+    def __init__(self, initial: list[lineage.LineageInput] | None = None) -> None:
+        self.items: list[lineage.LineageInput] = []
+        self._seen_keys: set[tuple[Any, ...]] = set()
+        if initial:
+            self.extend(initial)
+
+    def add(self, inp: lineage.LineageInput) -> bool:
+        key = _lineage_input_key(inp)
+        if key is not None:
+            try:
+                if key in self._seen_keys:
+                    return False
+                self._seen_keys.add(key)
+                self.items.append(inp)
+                return True
+            except TypeError:
+                pass
+        if inp in self.items:
+            return False
+        self.items.append(inp)
+        return True
+
+    def extend(self, inputs: list[lineage.LineageInput]) -> bool:
+        added = False
+        for inp in inputs:
+            if self.add(inp):
+                added = True
+        return added
+
+
+class _MergedLineageDatasetEntry:
+    """Mutable accumulator for coalescing LineageDatasetEntry records in linear time."""
+
+    def __init__(
+        self,
+        entry: lineage.LineageDatasetEntry,
+        input_kind: Literal["empty", "job_only", "other"],
+    ) -> None:
+        self.entry = entry
+        self.input_kind = input_kind
+        self.inputs: _LineageInputSet | None = (
+            _LineageInputSet(entry.inputs) if entry.inputs is not None else None
+        )
+        self.fields: dict[str, tuple[lineage.LineageFieldEntry, _LineageInputSet | None]] | None = None
+        if entry.fields is not None:
+            self.fields = {
+                field_name: (field_entry, None) for field_name, field_entry in entry.fields.items()
+            }
+
+    def merge(
+        self,
+        incoming: lineage.LineageDatasetEntry,
+        incoming_kind: Literal["empty", "job_only", "other"],
+    ) -> None:
+        if incoming_kind == "other" or self.input_kind == "empty":
+            self.input_kind = incoming_kind
+
+        if incoming.inputs is not None:
+            if self.inputs is None:
+                self.inputs = _LineageInputSet(incoming.inputs)
+            else:
+                self.inputs.extend(incoming.inputs)
+
+        if incoming.fields is not None:
+            if self.fields is None:
+                self.fields = {}
+            for field_name, field_entry in incoming.fields.items():
+                existing = self.fields.get(field_name)
+                if existing is None:
+                    self.fields[field_name] = (field_entry, None)
+                    continue
+                existing_entry, existing_set = existing
+                if not (
+                    isinstance(existing_entry, lineage.LineageFieldEntry)
+                    and isinstance(field_entry, lineage.LineageFieldEntry)
+                ):
+                    continue
+                if existing_set is None:
+                    existing_set = _LineageInputSet(existing_entry.inputs)
+                if field_entry.inputs:
+                    existing_set.extend(field_entry.inputs)
+                self.fields[field_name] = (existing_entry, existing_set)
+
+    def build(self) -> lineage.LineageDatasetEntry:
+        merged_inputs = self.inputs.items if self.inputs is not None else None
+        merged_fields: dict[str, lineage.LineageFieldEntry] | None = None
+        if self.fields is not None:
+            merged_fields = {}
+            for field_name, (field_entry, input_set) in self.fields.items():
+                if input_set is not None and isinstance(field_entry, lineage.LineageFieldEntry):
+                    merged_fields[field_name] = attr.evolve(field_entry, inputs=input_set.items)
+                else:
+                    merged_fields[field_name] = field_entry
+        return attr.evolve(self.entry, inputs=merged_inputs, fields=merged_fields)
 
 
 @attr.define
@@ -151,6 +280,143 @@ class DatasetReducer:
         datasets = [self._trim_cll_input_dataset_names(ds) for ds in datasets]
         return self._reduce_datasets(datasets, dataset_type="output")
 
+    def reduce_job(self, job: Job) -> Job:
+        if not job.facets:
+            return job
+
+        lf = job.facets.get("lineage")
+        if not isinstance(lf, lineage.LineageJobFacet) or getattr(lf, "_deleted", None) is True:
+            return job
+        if not lf.entries:
+            return job
+
+        changed = False
+        reduced_entries: list[lineage.LineageEntry] = []
+        merged_by_index: dict[int, _MergedLineageDatasetEntry] = {}
+        entry_kinds: dict[int, Literal["empty", "job_only", "other"]] = {}
+        dataset_entry_indices: dict[tuple[str, str], list[int]] = {}
+
+        for entry in lf.entries:
+            if isinstance(entry, lineage.LineageDatasetEntry):
+                if not isinstance(entry.namespace, str) or not isinstance(entry.name, str):
+                    reduced_entries.append(entry)
+                    continue
+                trimmed_name, name_trimmed = self._trim(entry.name)
+                new_inputs, inputs_changed = self._trim_lineage_inputs(entry.inputs)
+                new_fields, fields_changed = self._trim_lineage_fields(entry.fields)
+                if name_trimmed or inputs_changed or fields_changed:
+                    changed = True
+                    reduced_entry = attr.evolve(
+                        entry,
+                        name=trimmed_name,
+                        inputs=new_inputs,
+                        fields=new_fields,
+                    )
+                else:
+                    reduced_entry = entry
+
+                key = (reduced_entry.namespace, reduced_entry.name)
+                existing_indices = dataset_entry_indices.setdefault(key, [])
+                incoming_kind = self._lineage_entry_input_kind(reduced_entry)
+                merged = False
+                for existing_idx in existing_indices:
+                    existing_acc = merged_by_index.get(existing_idx)
+                    existing_kind = existing_acc.input_kind if existing_acc else entry_kinds[existing_idx]
+                    if {existing_kind, incoming_kind} == {"empty", "job_only"}:
+                        continue
+                    existing_entry = reduced_entries[existing_idx]
+                    if isinstance(existing_entry, lineage.LineageDatasetEntry):
+                        changed = True
+                        if existing_acc is None:
+                            existing_acc = _MergedLineageDatasetEntry(existing_entry, existing_kind)
+                            merged_by_index[existing_idx] = existing_acc
+                        existing_acc.merge(reduced_entry, incoming_kind)
+                        entry_kinds[existing_idx] = existing_acc.input_kind
+                        merged = True
+                        break
+                if not merged:
+                    new_idx = len(reduced_entries)
+                    existing_indices.append(new_idx)
+                    entry_kinds[new_idx] = incoming_kind
+                    reduced_entries.append(reduced_entry)
+            elif isinstance(entry, lineage.LineageJobEntry):
+                new_inputs, inputs_changed = self._trim_lineage_inputs(entry.inputs)
+                if inputs_changed:
+                    changed = True
+                    reduced_entries.append(attr.evolve(entry, inputs=new_inputs))
+                else:
+                    reduced_entries.append(entry)
+            else:
+                reduced_entries.append(entry)
+
+        if not changed:
+            return job
+
+        for idx, acc in merged_by_index.items():
+            reduced_entries[idx] = acc.build()
+
+        updated_lf = attr.evolve(lf, entries=reduced_entries)
+        if updated_lf._schemaURL != lf._schemaURL:
+            updated_lf._schemaURL = lf._schemaURL
+        updated_facets = dict(job.facets)
+        updated_facets["lineage"] = updated_lf
+        return attr.evolve(job, facets=updated_facets)
+
+    def _trim_lineage_inputs(
+        self, inputs: list[lineage.LineageInput] | None
+    ) -> tuple[list[lineage.LineageInput] | None, bool]:
+        if not inputs:
+            return inputs, False
+        changed = False
+        seen = _LineageInputSet()
+        for inp in inputs:
+            if isinstance(inp, lineage.LineageDatasetInput):
+                trimmed_name, was_trimmed = self._trim(inp.name)
+                if was_trimmed:
+                    changed = True
+                    inp = attr.evolve(inp, name=trimmed_name)
+            if not seen.add(inp):
+                changed = True
+        return seen.items, changed
+
+    def _trim_lineage_fields(
+        self, fields: dict[str, lineage.LineageFieldEntry] | None
+    ) -> tuple[dict[str, lineage.LineageFieldEntry] | None, bool]:
+        if not fields:
+            return fields, False
+        changed = False
+        result: dict[str, lineage.LineageFieldEntry] = {}
+        for field_name, field_entry in fields.items():
+            if not isinstance(field_entry, lineage.LineageFieldEntry):
+                result[field_name] = field_entry
+                continue
+            new_inputs, inputs_changed = self._trim_lineage_inputs(field_entry.inputs)
+            if inputs_changed and new_inputs is not None:
+                changed = True
+                result[field_name] = attr.evolve(field_entry, inputs=new_inputs)
+            else:
+                result[field_name] = field_entry
+        return result, changed
+
+    @staticmethod
+    def _lineage_entry_input_kind(
+        entry: lineage.LineageDatasetEntry,
+    ) -> Literal["empty", "job_only", "other"]:
+        has_any_input = False
+        all_inputs: list[lineage.LineageInput] = list(entry.inputs or [])
+        if entry.fields:
+            for field_entry in entry.fields.values():
+                if isinstance(field_entry, lineage.LineageFieldEntry) and field_entry.inputs:
+                    all_inputs.extend(field_entry.inputs)
+
+        for inp in all_inputs:
+            if inp is None:
+                continue
+            has_any_input = True
+            if not isinstance(inp, lineage.LineageJobInput):
+                return "other"
+        return "job_only" if has_any_input else "empty"
+
     def _reduce_datasets(
         self, datasets: list[Dataset], dataset_type: Literal["input", "output"]
     ) -> list[Dataset]:
@@ -213,6 +479,8 @@ class DatasetReducer:
         return dataset
 
     def _trim(self, name: str) -> tuple[str, bool]:
+        if not isinstance(name, str):
+            return name, False
         max_passes = 16
         original_name = name
         was_trimmed = False
