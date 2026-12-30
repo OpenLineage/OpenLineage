@@ -299,19 +299,25 @@ class DatabricksIntegrationTest {
     assertThat(event.getOutputs()).hasSize(1);
     assertThat(event.getOutputs().get(0).getName()).endsWith("events_" + platformVersion);
 
-    assertThat(event.getInputs()).hasSize(2);
     assertThat(event.getInputs().stream().map(d -> d.getName()).collect(Collectors.toList()))
         .containsExactlyInAnyOrder(
             "/user/hive/warehouse/test_db.db/updates_" + platformVersion,
             "/user/hive/warehouse/test_db.db/events_" + platformVersion);
 
-    assertThat(fields).hasSize(2);
+    assertThat(fields).hasSize(3);
     assertThat(fields.get("last_updated_at").getInputFields()).hasSize(1);
     assertThat(fields.get("last_updated_at").getInputFields().get(0))
         .hasFieldOrPropertyWithValue("namespace", "dbfs")
         .hasFieldOrPropertyWithValue(
             "name", "/user/hive/warehouse/test_db.db/updates_" + platformVersion)
         .hasFieldOrPropertyWithValue("field", "updated_at");
+
+    assertThat(fields.get("label").getInputFields())
+        .singleElement()
+        .hasFieldOrPropertyWithValue("namespace", "dbfs")
+        .hasFieldOrPropertyWithValue(
+            "name", "/user/hive/warehouse/test_db.db/updates_" + platformVersion)
+        .hasFieldOrPropertyWithValue("field", "name");
 
     assertThat(fields.get("event_id").getInputFields()).hasSize(2);
     assertThat(

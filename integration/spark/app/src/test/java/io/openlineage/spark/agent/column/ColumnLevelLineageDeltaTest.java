@@ -6,6 +6,8 @@
 package io.openlineage.spark.agent.column;
 
 import static io.openlineage.spark.agent.column.ColumnLevelLineageTestUtils.assertColumnDependsOn;
+import static io.openlineage.spark.agent.column.ColumnLevelLineageTestUtils.assertColumnDependsOnInputs;
+import static io.openlineage.spark.agent.column.ColumnLevelLineageTestUtils.assertColumnDependsOnType;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -13,6 +15,7 @@ import static org.mockito.Mockito.when;
 import com.google.common.collect.ImmutableList;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.openlineage.client.OpenLineage;
+import io.openlineage.client.utils.TransformationInfo;
 import io.openlineage.spark.agent.Spark4CompatUtils;
 import io.openlineage.spark.agent.Versions;
 import io.openlineage.spark.agent.lifecycle.DatasetBuilderFactoryProvider;
@@ -46,6 +49,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 @Tag("delta")
 class ColumnLevelLineageDeltaTest {
@@ -124,6 +128,59 @@ class ColumnLevelLineageDeltaTest {
 
   @Test
   void testMergeInto() {
+    OpenLineage.ColumnLineageDatasetFacet facet =
+        mergeT2IntoT1("WHEN MATCHED THEN UPDATE SET t1.b=t2.b WHEN NOT MATCHED THEN INSERT *");
+
+    assertColumnDependsOn(facet, "a", "file", T1_EXPECTED_NAME, "a");
+    assertColumnDependsOn(facet, "a", "file", T2_EXPECTED_NAME, "a");
+    assertColumnDependsOn(facet, "b", "file", T2_EXPECTED_NAME, "b");
+
+    assertEquals(2, facet.getFields().getAdditionalProperties().get("a").getInputFields().size());
+    assertEquals(1, facet.getFields().getAdditionalProperties().get("b").getInputFields().size());
+  }
+
+  @Test
+  void testMergeIntoWithNonAttributeAssignments() {
+    OpenLineage.ColumnLineageDatasetFacet facet =
+        mergeT2IntoT1(
+            "WHEN MATCHED THEN UPDATE SET t1.b = concat(t1.b, t2.b)"
+                + " WHEN NOT MATCHED THEN INSERT (a, b) VALUES (t2.a + 1, t2.b)");
+
+    assertColumnDependsOnType(
+        facet, "a", "file", T2_EXPECTED_NAME, "a", TransformationInfo.transformation());
+    assertColumnDependsOnType(
+        facet, "b", "file", T2_EXPECTED_NAME, "b", TransformationInfo.transformation());
+    assertColumnDependsOnType(
+        facet, "b", "file", T2_EXPECTED_NAME, "b", TransformationInfo.identity());
+
+    // target columns read by the assignments are inputs as well
+    assertColumnDependsOn(facet, "a", "file", T1_EXPECTED_NAME, "a");
+    assertColumnDependsOnType(
+        facet, "b", "file", T1_EXPECTED_NAME, "b", TransformationInfo.transformation());
+  }
+
+  @Test
+  void testMergeIntoAssigningAnotherTargetColumn() {
+    OpenLineage.ColumnLineageDatasetFacet facet =
+        mergeT2IntoT1("WHEN MATCHED THEN UPDATE SET t1.a = t2.a + 1, t1.b = cast(t1.a AS STRING)");
+
+    // b gets the column of the target, not what the same statement assigns to it
+    assertColumnDependsOnInputs(facet, "b", 1);
+    assertColumnDependsOnType(
+        facet, "b", "file", T1_EXPECTED_NAME, "a", TransformationInfo.transformation());
+  }
+
+  @Test
+  @EnabledIfSystemProperty(named = "spark.version", matches = "^(3\\.[4-9].*|[4-9].*)$")
+  void testMergeIntoWithNotMatchedBySourceAssignments() {
+    OpenLineage.ColumnLineageDatasetFacet facet =
+        mergeT2IntoT1("WHEN NOT MATCHED BY SOURCE THEN UPDATE SET t1.b = concat(t1.b, '!')");
+
+    assertColumnDependsOnType(
+        facet, "b", "file", T1_EXPECTED_NAME, "b", TransformationInfo.transformation());
+  }
+
+  private OpenLineage.ColumnLineageDatasetFacet mergeT2IntoT1(String whenClauses) {
     Dataset<Row> dataset =
         spark
             .createDataFrame(
@@ -139,26 +196,19 @@ class ColumnLevelLineageDeltaTest {
             .repartition(1);
     dataset.createOrReplaceTempView("temp");
 
+    // CREATE OR REPLACE TABLE ... AS SELECT fails on Spark 3.5 with Delta older than 3.3.3
+    spark.sql("DROP TABLE IF EXISTS t1");
+    spark.sql("DROP TABLE IF EXISTS t2");
     spark.sql("CREATE TABLE t1 USING delta LOCATION '/tmp/delta/t1' AS SELECT * FROM temp");
     spark.sql("CREATE TABLE t2 USING delta LOCATION '/tmp/delta/t2' AS SELECT * FROM temp");
 
     int plansBefore = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans().size();
-    spark.sql(
-        "MERGE INTO t1 USING t2 ON t1.a = t2.a"
-            + " WHEN MATCHED THEN UPDATE SET t1.b=t2.b"
-            + " WHEN NOT MATCHED THEN INSERT *");
+    spark.sql("MERGE INTO t1 USING t2 ON t1.a = t2.a " + whenClauses);
 
     when(queryExecution.optimizedPlan()).thenReturn(mergeIntoCommandSince(plansBefore).get());
-    OpenLineage.ColumnLineageDatasetFacet facet =
-        ColumnLevelLineageUtils.buildColumnLineageDatasetFacet(event, context, schemaDatasetFacet)
-            .get();
-
-    assertColumnDependsOn(facet, "a", "file", T1_EXPECTED_NAME, "a");
-    assertColumnDependsOn(facet, "a", "file", T2_EXPECTED_NAME, "a");
-    assertColumnDependsOn(facet, "b", "file", T2_EXPECTED_NAME, "b");
-
-    assertEquals(2, facet.getFields().getAdditionalProperties().get("a").getInputFields().size());
-    assertEquals(1, facet.getFields().getAdditionalProperties().get("b").getInputFields().size());
+    return ColumnLevelLineageUtils.buildColumnLineageDatasetFacet(
+            event, context, schemaDatasetFacet)
+        .get();
   }
 
   @Test
