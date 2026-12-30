@@ -119,6 +119,7 @@ def parse_edmx(
 
     entity_type = None
     declared_qualified = False
+    declared_found = False
     if entity_type_name:
         # The name is an entity *set*; the container maps it to its (namespace-qualified) entity type.
         # Datasphere names both the same, so fall back to matching the type name directly.
@@ -126,6 +127,7 @@ def parse_edmx(
         for es in _find_all(root, "EntitySet"):
             if es.get("Name") == entity_type_name and es.get("EntityType"):
                 declared = es.get("EntityType")
+                declared_found = True
                 type_name = declared.rsplit(".", 1)[-1]
                 declared_qualified = "." in declared
                 entity_type = resolve(declared)
@@ -143,11 +145,13 @@ def parse_edmx(
                 break
     if entity_type is None:
         single_fallback = allow_single_entity_type_fallback and len(entity_types) == 1
-        if entity_type_name and (declared_qualified or not single_fallback):
+        if entity_type_name and (declared_found or not single_fallback):
             # Never fall back to another entity type: that would emit its schema
             # as this dataset's schema. The caller records this as a schema error.
             # The single-type fallback is only for analytical-only assets, whose
             # metadata document describes that one asset under a derived name.
+            # An explicit EntitySet declaration whose type is missing is an
+            # error, not a derived name, so it never gets the fallback.
             msg = f"entity type for {entity_type_name!r} not found in EDMX metadata"
             raise ValueError(msg)
         entity_type = entity_types[0]

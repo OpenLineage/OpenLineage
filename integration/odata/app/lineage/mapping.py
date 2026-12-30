@@ -177,8 +177,11 @@ def _symlinks_facet(dataset: Dataset, framework: str = DEFAULT_FRAMEWORK) -> sym
         if framework == "odata" and url == dataset.relational_data_url:
             # In services mode the data URL is the service root, shared by every
             # entity set in it, so resolve the entity set against it (the same
-            # join data requests use) to tell the datasets apart.
-            name = urlsplit(urljoin(url.rstrip("/") + "/", dataset.entity_set)).path.strip("/")
+            # join data requests use) to tell the datasets apart. Derive both
+            # namespace and name from the resolved URL, since an absolute
+            # entity set url may point at another host.
+            parts = urlsplit(urljoin(url.rstrip("/") + "/", dataset.entity_set))
+            name = parts.path.strip("/")
         identifiers.append(
             symlinks.Identifier(
                 namespace=f"{parts.scheme}://{parts.netloc}",

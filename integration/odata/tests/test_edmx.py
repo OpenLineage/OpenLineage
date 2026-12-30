@@ -185,3 +185,13 @@ def test_label_on_base_type_via_alias_is_used():
     </Schema></edmx:DataServices></edmx:Edmx>"""
     schema = parse_edmx(xml, entity_type_name="Cs")
     assert [(c.name, c.description) for c in schema.columns] == [("x", "Base label"), ("y", None)]
+
+
+def test_explicit_missing_entity_set_type_raises_even_with_single_type_fallback():
+    xml = """<edmx:Edmx xmlns:edmx='x'><edmx:DataServices>
+    <Schema xmlns='y' Namespace='N'><EntityType Name='Other'>
+      <Property Name='ACol' Type='Edm.String'/></EntityType>
+      <EntityContainer Name='C'><EntitySet Name='Orders' EntityType='Missing'/></EntityContainer>
+    </Schema></edmx:DataServices></edmx:Edmx>"""
+    with pytest.raises(ValueError, match="Orders"):
+        parse_edmx(xml, entity_type_name="Orders", allow_single_entity_type_fallback=True)

@@ -217,3 +217,13 @@ def test_services_mode_symlink_uses_absolute_entity_set_url():
     ev = build_dataset_event(DatasetMetadata(dataset=ds), tenant_host="h", producer="p", framework="odata")
     ids = Serde.to_dict(ev)["dataset"]["facets"]["symlinks"]["identifiers"]
     assert ids[0]["name"] == "other/Orders"
+
+
+def test_services_mode_symlink_namespace_follows_absolute_entity_set_url():
+    [ds] = parse_service_document(
+        [{"name": "Orders", "url": "https://other.example/other/Orders"}], "SHOP", f"{BASE}/svc"
+    )
+    ev = build_dataset_event(DatasetMetadata(dataset=ds), tenant_host="h", producer="p", framework="odata")
+    ids = Serde.to_dict(ev)["dataset"]["facets"]["symlinks"]["identifiers"]
+    assert ids[0]["namespace"] == "https://other.example"
+    assert ids[0]["name"] == "other/Orders"
