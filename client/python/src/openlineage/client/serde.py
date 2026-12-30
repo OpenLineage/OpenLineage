@@ -74,7 +74,18 @@ class Serde:
         name = cls.__name__
         if name in {"bool", "bool_"}:  # numpy 2 renamed bool_ to bool
             return bool(obj)
-        if name in {"int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"}:
+        if name in {
+            "int8",
+            "int16",
+            "int32",
+            "int64",
+            "uint8",
+            "uint16",
+            "uint32",
+            "uint64",
+            "longlong",
+            "ulonglong",
+        }:
             return int(obj)
         if name in {"float16", "float32", "float64"}:
             number = float(obj)

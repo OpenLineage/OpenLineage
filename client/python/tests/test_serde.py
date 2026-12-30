@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any
@@ -158,8 +160,18 @@ def test_real_numpy_scalars_roundtrip() -> None:
         "u": np.uint64(4),
         "f": np.float32(1.5),
         "h": np.float16(2.5),
+        "ll": np.longlong(6),
+        "ull": np.ulonglong(7),
     }
-    assert json.loads(Serde.to_json(obj)) == {"b": True, "i": 3, "u": 4, "f": 1.5, "h": 2.5}
+    assert json.loads(Serde.to_json(obj)) == {
+        "b": True,
+        "i": 3,
+        "u": 4,
+        "f": 1.5,
+        "h": 2.5,
+        "ll": 6,
+        "ull": 7,
+    }
 
 
 def test_numpy_prefix_module_is_not_coerced() -> None:
@@ -169,3 +181,8 @@ def test_numpy_prefix_module_is_not_coerced() -> None:
     int32.__module__ = "numpy_evil"
     result = Serde.to_dict({"v": int32(5)})["v"]
     assert type(result) is int32
+
+
+def test_client_does_not_import_numpy() -> None:
+    code = "import sys, openlineage.client.serde; sys.exit('numpy' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
