@@ -125,22 +125,32 @@ def parse_edmx(
         return None
 
     entity_type = None
+    declared_qualified = False
     if entity_type_name:
         # The name is an entity *set*; the container maps it to its (namespace-qualified) entity type.
         # Datasphere names both the same, so fall back to matching the type name directly.
         type_name = entity_type_name
         for es in _find_all(root, "EntitySet"):
             if es.get("Name") == entity_type_name and es.get("EntityType"):
-                type_name = es.get("EntityType").rsplit(".", 1)[-1]
-                entity_type = resolve(es.get("EntityType"))
+                declared = es.get("EntityType")
+                type_name = declared.rsplit(".", 1)[-1]
+                declared_qualified = "." in declared
+                entity_type = resolve(declared)
                 break
         if entity_type is None:
             for et in entity_types:
-                if et.get("Name") == type_name:
-                    entity_type = et
-                    break
+                if et.get("Name") != type_name:
+                    continue
+                # A qualified declared type that does not resolve must not
+                # fall back to a same-named type in another namespace. A
+                # type with no namespace has none to conflict with.
+                if declared_qualified and any(el is et for el in qualified.values()):
+                    continue
+                entity_type = et
+                break
     if entity_type is None:
-        if entity_type_name and not (allow_single_entity_type_fallback and len(entity_types) == 1):
+        single_fallback = allow_single_entity_type_fallback and len(entity_types) == 1
+        if entity_type_name and (declared_qualified or not single_fallback):
             # Never fall back to another entity type: that would emit its schema
             # as this dataset's schema. The caller records this as a schema error.
             # The single-type fallback is only for analytical-only assets, whose

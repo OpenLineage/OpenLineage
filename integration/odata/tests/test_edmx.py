@@ -122,3 +122,33 @@ def test_base_type_cycle_does_not_hang():
 def test_single_nonmatching_type_still_raises_without_fallback():
     with pytest.raises(ValueError, match="Suppliers"):
         parse_edmx(SAMPLE, entity_type_name="Suppliers", allow_single_entity_type_fallback=False)
+
+
+def test_unresolved_qualified_entity_set_type_raises_instead_of_short_name_match():
+    xml = """<edmx:Edmx xmlns:edmx='x'><edmx:DataServices>
+    <Schema xmlns='y' Namespace='A'><EntityType Name='Order'>
+      <Property Name='ACol' Type='Edm.String'/></EntityType>
+      <EntityContainer Name='C'><EntitySet Name='Orders' EntityType='B.Order'/></EntityContainer>
+    </Schema></edmx:DataServices></edmx:Edmx>"""
+    with pytest.raises(ValueError, match="Orders"):
+        parse_edmx(xml, entity_type_name="Orders")
+
+
+def test_unresolved_qualified_type_raises_even_with_single_type_fallback():
+    xml = """<edmx:Edmx xmlns:edmx='x'><edmx:DataServices>
+    <Schema xmlns='y' Namespace='A'><EntityType Name='Order'>
+      <Property Name='ACol' Type='Edm.String'/></EntityType>
+      <EntityContainer Name='C'><EntitySet Name='Orders' EntityType='B.Order'/></EntityContainer>
+    </Schema></edmx:DataServices></edmx:Edmx>"""
+    with pytest.raises(ValueError, match="Orders"):
+        parse_edmx(xml, entity_type_name="Orders", allow_single_entity_type_fallback=True)
+
+
+def test_qualified_entity_set_matches_type_without_namespace_by_short_name():
+    xml = """<edmx:Edmx xmlns:edmx='x'><edmx:DataServices>
+    <Schema xmlns='y'><EntityType Name='Order'>
+      <Property Name='ACol' Type='Edm.String'/></EntityType>
+      <EntityContainer Name='C'><EntitySet Name='Orders' EntityType='NS.Order'/></EntityContainer>
+    </Schema></edmx:DataServices></edmx:Edmx>"""
+    schema = parse_edmx(xml, entity_type_name="Orders")
+    assert [c.name for c in schema.columns] == ["ACol"]
