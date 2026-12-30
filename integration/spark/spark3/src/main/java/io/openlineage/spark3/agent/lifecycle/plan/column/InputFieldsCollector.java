@@ -138,8 +138,7 @@ public class InputFieldsCollector {
       return extractDatasetIdentifier(context, ((LogicalRelation) node).catalogTable().get());
     } else if (node instanceof LogicalRelation && isHudiCopyOnWrite((LogicalRelation) node)) {
       // the table's base path, not the partition path or glob the table may be read through
-      Object fileIndex = ((HadoopFsRelation) ((LogicalRelation) node).relation()).location();
-      return HudiUtils.basePath(fileIndex)
+      return HudiUtils.copyOnWriteBasePath((HadoopFsRelation) ((LogicalRelation) node).relation())
           .map(uri -> Collections.singletonList(PathUtils.fromURI(uri)))
           .orElse(Collections.emptyList());
     } else if (node instanceof LogicalRelation
@@ -188,7 +187,8 @@ public class InputFieldsCollector {
 
   private static boolean isHudiCopyOnWrite(LogicalRelation node) {
     return node.relation() instanceof HadoopFsRelation
-        && HudiUtils.isHudiFileIndex(((HadoopFsRelation) node.relation()).location());
+        && !node.catalogTable().isDefined()
+        && HudiUtils.copyOnWriteBasePath((HadoopFsRelation) node.relation()).isPresent();
   }
 
   static List<DatasetIdentifier> extractDatasetIdentifier(

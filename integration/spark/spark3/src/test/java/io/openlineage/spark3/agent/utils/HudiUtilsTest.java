@@ -9,19 +9,53 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.util.Collections;
 import java.util.Optional;
 import lombok.SneakyThrows;
 import org.apache.hadoop.fs.Path;
 import org.apache.hudi.storage.StoragePath;
+import org.apache.spark.sql.execution.datasources.FileFormat;
+import org.apache.spark.sql.execution.datasources.HadoopFsRelation;
+import org.apache.spark.sql.execution.datasources.parquet.LegacyHoodieParquetFileFormat;
+import org.apache.spark.sql.execution.datasources.parquet.ParquetFileFormat;
 import org.junit.jupiter.api.Test;
 
 class HudiUtilsTest {
 
   private static final String BASE_PATH = "s3://bucket/warehouse/orders";
+
+  @Test
+  void testGlobReadBasePathIsTheBasePathOption() {
+    // load("s3://bucket/warehouse/orders/*") on Hudi 0.x
+    HadoopFsRelation relation =
+        globRelation(mock(LegacyHoodieParquetFileFormat.class), "s3://bucket/warehouse/orders");
+
+    assertEquals(Optional.of(URI.create(BASE_PATH)), HudiUtils.globReadBasePath(relation));
+  }
+
+  @Test
+  void testGlobReadBasePathIsEmptyForOtherFileFormats() {
+    HadoopFsRelation relation =
+        globRelation(mock(ParquetFileFormat.class), "s3://bucket/warehouse/orders");
+
+    assertFalse(HudiUtils.globReadBasePath(relation).isPresent());
+  }
+
+  private static HadoopFsRelation globRelation(FileFormat fileFormat, String basePath) {
+    HadoopFsRelation relation = mock(HadoopFsRelation.class);
+    when(relation.fileFormat()).thenReturn(fileFormat);
+    when(relation.options())
+        .thenReturn(
+            ScalaConversionUtils.fromJavaMap(Collections.singletonMap("basepath", basePath)));
+    return relation;
+  }
 
   @Test
   void testBasePathFromRelation() {

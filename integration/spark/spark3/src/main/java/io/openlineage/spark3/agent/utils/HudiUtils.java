@@ -25,6 +25,7 @@ import org.apache.spark.sql.catalyst.plans.logical.DeleteFromTable;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.catalyst.plans.logical.MergeIntoTable;
 import org.apache.spark.sql.catalyst.plans.logical.UpdateTable;
+import org.apache.spark.sql.execution.datasources.HadoopFsRelation;
 import org.apache.spark.sql.execution.datasources.LogicalRelation;
 import org.apache.spark.sql.types.StructType;
 import scala.Option;
@@ -49,6 +50,10 @@ public class HudiUtils {
       "org.apache.spark.sql.hudi.command.CreateHoodieTableAsSelectCommand";
 
   private static final String QUERY_METHOD = "query";
+  private static final String GLOB_BASE_PATH_OPTION = "basepath";
+  private static final String HUDI_FILE_FORMAT_PACKAGE =
+      "org.apache.spark.sql.execution.datasources.parquet.";
+  private static final String HUDI_FILE_FORMAT_SUFFIX = "HoodieParquetFileFormat";
 
   private HudiUtils() {}
 
@@ -62,6 +67,42 @@ public class HudiUtils {
    */
   public static boolean isHudiFileIndex(Object fileIndex) {
     return isInstanceOf(fileIndex, HOODIE_FILE_INDEX_CLASS);
+  }
+
+  /**
+   * Returns the base path of a Hudi 0.x copy-on-write table read through a glob, such as {@code
+   * load("/tmp/t/*")}. Hudi reads it with Spark's own file index and its own parquet file format,
+   * and passes the table's base path as the {@code basepath} option. Hudi 1.2 rejects globs.
+   */
+  public static Optional<URI> globReadBasePath(HadoopFsRelation relation) {
+    if (!isHudiFileFormat(relation.fileFormat()) || relation.options() == null) {
+      return Optional.empty();
+    }
+    return ScalaConversionUtils.asJavaOptional(relation.options().get(GLOB_BASE_PATH_OPTION))
+        .map(path -> new Path(path).toUri());
+  }
+
+  /**
+   * Returns the base path of a copy-on-write table's {@code HadoopFsRelation}, whether read through
+   * Hudi's {@code HoodieFileIndex} or through a glob, or empty if it isn't one.
+   */
+  public static Optional<URI> copyOnWriteBasePath(HadoopFsRelation relation) {
+    return isHudiFileIndex(relation.location())
+        ? basePath(relation.location())
+        : globReadBasePath(relation);
+  }
+
+  /** Hudi's parquet file formats, such as {@code Spark35LegacyHoodieParquetFileFormat}. */
+  private static boolean isHudiFileFormat(Object fileFormat) {
+    for (Class<?> c = fileFormat == null ? null : fileFormat.getClass();
+        c != null;
+        c = c.getSuperclass()) {
+      if (c.getName().startsWith(HUDI_FILE_FORMAT_PACKAGE)
+          && c.getSimpleName().endsWith(HUDI_FILE_FORMAT_SUFFIX)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

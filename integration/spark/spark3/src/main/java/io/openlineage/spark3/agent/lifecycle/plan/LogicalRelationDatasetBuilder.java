@@ -66,9 +66,11 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
     boolean hudiFileIndex =
         relation instanceof HadoopFsRelation
             && HudiUtils.isHudiFileIndex(((HadoopFsRelation) relation).location());
-    if (!hudiBaseRelation && !hudiFileIndex
-        || context.getSparkExtensionVisitorWrapper().isDefinedAt(relation)) {
+    if (context.getSparkExtensionVisitorWrapper().isDefinedAt(relation)) {
       return super.apply(event, logRel);
+    }
+    if (!hudiBaseRelation && !hudiFileIndex) {
+      return hudiGlobRead(logRel).orElseGet(() -> super.apply(event, logRel));
     }
     try {
       return handleHudiRelation(logRel, hudiBaseRelation);
@@ -79,6 +81,26 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
           ? Collections.emptyList()
           : super.apply(event, logRel);
     }
+  }
+
+  /**
+   * A Hudi 0.x copy-on-write table read through a glob is named after its base path, not after each
+   * directory the glob matches. Its table type isn't known without a meta client.
+   */
+  private Optional<List<D>> hudiGlobRead(LogicalRelation logRel) {
+    if (!(logRel.relation() instanceof HadoopFsRelation) || hasCatalogTable(logRel)) {
+      return Optional.empty();
+    }
+    HadoopFsRelation relation = (HadoopFsRelation) logRel.relation();
+    return HudiUtils.globReadBasePath(relation)
+        .map(
+            basePath ->
+                Collections.singletonList(
+                    datasetFactory
+                        .sparkDatasetBuilder()
+                        .dataset(basePath)
+                        .schema(relation.schema())
+                        .build()));
   }
 
   @Override

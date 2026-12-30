@@ -266,6 +266,46 @@ class SparkHudiIntegrationTest {
   }
 
   @Test
+  void testHudiSqlMergeIntoReadingOnlyTargetColumnsCapturesLineage() {
+    String outputPath = HUDI_BASE_PATH + "/sql_merge_prev_name_target";
+    String tableName = "default.hudi_sql_merge_prev_name_target";
+    writeInputParquet();
+    spark.read().parquet(INPUT_PATH).createOrReplaceTempView("hudi_sql_input");
+    spark.sql("DROP TABLE IF EXISTS " + tableName);
+    spark.sql(
+        String.format(
+            Locale.ROOT,
+            "CREATE TABLE %s (entity_id BIGINT, name STRING, prev_name STRING, ts BIGINT) "
+                + "USING hudi LOCATION '%s' "
+                + "TBLPROPERTIES (primaryKey = 'entity_id', preCombineField = 'ts', type = 'cow')",
+            tableName,
+            outputPath));
+    spark.sql(
+        "INSERT INTO "
+            + tableName
+            + " SELECT id as entity_id, name, name as prev_name, ts FROM hudi_sql_input");
+    spark
+        .read()
+        .parquet(INPUT_PATH)
+        .selectExpr("id", "concat(name, '_new') as name", "ts + 1 as ts")
+        .createOrReplaceTempView("hudi_merge_prev_name_source");
+    MockServerUtils.clearRequests(mockServer);
+
+    spark.sql(
+        "MERGE INTO "
+            + tableName
+            + " t USING hudi_merge_prev_name_source s ON t.entity_id = s.id "
+            + "WHEN MATCHED THEN UPDATE SET entity_id = s.id, name = s.name, "
+            + "prev_name = t.name, ts = s.ts");
+
+    RunEvent event = getCompleteEventWritingTo(outputPath);
+    assertThat(inputNames(event)).contains(INPUT_PATH, outputPath);
+    // prev_name reads only the target's name
+    assertColumnLineage(outputPath, outputPath, ImmutableMap.of("prev_name", "name"));
+    assertColumnLineage(outputPath, INPUT_PATH, ImmutableMap.of("name", "name", "ts", "ts"));
+  }
+
+  @Test
   void testHudiSqlInsertMatchingByNameInOtherCaseCapturesLineage() {
     String outputPath = HUDI_BASE_PATH + "/sql_by_name_target";
     String tableName = "default.hudi_sql_by_name_target";
@@ -293,6 +333,22 @@ class SparkHudiIntegrationTest {
   }
 
   @Test
+  void testHudiSqlUpdateWithSubqueryInSetReadsSubqueryTable() {
+    String outputPath = HUDI_BASE_PATH + "/sql_update_set_subquery_target";
+    String tableName = "default.hudi_sql_update_set_subquery_target";
+    writeHudiSqlTable("COPY_ON_WRITE", outputPath, tableName);
+    MockServerUtils.clearRequests(mockServer);
+
+    spark.sql(
+        "UPDATE "
+            + tableName
+            + " SET name = (SELECT max(name) FROM hudi_sql_input) WHERE entity_id = 1");
+
+    RunEvent event = getCompleteEventWritingTo(outputPath);
+    assertThat(inputNames(event)).contains(outputPath, INPUT_PATH);
+  }
+
+  @Test
   void testHudiSqlDeleteWithSubqueryReadsSubqueryTable() {
     String outputPath = HUDI_BASE_PATH + "/sql_delete_subquery_target";
     String tableName = "default.hudi_sql_delete_subquery_target";
@@ -310,9 +366,23 @@ class SparkHudiIntegrationTest {
 
   @Test
   void testHudiCopyOnWriteReadThroughPartitionPathIsNamedAfterBasePath() {
+    // a partition directory, which Hudi returns as the root path of the table's file index
+    assertCopyOnWriteReadIsNamedAfterBasePath("/alpha");
+  }
+
+  @Test
+  // Hudi 1.2, the version used with Spark 4, rejects glob read paths
+  @EnabledIfSystemProperty(named = SPARK_VERSION, matches = "^3.*")
+  void testHudiCopyOnWriteReadThroughGlobIsNamedAfterBasePath() {
+    // a glob, whose matches (the partition directories and .hoodie) Hudi returns as root paths
+    assertCopyOnWriteReadIsNamedAfterBasePath("/*");
+  }
+
+  private void assertCopyOnWriteReadIsNamedAfterBasePath(String readSuffix) {
     String sourcePath = HUDI_BASE_PATH + "/partitioned_source";
     String outputPath = HUDI_BASE_PATH + "/partition_read_output";
     writeInputParquet();
+    // Hudi's default partition directories (alpha/), which dataset name trimming doesn't remove
     spark
         .read()
         .parquet(INPUT_PATH)
@@ -328,11 +398,10 @@ class SparkHudiIntegrationTest {
         .save(sourcePath);
     MockServerUtils.clearRequests(mockServer);
 
-    // a partition directory, which Hudi returns as the root path of the table's file index
     spark
         .read()
         .format("hudi")
-        .load(sourcePath + "/alpha")
+        .load(sourcePath + readSuffix)
         .select("entity_id", "ts")
         .write()
         .mode(SaveMode.Overwrite)
