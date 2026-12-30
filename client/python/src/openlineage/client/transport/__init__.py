@@ -21,18 +21,32 @@ from openlineage.client.transport.transform.transform import (
 from openlineage.client.transport.transport import Config, Transport, TransportFactory
 
 _factory = DefaultTransportFactory()
-_factory.register_transport(CompositeTransport.kind, CompositeTransport)  # type: ignore
-_factory.register_transport(HttpTransport.kind, HttpTransport)  # type: ignore
-_factory.register_transport(AsyncHttpTransport.kind, AsyncHttpTransport)  # type: ignore
-_factory.register_transport(KafkaTransport.kind, KafkaTransport)  # type: ignore
-_factory.register_transport(MSKIAMTransport.kind, MSKIAMTransport)  # type: ignore
-_factory.register_transport(ConsoleTransport.kind, ConsoleTransport)  # type: ignore
-_factory.register_transport(NoopTransport.kind, NoopTransport)  # type: ignore
-_factory.register_transport(FileTransport.kind, FileTransport)  # type: ignore
-_factory.register_transport(TransformTransport.kind, TransformTransport)  # type: ignore
-_factory.register_transport(AmazonDataZoneTransport.kind, AmazonDataZoneTransport)  # type: ignore
-_factory.register_transport(DatadogTransport.kind, DatadogTransport)  # type: ignore
-_factory.register_transport(GCPLineageTransport.kind, GCPLineageTransport)  # type: ignore
+
+
+def _register_builtin_transport(transport_class: type[Transport]) -> None:
+    # `Transport.kind` is optional on the base class, but every built-in transport sets it
+    if transport_class.kind is None:
+        msg = f"{transport_class.__name__} does not set `kind`"
+        raise ValueError(msg)
+    _factory.register_transport(transport_class.kind, transport_class)
+
+
+for _transport_class in (
+    CompositeTransport,
+    HttpTransport,
+    AsyncHttpTransport,
+    KafkaTransport,
+    MSKIAMTransport,
+    ConsoleTransport,
+    NoopTransport,
+    FileTransport,
+    TransformTransport,
+    AmazonDataZoneTransport,
+    DatadogTransport,
+    GCPLineageTransport,
+):
+    _register_builtin_transport(_transport_class)
+del _transport_class
 
 
 def get_default_factory() -> DefaultTransportFactory:

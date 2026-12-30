@@ -326,7 +326,7 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
     emitted_events = 0
     events = processor.parse()
     try:
-        for event in events:  # type: ignore
+        for event in events:
             try:
                 client.emit(event)
                 emitted_events += 1
@@ -350,7 +350,7 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
     finally:
         try:
             # Runs the processor's cleanup now, also when an interrupt arrives while an event is being sent.
-            events.close()  # type: ignore
+            events.close()
         finally:
             # Will wait for async events to be sent if async config is enabled
             logger.debug("Waiting for events to be sent.")
@@ -363,6 +363,28 @@ def emit_live_events(processor: DbtLiveProcessor, logger: logging.Logger, projec
         return_code = run_dbt_untouched(processor.dbt_command_line, logger)
     logger.info("Underlying dbt execution returned %d", return_code)
     return return_code
+
+
+def run_results_show_failure(run_results: dict) -> bool:
+    """Tell from run_results.json whether the dbt run it describes failed.
+
+    Used by send-events, which does not run dbt, only to choose between a COMPLETE and a FAIL
+    wrapping event. It does not change the exit code of dbt-ol, which stays 0 once the events are sent.
+
+    Mirrors dbt's interpret_results (dbt/task/runnable.py): any error, fail, runtime error or
+    partial success result, or any skipped result other than an exposure, is a failure.
+    warn is not.
+
+    run_results.json does not store the exit code itself, so this is a best guess. If dbt crashed
+    (exit code 2), the file can be partial or left over from an earlier run, and we can't tell.
+    """
+    for result in run_results.get("results") or []:
+        status = result.get("status")
+        if status in {"error", "fail", "runtime error", "partial success"}:
+            return True
+        if status == "skipped" and not str(result.get("unique_id", "")).startswith("exposure."):
+            return True
+    return False
 
 
 def consume_local_artifacts(
@@ -453,6 +475,8 @@ def consume_local_artifacts(
             return_code = process.wait()
     else:
         logger.warning("Sending events for the last run without running the job")
+        # dbt was not run here, so there is no dbt exit code to pass on. dbt-ol exits 0 once the events
+        # are sent, even when the run failed: send-events usually runs as a post-step after dbt failed.
         return_code = 0
 
     # If run_result has modification time before dbt command
@@ -477,7 +501,13 @@ def consume_local_artifacts(
         logger.info(e)
         events = []
 
-    if return_code == 0:
+    # Only picks the wrapping event. For send-events it comes from the run_results.json that parse()
+    # loaded, and it is kept apart from return_code, which is what dbt-ol exits with.
+    dbt_run_failed = (
+        run_results_show_failure(processor.run_results) if force_send_events else return_code != 0
+    )
+
+    if not dbt_run_failed:
         terminal_event = dbt_run_event_end(
             run_id=dbt_run_metadata.run_id,
             job_namespace=dbt_run_metadata.job_namespace,
@@ -494,18 +524,14 @@ def consume_local_artifacts(
 
     if events:
         # Pass some run facets from extracted dbt events to wrapping start and stop events
-        event = events[0]
-        if "dbt_version" in event.run.facets:
-            start_event.run.facets["dbt_version"] = event.run.facets["dbt_version"]  # type: ignore
-            terminal_event.run.facets["dbt_version"] = event.run.facets["dbt_version"]  # type: ignore
-
-        if "processing_engine" in event.run.facets:
-            start_event.run.facets["processing_engine"] = event.run.facets["processing_engine"]  # type: ignore
-            terminal_event.run.facets["processing_engine"] = event.run.facets["processing_engine"]  # type: ignore
-
-        if "dbt_run" in event.run.facets:
-            start_event.run.facets["dbt_run"] = event.run.facets["dbt_run"]  # type: ignore
-            terminal_event.run.facets["dbt_run"] = event.run.facets["dbt_run"]  # type: ignore
+        event_facets = events[0].run.facets or {}
+        for facet_name in ("dbt_version", "processing_engine", "dbt_run"):
+            if facet_name not in event_facets:
+                continue
+            for wrapping_event in (start_event, terminal_event):
+                if wrapping_event.run.facets is None:
+                    wrapping_event.run.facets = {}
+                wrapping_event.run.facets[facet_name] = event_facets[facet_name]
 
     emitted_events = 0
     all_events = [start_event, *events, terminal_event]

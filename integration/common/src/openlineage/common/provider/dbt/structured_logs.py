@@ -193,7 +193,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         except OSError:
             return None
 
-    def parse(self) -> Generator[RunEvent, None, None]:  # type: ignore
+    def parse(self) -> Generator[RunEvent, None, None]:
         """
         This executes the dbt command and parses the structured log events emitted.
         OL events are generated and yielded when relevant.
@@ -483,7 +483,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             job_name=job_name,
             job_namespace=self.job_namespace,
             job_facets=job_facets,
-            inputs=inputs,  # type: ignore
+            inputs=inputs,
             outputs=outputs,
         )
 
@@ -577,19 +577,20 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
                 node_unique_id, self._get_output_node(node_unique_id), event_type
             )
 
-        if resource_type == "test":
-            success = node_status == "pass"
-            # Structured-log NodeFinished events name the count `num_failures`
-            # (run_results.json calls the same value `failures`).
-            num_failures = (event["data"].get("run_result") or {}).get("num_failures")
-            compiled_sql = self._compiled_test_sql(node_unique_id)
-            if (
-                test_inputs := self._test_datasets_with_assertion(
-                    node_unique_id, success, num_failures, compiled_sql
-                )
-            ) is not None:
+        # An unknown status has no test result, as in the OTEL processor.
+        if resource_type == "test" and event_type != RunState.OTHER:
+            run_result = event["data"].get("run_result") or {}
+            test_result = {
+                "dbt_status": node_status,
+                # Structured-log NodeFinished events name the count `num_failures`
+                # (run_results.json calls the same value `failures`).
+                "num_failures": run_result.get("num_failures"),
+                "compiled_sql": self._compiled_test_sql(node_unique_id),
+                "message": run_result.get("message"),
+            }
+            if (test_inputs := self._test_datasets_with_assertion(node_unique_id, **test_result)) is not None:
                 inputs = test_inputs
-            if test_facet := self._singular_test_facet(node_unique_id, success, num_failures, compiled_sql):
+            if test_facet := self._singular_test_facet(node_unique_id, **test_result):
                 run_facets["test"] = test_facet
 
         if extraction_error := self._get_extraction_error_facet(node_unique_id):
@@ -681,20 +682,22 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         dbt_node_type = event["info"]["name"]
         run_state = RunState.OTHER
         event_time = get_event_timestamp(event["info"]["ts"])
+        if sql_ol_run_event.run.facets is None:
+            sql_ol_run_event.run.facets = {}
         run_facets = sql_ol_run_event.run.facets
 
         if dbt_node_type == "CatchableExceptionOnRun":
             run_state = RunState.FAIL
             error_message = event["data"]["exc"]
             stacktrace = event["data"]["exc_info"]
-            run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(  # type: ignore
+            run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
                 message=error_message, programmingLanguage="sql", stackTrace=stacktrace
             )
         elif dbt_node_type == "SQLQueryStatus":
             run_state = RunState.COMPLETE
 
             if query_id := get_from_nullable_chain(event, ["data", "query_id"]):
-                run_facets["externalQuery"] = external_query_run.ExternalQueryRunFacet(  # type: ignore
+                run_facets["externalQuery"] = external_query_run.ExternalQueryRunFacet(
                     externalQueryId=query_id, source=self.dataset_namespace
                 )
 
@@ -797,10 +800,10 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
             dbt_command_line, option="--write-json", replace_option="--no-write-json"
         )
 
-        self._open_dbt_log_file()
+        dbt_log_file = self._open_dbt_log_file()
         self.logger.debug("Opened log file %s", self.dbt_log_file_path)
 
-        incremental_reader = IncrementalFileReader(self._dbt_log_file)  # type: ignore
+        incremental_reader = IncrementalFileReader(dbt_log_file)
         last_size = os.stat(self.dbt_log_file_path).st_size
         self.logger.debug("Running dbt command: %s", " ".join(dbt_command_line))
 
@@ -867,14 +870,14 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
                             self.dbt_log_dirname,
                         )
 
-    def _open_dbt_log_file(self):
+    def _open_dbt_log_file(self) -> TextIO:
         """
         If the log file already exists when the dbt command is executed logs are appended.
         This reads all the lines on first (and only) open to get rid of those previous lines.
         If the file doesn't exist it creates an empty one
         """
         if self._dbt_log_file is not None:
-            return
+            return self._dbt_log_file
 
         if not os.path.exists(self.dbt_log_file_path):
             logs_directory = os.path.dirname(self.dbt_log_file_path)
@@ -885,6 +888,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         self._dbt_log_file = open(self.dbt_log_file_path, encoding="utf-8")
         while self._dbt_log_file.readlines():
             pass
+        return self._dbt_log_file
 
     def _validate_manifest_integrity(self) -> ManifestIntegrityResult:
         """

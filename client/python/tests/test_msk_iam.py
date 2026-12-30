@@ -208,3 +208,52 @@ def test_setup_producer_configuration(
     del actual_kafka_config["oauth_cb"]
     assert actual_kafka_config == expected_kafka_config
     assert actual_oauth_cb(msk_token_mocker) == ("token", 1000)
+
+
+def test_emit_recreates_producer_after_close(mocker: MockerFixture) -> None:
+    mocker.patch(
+        "openlineage.client.transport.kafka._check_if_airflow_sqlalchemy_context",
+        return_value=False,
+    )
+    producer_class = mocker.patch("confluent_kafka.Producer")
+    config = MSKIAMConfig(
+        config={"bootstrap.servers": "localhost:9092"},
+        topic="random-topic",
+        region="us-east-1",
+    )
+    transport = MSKIAMTransport(config)
+    transport.close()
+    assert transport.producer is None
+
+    event = RunEvent(
+        eventType=RunState.START,
+        eventTime=datetime.datetime.now().isoformat(),
+        run=Run(runId=str(generate_new_uuid())),
+        job=Job(namespace="kafka", name="test"),
+        producer="prod",
+        schemaURL="schema",
+    )
+    transport.emit(event)
+
+    assert transport.producer is producer_class.return_value
+    producer_class.return_value.produce.assert_called_once()
+
+
+def test_setup_producer_does_not_mutate_caller_config(mocker: MockerFixture) -> None:
+    mocker.patch(
+        "openlineage.client.transport.kafka._check_if_airflow_sqlalchemy_context",
+        return_value=False,
+    )
+    producer_config = {"bootstrap.servers": "localhost:9092"}
+    config = MSKIAMConfig(config=producer_config, topic="random-topic", region="us-east-1")
+    setup_producer_mocker = mocker.patch(
+        "openlineage.client.transport.kafka.KafkaTransport._setup_producer",
+    )
+
+    MSKIAMTransport(config)
+
+    assert producer_config == {"bootstrap.servers": "localhost:9092"}
+    actual_kafka_config = setup_producer_mocker.call_args.args[0]
+    assert actual_kafka_config["security.protocol"] == "SASL_SSL"
+    assert actual_kafka_config["sasl.mechanism"] == "OAUTHBEARER"
+    assert "oauth_cb" in actual_kafka_config

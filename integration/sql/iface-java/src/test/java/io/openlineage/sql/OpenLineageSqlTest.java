@@ -323,6 +323,45 @@ class OpenLineageSqlTest {
     assertEquals(0, output.columnLineage().size());
   }
 
+  @Test
+  void deeplyNestedExpressionOnOneMbStack() throws Exception {
+    int depth = 40;
+    StringBuilder sql = new StringBuilder("SELECT ");
+    for (int i = 0; i < depth; i++) {
+      sql.append('(');
+    }
+    sql.append("a");
+    for (int i = 0; i < depth; i++) {
+      sql.append(" + 1)");
+    }
+    sql.append(" AS x FROM table1");
+
+    List<SqlMeta> result = new ArrayList<>();
+    List<Throwable> failure = new ArrayList<>();
+    Thread thread =
+        new Thread(
+            null,
+            () -> {
+              try {
+                result.add(OpenLineageSql.parse(Collections.singletonList(sql.toString())).get());
+              } catch (Throwable t) {
+                failure.add(t);
+              }
+            },
+            "openlineage-sql-1mb-stack-test",
+            1024 * 1024);
+    thread.start();
+    thread.join();
+
+    if (!failure.isEmpty()) {
+      throw new AssertionError("Parsing deeply nested SQL failed", failure.get(0));
+    }
+    assertEquals(1, result.size());
+    assertEquals(Collections.emptyList(), result.get(0).errors());
+    assertEquals(
+        Collections.singletonList(new DbTableMeta(null, null, "table1")), result.get(0).inTables());
+  }
+
   ColumnLineage columnLineage(String columnName, String sourceTable, String sourceColumn) {
     return columnLineage(columnName, Collections.singletonList(Pair.of(sourceTable, sourceColumn)));
   }

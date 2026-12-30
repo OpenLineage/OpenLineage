@@ -6,12 +6,11 @@ import pathlib
 import pkgutil
 import shutil
 from collections import defaultdict
-from typing import Any
 
 import click
 import jinja2
 import yaml
-from base import (  # type: ignore
+from base import (  # type: ignore  # run as a script, `base` is the module next to this file
     SCHEMA_URLS,
     camel_to_snake,
     deep_merge_dicts,
@@ -19,6 +18,7 @@ from base import (  # type: ignore
     load_specs,
     parse_and_generate,
 )
+from datamodel_code_generator.model.base import ALL_MODEL
 
 # locations definitions
 FILE_LOCATION = pathlib.Path(__file__).resolve().parent
@@ -70,18 +70,16 @@ def main(output_location: pathlib.Path) -> None:
 
     extra_schema_urls = {obj_name: {"_schemaURL": schema_url} for obj_name, schema_url in SCHEMA_URLS.items()}
 
-    extra_redact_fields: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: {"redactions": []})
+    redactions_by_module: dict[str, dict[str, list[str]]] = defaultdict(dict)
 
     for module_entry in REDACT_FIELDS:
+        module_name = module_entry["module"]
         for clazz in module_entry["classes"]:
-            class_name = clazz["class_name"]
-            # defaultdict automatically creates the key-value pair if not found
-            extra_redact_fields[class_name]["redactions"].append(
-                {
-                    "fields": clazz["redact_fields"],
-                    "module_name": module_entry["module"],
-                }
-            )
+            redactions_by_module[module_name][clazz["class_name"]] = clazz["redact_fields"]
+
+    # Pass under ALL_MODEL so cross-file colliding models (e.g. parent_run.Job/Run,
+    # initialized as Job1/Run1 before per-module renaming) still receive their config.
+    extra_redact_fields = {ALL_MODEL: {"redactions_by_module": dict(redactions_by_module)}}
 
     extra_none_default_fields = {
         class_name: {"none_default_fields": fields} for class_name, fields in NONE_DEFAULT_FIELDS.items()
