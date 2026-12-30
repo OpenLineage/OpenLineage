@@ -18,7 +18,7 @@ from pathlib import Path
 from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, RunEvent, RunState
 from openlineage.client.facet_v2 import test_run
 from openlineage.common.provider.dbt.facets import ParentRunMetadata
-from openlineage.common.utils import get_from_nullable_chain, parse_single_arg
+from openlineage.common.utils import DBT_VALUE_OPTIONS, get_from_nullable_chain, parse_single_arg
 
 __version__ = "1.57.0"
 PRODUCER = f"https://github.com/OpenLineage/OpenLineage/tree/{__version__}/integration/dbt"
@@ -70,18 +70,6 @@ _DBT_COMMANDS = frozenset(
     + ["clean", "clone", "compile", "debug", "deps", "docs", "init", "list", "ls", "parse"]
     + ["run-operation", "show", "source"]
 )
-_DBT_VALUE_OPTIONS = frozenset(
-    [
-        "--log-path",
-        "--target-path",
-        "--profiles-dir",
-        "--project-dir",
-        "--profile",
-        "-t",
-        "--target",
-        "--vars",
-    ]
-)
 
 
 def get_dbt_command(dbt_command_line: list[str]) -> str | None:
@@ -98,7 +86,7 @@ def get_dbt_command(dbt_command_line: list[str]) -> str | None:
             previous is not None
             and previous.startswith("-")
             and "=" not in previous
-            and (previous in _DBT_VALUE_OPTIONS or token not in _DBT_COMMANDS)
+            and (previous in DBT_VALUE_OPTIONS or token not in _DBT_COMMANDS)
         )
         if not token.startswith("-") and not is_option_value:
             if token == "source":

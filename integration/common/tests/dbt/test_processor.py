@@ -1588,6 +1588,7 @@ def test_parse_keeps_run_results_even_for_unsupported_command():
         (["dbt", "--target", "freshness", "run"], "run"),
         (["dbt", "-t", "freshness", "run"], "run"),
         (["dbt", "--log-path", "freshness", "run"], "run"),
+        (["dbt", "--log-level", "debug", "run"], "run"),
         (["dbt", "--profile", "source", "test"], "test"),
         (["dbt", "deps"], None),
         (["dbt", "--version"], None),
