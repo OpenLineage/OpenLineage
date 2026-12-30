@@ -50,6 +50,10 @@ def get_from_multiple_chains(source: dict[str, Any], chains: list[list[str]]) ->
 # is the common set, not every dbt option.
 DBT_VALUE_OPTIONS = frozenset(
     [
+        "--log-format",
+        "--log-format-file",
+        "--log-level",
+        "--log-level-file",
         "--log-path",
         "--target-path",
         "--profiles-dir",
@@ -58,6 +62,8 @@ DBT_VALUE_OPTIONS = frozenset(
         "-t",
         "--target",
         "--vars",
+        "--state",
+        "--exclude",
     ]
 )
 

@@ -91,6 +91,18 @@ def test_parse_single_arg_other_option_value_not_attached_target():
     # another option's value still counts.
     assert parse_single_arg(["dbt", "run", "--log-path=-tmp", "-tprod"], ["-t", "--target"]) == "prod"
     assert parse_single_arg(["dbt", "run", "--log-path", "-tmp", "-tprod"], ["-t", "--target"]) == "prod"
+    # Same for the other value-taking options: their values are not targets.
+    assert (
+        parse_single_arg(["dbt", "run", "--target", "prod", "--state", "-tmp"], ["-t", "--target"]) == "prod"
+    )
+    assert (
+        parse_single_arg(["dbt", "run", "--target", "prod", "--exclude", "-tagged"], ["-t", "--target"])
+        == "prod"
+    )
+    assert (
+        parse_single_arg(["dbt", "run", "--target", "prod", "--log-level", "-tmp"], ["-t", "--target"])
+        == "prod"
+    )
 
 
 def test_parse_single_arg_default():
