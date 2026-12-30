@@ -1,0 +1,60 @@
+{
+  "lineage": {
+    "_producer": "https://example.com/catalog",
+    "_schemaURL": "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageDatasetFacet",
+    "inputs": [
+      {
+        "namespace": "postgresql://warehouse:5432",
+        "name": "public.orders",
+        "type": "DATASET",
+        "field": "address",
+        "path": [
+          {
+            "type": "FIELD",
+            "name": "country"
+          }
+        ],
+        "transformations": [
+          {
+            "type": "INDIRECT",
+            "subtype": "FILTER"
+          }
+        ]
+      }
+    ],
+    "fields": {
+      "address": {
+        "inputs": [
+          {
+            "namespace": "postgresql://warehouse:5432",
+            "name": "public.orders",
+            "type": "DATASET",
+            "field": "address"
+          }
+        ],
+        "subfields": [
+          {
+            "path": [
+              {
+                "type": "FIELD",
+                "name": "labels"
+              },
+              {
+                "type": "MAP_KEY",
+                "name": "home.primary"
+              }
+            ],
+            "inputs": [
+              {
+                "namespace": "postgresql://warehouse:5432",
+                "name": "public.orders",
+                "type": "DATASET",
+                "field": "address"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

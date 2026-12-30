@@ -1230,16 +1230,48 @@ type LineageDatasetInput struct {
 	Name string `json:"name"`
 	// The namespace of the source dataset.
 	Namespace string `json:"namespace"`
+	// The path inside the source field, from the outermost segment to the innermost. An omitted or empty path means the whole field. When a reference cannot be fully resolved, the path ends before the first unresolved segment.
+	Path []LineagePathSegment `json:"path,omitempty"`
 	// Transformations applied to the source data.
 	Transformations []LineageTransformation `json:"transformations,omitempty"`
 	// The source entity type. Must be DATASET.
 	Type LineageDatasetInputType `json:"type"`
 }
 
+// Validate checks the dependentRequired constraints for LineageDatasetInput.
+func (v LineageDatasetInput) Validate() error {
+	if v.Path != nil && v.Field == nil {
+		return fmt.Errorf("property \"field\" is required when \"path\" is set")
+	}
+	return nil
+}
+
+// MarshalJSON validates LineageDatasetInput before serialization.
+func (v LineageDatasetInput) MarshalJSON() ([]byte, error) {
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	type plain LineageDatasetInput
+	return json.Marshal(plain(v))
+}
+
+// UnmarshalJSON validates LineageDatasetInput after deserialization.
+func (v *LineageDatasetInput) UnmarshalJSON(data []byte) error {
+	type plain LineageDatasetInput
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*v = LineageDatasetInput(decoded)
+	return v.Validate()
+}
+
 // LineageFieldEntry — Field-level lineage for a single target field.
 type LineageFieldEntry struct {
 	// Source entities and/or fields that feed into this target field.
 	Inputs []RawLineageInput `json:"inputs"`
+	// Lineage for paths inside the target field. Every source listed here must also be covered by the field's inputs. Each path may have only one entry.
+	Subfields []LineageSubfieldEntry `json:"subfields,omitempty"`
 }
 
 // LineageJobEntry — Describes data flowing into a target job. Without namespace and name, the target is the event's own job.
@@ -1330,6 +1362,22 @@ func (v *LineageJobInput) UnmarshalJSON(data []byte) error {
 	}
 	*v = LineageJobInput(decoded)
 	return v.Validate()
+}
+
+// LineagePathSegment — A segment of a path inside a field. Segments are equal when both type and name are equal.
+type LineagePathSegment struct {
+	// The name of the struct member, or the map key.
+	Name string `json:"name"`
+	// The segment type. The defined types are FIELD for a struct member and MAP_KEY for the value stored under a string map key.
+	Type string `json:"type"`
+}
+
+// LineageSubfieldEntry — Lineage for a single path inside a target field.
+type LineageSubfieldEntry struct {
+	// All source entities and/or fields that feed into this path, including sources that affect the whole field and sources of longer paths under it.
+	Inputs []RawLineageInput `json:"inputs"`
+	// The path inside the target field, from the outermost segment to the innermost.
+	Path []LineagePathSegment `json:"path"`
 }
 
 // LineageTransformation — A transformation applied to source data in a lineage relationship.

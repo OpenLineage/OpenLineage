@@ -113,6 +113,42 @@ def test_lineage_dataset_inputs_are_omitted_when_unspecified() -> None:
     assert serialized_entries[1]["inputs"] == []
 
 
+def test_lineage_paths_and_subfields_are_serialized() -> None:
+    city = lineage.LineagePathSegment(type="FIELD", name="city")
+    source = lineage.LineageDatasetInput(
+        namespace="postgresql://warehouse",
+        name="raw.orders",
+        type="DATASET",
+        field="address",
+        path=[city],
+    )
+    entry = lineage.LineageFieldEntry(
+        inputs=[source],
+        subfields=[lineage.LineageSubfieldEntry(path=[city], inputs=[source])],
+    )
+
+    serialized = Serde.to_dict(entry)
+
+    path = [{"type": "FIELD", "name": "city"}]
+    assert serialized["inputs"][0]["path"] == path
+    assert serialized["subfields"][0]["path"] == path
+    assert serialized["subfields"][0]["inputs"][0]["path"] == path
+
+
+def test_lineage_paths_and_subfields_are_omitted_when_unspecified() -> None:
+    source = lineage.LineageDatasetInput(
+        namespace="postgresql://warehouse",
+        name="raw.orders",
+        type="DATASET",
+        field="address",
+    )
+
+    serialized = Serde.to_dict(lineage.LineageFieldEntry(inputs=[source]))
+
+    assert "subfields" not in serialized
+    assert "path" not in serialized["inputs"][0]
+
+
 @pytest.mark.parametrize(
     "factory",
     [
@@ -125,3 +161,13 @@ def test_lineage_dataset_inputs_are_omitted_when_unspecified() -> None:
 def test_lineage_job_identity_fields_must_be_paired(factory: Callable[[], object]) -> None:
     with pytest.raises(ValueError, match="required when"):
         factory()
+
+
+def test_lineage_dataset_input_path_requires_field() -> None:
+    with pytest.raises(ValueError, match="field required when path is set"):
+        lineage.LineageDatasetInput(
+            namespace="postgresql://warehouse",
+            name="raw.orders",
+            type="DATASET",
+            path=[lineage.LineagePathSegment(type="FIELD", name="city")],
+        )

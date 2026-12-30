@@ -21,7 +21,7 @@ catalog.
     "facets": {
       "lineage": {
         "_producer": "https://example.com/catalog",
-        "_schemaURL": "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageDatasetFacet",
+        "_schemaURL": "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageDatasetFacet",
         "inputs": [
           {
             "namespace": "postgresql://warehouse",
@@ -57,11 +57,14 @@ Use `inputs` for entity-level dependencies and `fields` for field-level
 dependencies. A source may be a dataset or a job. Producers should supply at
 least one of `inputs` or `fields` so the facet communicates a relationship.
 
+Use `path` and `subfields` for lineage inside a struct or a map, as described in
+[Sub-field lineage](../job-facets/lineage.md#sub-field-lineage).
+
 The Lineage Dataset Facet supersedes the Column Lineage Dataset Facet for the
 relationships it describes. If both are present for the same dataset, consumers
 should use the lineage facet.
 
-The [facet specification](https://openlineage.io/spec/facets/1-0-0/LineageFacet.json#/$defs/LineageDatasetFacet)
+The [facet specification](https://openlineage.io/spec/facets/1-1-0/LineageFacet.json#/$defs/LineageDatasetFacet)
 contains the complete field definitions.
 
 ----

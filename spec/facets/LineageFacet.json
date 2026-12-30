@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://openlineage.io/spec/facets/1-0-0/LineageFacet.json",
+  "$id": "https://openlineage.io/spec/facets/1-1-0/LineageFacet.json",
   "$defs": {
     "LineageDatasetFacet": {
       "type": "object",
@@ -171,7 +171,17 @@
           "items": {
             "$ref": "#/$defs/LineageTransformation"
           }
+        },
+        "path": {
+          "type": "array",
+          "description": "The path inside the source field, from the outermost segment to the innermost. An omitted or empty path means the whole field. When a reference cannot be fully resolved, the path ends before the first unresolved segment.",
+          "items": {
+            "$ref": "#/$defs/LineagePathSegment"
+          }
         }
+      },
+      "dependentRequired": {
+        "path": ["field"]
       },
       "required": ["namespace", "name", "type"]
     },
@@ -221,9 +231,53 @@
           "items": {
             "$ref": "#/$defs/LineageInput"
           }
+        },
+        "subfields": {
+          "type": "array",
+          "description": "Lineage for paths inside the target field. Every source listed here must also be covered by the field's inputs. Each path may have only one entry.",
+          "items": {
+            "$ref": "#/$defs/LineageSubfieldEntry"
+          }
         }
       },
       "required": ["inputs"]
+    },
+    "LineageSubfieldEntry": {
+      "type": "object",
+      "description": "Lineage for a single path inside a target field.",
+      "properties": {
+        "path": {
+          "type": "array",
+          "description": "The path inside the target field, from the outermost segment to the innermost.",
+          "items": {
+            "$ref": "#/$defs/LineagePathSegment"
+          },
+          "minItems": 1
+        },
+        "inputs": {
+          "type": "array",
+          "description": "All source entities and/or fields that feed into this path, including sources that affect the whole field and sources of longer paths under it.",
+          "items": {
+            "$ref": "#/$defs/LineageInput"
+          }
+        }
+      },
+      "required": ["path", "inputs"]
+    },
+    "LineagePathSegment": {
+      "type": "object",
+      "description": "A segment of a path inside a field. Segments are equal when both type and name are equal.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "The segment type. The defined types are FIELD for a struct member and MAP_KEY for the value stored under a string map key."
+        },
+        "name": {
+          "type": "string",
+          "description": "The name of the struct member, or the map key."
+        }
+      },
+      "required": ["type", "name"]
     },
     "LineageTransformation": {
       "type": "object",

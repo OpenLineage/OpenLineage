@@ -35,11 +35,14 @@ HEADER = (FILE_LOCATION / "header.py").resolve().read_text()
 # structures to customize code generation
 REDACT_FIELDS = yaml.safe_load((PYTHON_CLIENT_DIR_LOCATION / "redact_fields.yml").read_text())
 
-# Optional collection fields normally use empty factories in generated models. These fields
-# distinguish an omitted value from an explicitly empty collection, so they must default to None.
+# Optional collection fields normally use empty factories in generated models. These fields must
+# default to None: omitted inputs differ from explicitly empty inputs, path requires field whenever
+# it is not None, and subfields should not appear in events that do not use them.
 NONE_DEFAULT_FIELDS = {
     "LineageDatasetEntry": ["inputs"],
     "LineageDatasetFacet": ["inputs"],
+    "LineageDatasetInput": ["path"],
+    "LineageFieldEntry": ["subfields"],
 }
 
 

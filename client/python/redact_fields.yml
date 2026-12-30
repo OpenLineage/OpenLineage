@@ -180,6 +180,10 @@
         - name
         - type
         - field
+    - class_name: LineagePathSegment
+      redact_fields:
+        - type
+        - name
     - class_name: LineageJobInput
       redact_fields:
         - namespace
@@ -187,6 +191,8 @@
         - type
         - runId
     - class_name: LineageFieldEntry
+      redact_fields: []
+    - class_name: LineageSubfieldEntry
       redact_fields: []
     - class_name: LineageTransformation
       redact_fields:
