@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "openlineage-prefect"
-version = "0.0.1"
+version = "0.0.2"
 description = "OpenLineage integration with Prefect"
 readme = "README.md"
 authors = [{name = "OpenLineage"}]
