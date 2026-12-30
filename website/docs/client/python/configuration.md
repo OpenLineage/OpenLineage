@@ -1930,6 +1930,8 @@ Environment variables can be included in OpenLineage events, as a facet called `
 This feature allows you to specify the names of environment variables that should be collected and attached to each emitted event.
 
 To enable this, configure the `environment_variables` option within the `facets` section of the configuration.
+`environment_variables` must be a list of names. In an environment variable, use a JSON list, such as `'["VAR1"]'`.
+Any other value is ignored with a warning.
 
 :::note
 While the configuration is read only at client creation time (so the environment variables names can't be changed after 

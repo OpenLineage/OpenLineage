@@ -583,6 +583,14 @@ def test_environment_variables_invalid_config_is_ignored_with_warning(value, cap
     assert "environment_variables" in caplog.text
 
 
+@pytest.mark.parametrize("value", ["KEY_s3cret", ["VAR1", {"TOKEN": "s3cret"}]])
+def test_environment_variables_warning_does_not_log_value(value, caplog):
+    with caplog.at_level(logging.WARNING, logger="openlineage.client.facets"):
+        FacetsConfig(environment_variables=value)
+    assert "environment_variables" in caplog.text
+    assert "s3cret" not in caplog.text
+
+
 def test_environment_variables_string_via_config_dict():
     client = OpenLineageClient(
         config={"transport": {"type": "console"}, "facets": {"environment_variables": "MY_SECRET_VAR"}}

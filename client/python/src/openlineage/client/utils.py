@@ -106,7 +106,9 @@ def config_value_to_str(value: Any) -> str:
         return value.text
     if isinstance(value, (bool, int, float)):
         return json.dumps(value)
-    msg = f"Expected a string, boolean or number, got {type(value).__name__}: {value!r}"
+    # The value itself is not included: it may be a secret, such as an API key
+    # given in a form this function does not accept.
+    msg = f"Expected a string, boolean or number, got {type(value).__name__}"
     raise TypeError(msg)
 
 

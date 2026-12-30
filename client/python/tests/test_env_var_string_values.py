@@ -515,6 +515,10 @@ def test_config_value_to_str() -> None:
     for invalid in (None, {"a": "b"}, ["a"]):
         with pytest.raises(TypeError):
             config_value_to_str(invalid)
+    # the error must not echo the value, which may be a secret
+    with pytest.raises(TypeError) as excinfo:
+        config_value_to_str({"api_key": "s3cret"})
+    assert "s3cret" not in str(excinfo.value)
     assert config_values_to_str({"a": 1, "b": True, "c": "x", "d": None, "e": EnvFloat(1e5, "1e5")}) == {
         "a": "1",
         "b": "true",
