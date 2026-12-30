@@ -111,6 +111,25 @@ class DatasetNamespaceCombinedResolverTest {
   }
 
   @Test
+  void testResolveHostKeepsBracketedIpv6UriWhenResolvedHostIsInvalid() throws URISyntaxException {
+    HostListNamespaceResolver resolver =
+        new HostListNamespaceResolver(
+            "cluster", new HostListNamespaceResolverConfig(Collections.singletonList("::"), null));
+
+    try (MockedStatic loader = mockStatic(DatasetNamespaceResolverLoader.class)) {
+      when(DatasetNamespaceResolverLoader.loadDatasetNamespaceResolvers(config))
+          .thenReturn(Arrays.asList(resolver));
+      DatasetNamespaceCombinedResolver resolvers = new DatasetNamespaceCombinedResolver(config);
+
+      // Pin the pre-existing fallback: resolving the host gives "[cluster]", which is not a
+      // valid URI host, so resolveHost returns the original URI unchanged.
+      URI namespace = new URI("postgres://[::]/:::");
+      assertThat(resolvers.resolve(namespace.getHost())).isEqualTo("[cluster]");
+      assertThat(resolvers.resolveHost(namespace)).isEqualTo(namespace);
+    }
+  }
+
+  @Test
   void testResolveSymlinks() {
     HostListNamespaceResolverConfig resolverConfig =
         new HostListNamespaceResolverConfig(Arrays.asList("host1", "host2"), null);
