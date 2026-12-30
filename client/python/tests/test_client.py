@@ -28,15 +28,23 @@ from openlineage.client.run import (
     RunEvent,
     RunState,
 )
+from openlineage.client.transport.amazon_datazone import AmazonDataZoneConfig
+from openlineage.client.transport.async_http import AsyncHttpConfig
 from openlineage.client.transport.composite import CompositeTransport
 from openlineage.client.transport.console import ConsoleTransport
+from openlineage.client.transport.datadog import DatadogConfig
+from openlineage.client.transport.file import FileConfig
+from openlineage.client.transport.gcplineage import GCPLineageConfig
 from openlineage.client.transport.http import (
     ApiKeyTokenProvider,
     HttpCompression,
+    HttpConfig,
     HttpTransport,
     TokenProvider,
 )
+from openlineage.client.transport.kafka import KafkaConfig
 from openlineage.client.transport.noop import NoopTransport
+from openlineage.client.utils import merge_configs
 from openlineage.client.uuid import generate_new_uuid
 
 from tests.test_async_http import closing_immediately
@@ -1109,6 +1117,112 @@ def test_config_merge_precedence(mock_get_config_content, mock_find_yaml) -> Non
     assert config.transport["type"] == "http"
     assert config.transport["url"] == "http://localhost:5050"
     assert config.transport["auth"]["api_key"] == "another_token"
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "expected"),
+    [
+        pytest.param(
+            {"type": "http", "auth": {"type": "api_key", "apiKey": "low"}},
+            {"auth": {"api_key": "high"}},
+            {"type": "http", "auth": {"type": "api_key", "apiKey": "high", "api_key": "high"}},
+            id="http-auth",
+        ),
+        pytest.param(
+            {"type": "kafka", "messageKey": "low"},
+            {"message_key": "high"},
+            {"type": "kafka", "messageKey": "high", "message_key": "high"},
+            id="kafka-message-key",
+        ),
+        pytest.param(
+            {"type": "http", "sslContext": {"caCertPath": "low", "clientCertPath": "low"}},
+            {"ssl_context": {"ca_cert_path": "high"}},
+            {
+                "type": "http",
+                "sslContext": {"caCertPath": "high", "ca_cert_path": "high", "clientCertPath": "low"},
+                "ssl_context": {"caCertPath": "high", "ca_cert_path": "high", "clientCertPath": "low"},
+            },
+            id="nested-map-spelled-differently",
+        ),
+        pytest.param(
+            {
+                "type": "composite",
+                "transports": {
+                    "my_http": {"type": "http", "auth": {"apiKey": "low"}},
+                    "myHttp": {"type": "console"},
+                },
+            },
+            {"transports": {"my_http": {"auth": {"api_key": "high"}}}},
+            {
+                "type": "composite",
+                "transports": {
+                    "my_http": {"type": "http", "auth": {"apiKey": "high", "api_key": "high"}},
+                    "myHttp": {"type": "console"},
+                },
+            },
+            id="composite-names-kept-settings-merged",
+        ),
+        pytest.param(
+            {"apiKey": "low", "api_key": "low"},
+            {"apiKey": "high", "api_key": "other-high"},
+            {"apiKey": "high", "api_key": "other-high"},
+            id="both-spellings-in-both-sources",
+        ),
+        *[
+            pytest.param(
+                {name: {"some_key": "low", "same": "low"}},
+                {name: {"someKey": "high", "same": "high"}},
+                {name: {"some_key": "low", "someKey": "high", "same": "high"}},
+                id=f"user-defined-keys-{name}",
+            )
+            for name in (
+                "async_transport_rules",
+                "config",
+                "custom_headers",
+                "fs_kwargs",
+                "storage_options",
+                "transformer_properties",
+            )
+        ],
+    ],
+)
+@pytest.mark.parametrize("sources", ["code-over-yaml", "yaml-over-env", "code-over-env"])
+def test_config_merge_precedence_with_different_key_spelling(sources, low, high, expected) -> None:
+    code = {"transport": high} if sources.startswith("code") else None
+    yaml_config = {"code-over-yaml": low, "yaml-over-env": high}.get(sources)
+    env = {"OPENLINEAGE__TRANSPORT": json.dumps(low)} if sources.endswith("env") else {}
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch.object(
+            OpenLineageClient, "_find_yaml_config_path", return_value="config.yml" if yaml_config else None
+        ),
+        patch.object(OpenLineageClient, "_get_config_file_content", return_value={"transport": yaml_config}),
+    ):
+        client = OpenLineageClient(transport=MagicMock(), config=code)
+        assert client.config.transport == expected
+
+
+@pytest.mark.parametrize(
+    ("config_class", "field", "spellings", "other_settings"),
+    [
+        (AmazonDataZoneConfig, "domain_id", ("domainId", "domain_id"), {}),
+        (AsyncHttpConfig, "url", ("url", "URL"), {}),
+        (DatadogConfig, "apiKey", ("apiKey", "api_key"), {}),
+        (FileConfig, "log_file_path", ("log_file_path", "logFilePath"), {}),
+        (GCPLineageConfig, "project_id", ("project_id", "projectId"), {}),
+        (HttpConfig, "url", ("url", "URL"), {}),
+        (KafkaConfig, "messageKey", ("messageKey", "message_key"), {"topic": "t", "config": {}}),
+    ],
+)
+@pytest.mark.parametrize("high_uses_supported_spelling", [True, False])
+def test_transport_reads_higher_priority_value_with_any_spelling(
+    config_class, field, spellings, other_settings, high_uses_supported_spelling
+) -> None:
+    high_key, low_key = spellings if high_uses_supported_spelling else reversed(spellings)
+    merged = merge_configs(
+        {"transport": {low_key: "low", **other_settings}}, {"transport": {high_key: "high"}}
+    )
+    assert getattr(config_class.from_dict(merged["transport"]), field) == "high"
 
 
 class TestOpenLineageConfigLoader:
