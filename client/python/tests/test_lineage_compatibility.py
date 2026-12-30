@@ -1634,3 +1634,55 @@ def test_dataset_reducer_skips_non_string_lineage_identifiers(transport: Any) ->
     entries = (transport.event.job.facets or {})["lineage"].entries
     assert entries[0].namespace == ["bad"]
     assert entries[1].name == ["bad"]
+
+
+def test_dataset_reducer_merges_many_distinct_partitions_in_order(transport: Any) -> None:
+    count = 800
+    entries: list[lineage.LineageEntry] = [
+        lineage.LineageDatasetEntry(
+            namespace="s3://warehouse",
+            name=f"/data/out/dt={i}",
+            type="DATASET",
+            inputs=[
+                lineage.LineageDatasetInput(
+                    namespace="s3://warehouse",
+                    name=f"/data/src_{i}/dt={i}",
+                    type="DATASET",
+                )
+            ],
+            fields={
+                "id": lineage.LineageFieldEntry(
+                    inputs=[
+                        lineage.LineageDatasetInput(
+                            namespace="s3://warehouse",
+                            name=f"/data/src_{i}/dt={i}",
+                            type="DATASET",
+                            field="id",
+                        )
+                    ]
+                )
+            },
+        )
+        for i in range(count)
+    ]
+    # Add a duplicate of partition 0 to confirm deduplication still works across merges.
+    entries.append(entries[0])
+    event = _run_event(job_facets={"lineage": lineage.LineageJobFacet(entries=entries)})
+    client = OpenLineageClient(
+        transport=transport,
+        config={
+            "dataset": {"reducing_enabled": True},
+            "lineage": {"compatibility": "none"},
+        },
+    )
+    client.emit(event)
+
+    lf = (transport.event.job.facets or {})["lineage"]
+    assert len(lf.entries) == 1
+    merged = lf.entries[0]
+    assert isinstance(merged, lineage.LineageDatasetEntry)
+    assert merged.name == "/data/out"
+    assert [i.name for i in merged.inputs or []] == [f"/data/src_{i}" for i in range(count)]
+    assert [(i.name, i.field) for i in merged.fields["id"].inputs or []] == [
+        (f"/data/src_{i}", "id") for i in range(count)
+    ]

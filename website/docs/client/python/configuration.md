@@ -2143,6 +2143,9 @@ Datasets are reduced into a single dataset only if:
 1. Their names are trimmed to the same dataset name.
 2. They share identical facets.
 
+Dataset names inside `job.facets.lineage` are also trimmed when dataset reducing is enabled, without
+retaining the original paths.
+
 Dataset reducing is **disabled by default**. It must be explicitly enabled via the `reducing_enabled` flag.
 
 The list of enabled trimmers can be managed using `disabled_trimmers` and `extra_trimmers` configuration parameters.
@@ -2310,7 +2313,9 @@ untouched.
 In `modern` mode, single-output events keep all event `inputs` on the generated dataset entry even
 when column lineage is partial. Multi-output events with column lineage omit event-level `inputs` on
 outputs that have column lineage (any dataset-wide `columnLineage.dataset` dependencies are still
-recorded in `entry.inputs`).
+recorded in `entry.inputs`). The deprecated `transformationType` and `transformationDescription`,
+and any additional properties on column lineage fields, are not copied to the generated `lineage`
+facet.
 
 ### Examples
 
