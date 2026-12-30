@@ -2,34 +2,44 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import attr
 
+log = logging.getLogger(__name__)
+
 
 def _convert_environment_variables(value: Any) -> list[str]:
-    """Normalize the allowlist to a list of names.
+    """Keep only the documented list-of-names form of the allowlist.
 
-    A plain string is one name, or several separated by ``;`` like the dataset
-    trimmer settings. Without this, a string config makes the membership test
-    in ``_collect_environment_variables`` a substring test, so variables whose
-    names appear inside the configured name are collected too.
+    Anything else is ignored with a warning instead of raising, so a bad
+    config value cannot stop the client from being created. A plain string
+    in particular must not reach ``_collect_environment_variables``, where
+    its membership test would become substring matching and collect
+    variables whose names appear inside the configured name. Invalid list
+    entries (for example an empty YAML list item, which parses as None)
+    are skipped the same way. The offending value is not logged.
     """
-    if value is None:
+    if not isinstance(value, list):
+        log.warning(
+            "Ignoring invalid `environment_variables` config of type %s: "
+            "expected a list of environment variable names.",
+            type(value).__name__,
+        )
         return []
-    if isinstance(value, str):
-        return [name.strip() for name in value.split(";") if name.strip()]
-    if isinstance(value, (list, tuple)):
-        names: list[str] = []
-        for name in value:
-            if not isinstance(name, str):
-                msg = f"environment_variables entries must be strings, got {type(name).__name__}"
-                raise TypeError(msg)
+    names: list[str] = []
+    for name in value:
+        if isinstance(name, str):
             if name.strip():
                 names.append(name.strip())
-        return names
-    msg = f"environment_variables must be a string or a list of strings, got {type(value).__name__}"
-    raise TypeError(msg)
+        else:
+            log.warning(
+                "Ignoring invalid `environment_variables` entry of type %s: "
+                "expected an environment variable name.",
+                type(name).__name__,
+            )
+    return names
 
 
 @attr.define

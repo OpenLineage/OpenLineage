@@ -448,26 +448,19 @@ class OpenLineageClient:
         `config_value_to_str`. Numbers whose JSON text does not round-trip, such as `0.50`, `1e5`
         or `1234e5678` (which decodes to `inf`), are returned as `EnvFloat`/`EnvInt`: numeric
         settings use them as numbers, and string settings such as tag values, API keys or paths
-        get the text as written. The `environment_variables` allowlist is the exception: an
-        unquoted boolean or number there is one variable name, kept as written.
+        get the text as written.
         """
         try:
             value = json.loads(env_value)
         except ValueError as err:  # JSONDecodeError, or an int too long to convert
             if any(c in env_value for c in "{}[]"):
+                # do not log the raw value: malformed JSON can still carry a secret
                 log.warning(
-                    "OpenLineage failed to parse value of environment variable `%s` as JSON: `%s`. "
+                    "OpenLineage failed to parse value of environment variable `%s` as JSON. "
                     "Treating as plain string. Error: %s",
                     env_key,
-                    env_value,
                     err,
                 )
-            return env_value
-        if env_key.upper() == "OPENLINEAGE__FACETS__ENVIRONMENT_VARIABLES" and isinstance(
-            value, (bool, int, float)
-        ):
-            # This setting is a list of names, so an unquoted scalar such as `true` or
-            # `123` is one name as written, not a boolean or number.
             return env_value
         if (
             isinstance(value, (int, float))
@@ -518,14 +511,12 @@ class OpenLineageClient:
                 if client_env_var.name in event_env_vars_by_name:
                     event_env_var_value = event_env_vars_by_name[client_env_var.name].value
                     if client_env_var.value != event_env_var_value:
+                        # do not log either value: environment variables can hold secrets
                         log.warning(
-                            "Environment variable `%s` is already present in the event with value `%s`, "
-                            "but the OpenLineage client wanted to set it to `%s`. "
-                            "Keeping the event-supplied value `%s`.",
+                            "Environment variable `%s` is already present in the event, "
+                            "but the OpenLineage client wanted to set it to a different value. "
+                            "Keeping the event-supplied value.",
                             client_env_var.name,
-                            event_env_var_value,
-                            client_env_var.value,
-                            event_env_var_value,
                         )
                 else:
                     additional_env_vars.append(client_env_var)

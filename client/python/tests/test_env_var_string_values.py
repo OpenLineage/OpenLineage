@@ -461,6 +461,18 @@ def test_env_number_str_is_text_as_written(number: EnvFloat | EnvInt) -> None:
     assert json.dumps(number) == json.dumps(float(number) if isinstance(number, float) else int(number))
 
 
+def test_parse_env_value_warning_does_not_log_raw_value(caplog: pytest.LogCaptureFixture) -> None:
+    # malformed JSON can still carry a secret, e.g. an API key in transport auth
+    secret = "super-secret-api-key"
+    with caplog.at_level(logging.WARNING, logger="openlineage.client.client"):
+        parsed = OpenLineageClient._parse_env_value(  # noqa: SLF001
+            "OPENLINEAGE__TRANSPORT__AUTH", '{"apiKey": "' + secret + '"'
+        )
+    assert secret in parsed
+    assert secret not in caplog.text
+    assert "OPENLINEAGE__TRANSPORT__AUTH" in caplog.text
+
+
 def test_parse_env_value_int_too_long_to_convert() -> None:
     # Python 3.11+ (and 3.10.7+) raises a plain ValueError, not JSONDecodeError, for ints over
     # the int max str digits limit; patched so the test does not depend on the runtime's limit
