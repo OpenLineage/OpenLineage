@@ -93,13 +93,10 @@ def parse_edmx(
     # Map each EntityType to its qualified names (Namespace.Name and Alias.Name)
     # so same-named types in different schemas are not confused.
     qualified: dict[str, ET.Element] = {}
-    aliases: dict[str, str] = {}
     entity_types: list[ET.Element] = []
     for schema in _find_all(root, "Schema"):
         namespace = schema.get("Namespace", "")
         alias = schema.get("Alias")
-        if alias and namespace:
-            aliases[alias] = namespace
         for et in schema:
             if _local(et.tag) != "EntityType" or not et.get("Name"):
                 continue
@@ -117,12 +114,8 @@ def parse_edmx(
         return DatasetSchema(columns=[])
 
     def resolve(qualified_name: str) -> ET.Element | None:
-        if qualified_name in qualified:
-            return qualified[qualified_name]
-        prefix, _, name = qualified_name.rpartition(".")
-        if prefix in aliases:
-            return qualified.get(f"{aliases[prefix]}.{name}")
-        return None
+        # Types are indexed under both Namespace.Name and Alias.Name above.
+        return qualified.get(qualified_name)
 
     entity_type = None
     declared_qualified = False

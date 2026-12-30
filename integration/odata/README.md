@@ -115,7 +115,8 @@ one exists; the only custom facet is `odataError`.
     `supportsAnalyticalQueries`, `hasParameters`, analytical URLs) in `catalogProperties`.
   - **`dataSource`**: the tenant host and base URL.
   - **`symlinks`**: the OData data URL(s) where the dataset can actually be read, split into
-    `namespace` (`scheme://host`) and `name` (path). The event `name` stays the stable logical id.
+    `namespace` (`scheme://host`) and `name` (path; in `services` mode the service path plus the
+    entity set, since the data URL there is the shared service root). The event `name` stays the stable logical id.
   - **`odataError`** *(custom, only on failure)*: `operation`, `httpStatus`, `message`, `url`,
     `correlationId` for each OData call that failed. A dataset whose count or schema request fails
     still produces an event saying what went wrong instead of being dropped.

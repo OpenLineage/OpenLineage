@@ -200,3 +200,20 @@ def test_services_config(tmp_path):
 def test_invalid_services_config(tmp_path, discovery_yaml, match):
     with pytest.raises(ValidationError, match=match):
         _settings(tmp_path, discovery_yaml)
+
+
+def test_services_mode_symlinks_include_entity_set_name():
+    datasets = parse_service_document([{"name": "Orders"}, {"name": "Customers"}], "SHOP", f"{BASE}/svc")
+    names = []
+    for ds in datasets:
+        ev = build_dataset_event(DatasetMetadata(dataset=ds), tenant_host="h", producer="p", framework="odata")
+        ids = Serde.to_dict(ev)["dataset"]["facets"]["symlinks"]["identifiers"]
+        names.append(ids[0]["name"])
+    assert names == ["svc/Orders", "svc/Customers"]
+
+
+def test_services_mode_symlink_uses_absolute_entity_set_url():
+    [ds] = parse_service_document([{"name": "Orders", "url": "https://h/other/Orders"}], "SHOP", f"{BASE}/svc")
+    ev = build_dataset_event(DatasetMetadata(dataset=ds), tenant_host="h", producer="p", framework="odata")
+    ids = Serde.to_dict(ev)["dataset"]["facets"]["symlinks"]["identifiers"]
+    assert ids[0]["name"] == "other/Orders"

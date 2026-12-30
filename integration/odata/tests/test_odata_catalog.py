@@ -228,3 +228,31 @@ def test_missing_entity_type_error_wording():
     ds = Dataset(space="S", asset_id="Missing", name="Missing", relational_metadata_url="https://h/svc/$metadata")
     with pytest.raises(ODataRequestError, match="cannot read schema from EDMX"):
         _client(lambda request: httpx.Response(200, text=xml)).get_schema(ds)
+
+
+def test_relational_missing_entity_type_with_single_type_raises():
+    import httpx
+    import pytest
+
+    from app.datasphere.errors import ODataRequestError
+
+    xml = """<edmx:Edmx xmlns:edmx='x'><edmx:DataServices><Schema xmlns='y' Namespace='N'>
+    <EntityType Name='A'><Property Name='A' Type='Edm.String'/></EntityType>
+    </Schema></edmx:DataServices></edmx:Edmx>"""
+    ds = Dataset(space="S", asset_id="Missing", name="Missing", relational_metadata_url="https://h/svc/$metadata")
+    with pytest.raises(ODataRequestError, match="cannot read schema from EDMX"):
+        _client(lambda request: httpx.Response(200, text=xml)).get_schema(ds)
+
+
+def test_row_count_url_without_trailing_slash_appends_entity_set():
+    import httpx
+
+    sent = []
+
+    def handler(request):
+        sent.append(request.url.path)
+        return httpx.Response(200, json={"@odata.count": 1, "value": []})
+
+    ds = Dataset(space="S", asset_id="V", name="V", relational_data_url="https://h/svc/V")
+    assert _client(handler).get_row_count(ds) == 1
+    assert sent == ["/svc/V/V"]
