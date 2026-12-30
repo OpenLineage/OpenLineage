@@ -227,6 +227,24 @@ class SaveIntoDataSourceCommandVisitorTest {
     assertThat(result.get(0).getName()).isEqualTo("Transaction");
   }
 
+  @Test
+  void testJdbcWriteUsesConnectionPropertiesFromOptions() {
+    java.util.Map<String, String> options = new java.util.HashMap<>();
+    options.put("dbtable", "orders");
+    options.put("url", "jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;OAuthType=3");
+    options.put("ProjectId", "my-project");
+    options.put("DefaultDataset", "my_dataset");
+    when(command.options()).thenReturn(ScalaConversionUtils.fromJavaMap(options));
+    when(command.schema()).thenReturn(schema);
+    when(command.dataSource()).thenReturn(mock(JdbcRelationProvider.class));
+
+    List<OpenLineage.OutputDataset> result = visitor.apply(event, command);
+
+    assertThat(result).hasSize(1);
+    assertThat(result.get(0).getNamespace()).isEqualTo("bigquery");
+    assertThat(result.get(0).getName()).isEqualTo("my-project.my_dataset.orders");
+  }
+
   @ParameterizedTest
   @MethodSource("lifecycleStateChangeBySaveMode")
   void testJdbcLifecycleStateChange(SaveMode mode, LifecycleStateChange expected) {

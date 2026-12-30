@@ -167,7 +167,9 @@ public class SaveIntoDataSourceCommandVisitor
       SparkDatasetBuilder<OutputDataset> builder =
           outputDataset()
               .sparkDatasetBuilder()
-              .dataset(JdbcDatasetUtils.getDatasetIdentifier(url, tableName, new Properties()))
+              .dataset(
+                  JdbcDatasetUtils.getDatasetIdentifier(
+                      url, tableName, getConnectionProperties(command)))
               .schema(schema);
       lifecycleStateChange.ifPresent(builder::lifecycleStateChange);
       return Collections.singletonList(builder.build());
@@ -252,6 +254,22 @@ public class SaveIntoDataSourceCommandVisitor
       return Optional.of(CREATE);
     }
     return Optional.empty();
+  }
+
+  /**
+   * Some drivers take the project, region or host as a connection property instead of in the URL.
+   * JDBC reads pass them too, so a table gets the same identifier when it's read and written.
+   */
+  private static Properties getConnectionProperties(SaveIntoDataSourceCommand command) {
+    Properties properties = new Properties();
+    ScalaConversionUtils.<String, String>fromMap(command.options())
+        .forEach(
+            (key, value) -> {
+              if (value != null) {
+                properties.setProperty(key, value);
+              }
+            });
+    return properties;
   }
 
   private StructType getSchema(SaveIntoDataSourceCommand command) {
