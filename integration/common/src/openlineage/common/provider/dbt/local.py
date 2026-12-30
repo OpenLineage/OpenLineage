@@ -10,10 +10,9 @@ from typing import Any, TypeVar, cast
 import yaml
 from jinja2 import Environment, Undefined
 from openlineage.common.provider.dbt.processor import DbtArtifactProcessor, DbtRunRunFacet
-from openlineage.common.provider.dbt.utils import is_freshness_command
-from openlineage.common.utils import get_from_nullable_chain, parse_single_arg
+from openlineage.common.provider.dbt.utils import get_dbt_env_var, get_dbt_profiles_dir, is_freshness_command
+from openlineage.common.utils import get_from_nullable_chain
 
-DBT_TARGET_PATH_ENVVAR = "DBT_TARGET_PATH"
 DEFAULT_TARGET_PATH = "target"
 
 
@@ -88,6 +87,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         target_path: str | None = None,
         dbt_command_line: list[str] | None = None,
         *args,
+        dbt_engine: tuple[int, str | None] = (1, None),
         **kwargs,
     ):
         """Load the selected project and configure artifact paths and connection details."""
@@ -98,6 +98,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         absolute_dir = os.path.abspath(project_dir)
         self.project_dir = absolute_dir
         dbt_project = self.load_yaml_with_jinja(os.path.join(project_dir, "dbt_project.yml"))
+        self.dbt_engine = dbt_engine
         self.target_path = target_path
         target_path = self.build_target_path(dbt_project)
 
@@ -187,7 +188,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         """
         Build dbt target path. Uses the following:
         1. target_path (user-defined value, normally given in --target-path CLI flag)
-        2. DBT_TARGET_PATH environment variable
+        2. DBT_ENGINE_TARGET_PATH or DBT_TARGET_PATH, according to the dbt version
         3. target-path in dbt_project.yml
         4. default ("target")
 
@@ -198,7 +199,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         """
         return (
             self.target_path
-            or os.getenv(DBT_TARGET_PATH_ENVVAR)
+            or get_dbt_env_var("TARGET_PATH", self.dbt_engine)
             or dbt_project.get("target-path")
             or DEFAULT_TARGET_PATH
         )
@@ -298,18 +299,7 @@ class DbtLocalArtifactProcessor(DbtArtifactProcessor):
         return manifest, run_result, profile, catalog
 
     def get_dbt_profiles_dir(self, command: list[str]) -> str:
-        """
-        Based on https://docs.getdbt.com/docs/core/connect-data-platform/connection-profiles#advanced-customizing-a-profile-directory
-        Gets the profiles directory
-        """
-        from_command = parse_single_arg(command, ["--profiles-dir"])
-        from_env_var = os.getenv("DBT_PROFILES_DIR")
-        default_dir = os.path.expanduser("~/.dbt/")
-        # dbt only falls back to the working directory when it actually holds a
-        # profiles.yml, otherwise it uses default_dir.
-        cwd = os.getcwd()
-        current_working_directory = cwd if os.path.exists(os.path.join(cwd, "profiles.yml")) else None
-        return from_command or from_env_var or current_working_directory or default_dir
+        return get_dbt_profiles_dir(command, engine=self.dbt_engine)
 
     def dbt_run_run_facet(self) -> dict[str, DbtRunRunFacet]:
         invocation_id = self.run_metadata.get("invocation_id")

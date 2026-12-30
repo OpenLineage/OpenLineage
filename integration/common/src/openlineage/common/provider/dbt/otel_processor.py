@@ -153,9 +153,9 @@ class DbtOtelProcessor(DbtLiveProcessor):
         dbt_version: str | None = None,
         **kwargs,
     ):
-        super().__init__(dbt_command_line, *args, **kwargs)
+        super().__init__(dbt_command_line, *args, dbt_engine=(2, dbt_version), **kwargs)
         self.project_dir = os.path.abspath(kwargs.get("project_dir") or ".")
-        self.profiles_dir = get_dbt_profiles_dir(command=self.dbt_command_line)
+        self.profiles_dir = get_dbt_profiles_dir(command=self.dbt_command_line, engine=self.dbt_engine)
         self.skip_parse = skip_parse
         self._dbt_version = dbt_version
 

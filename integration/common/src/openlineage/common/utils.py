@@ -106,8 +106,10 @@ def add_command_line_arg(command_line: list[str], arg_name: str, arg_value: str)
     try:
         arg_name_index = command_line.index(arg_name)
     except ValueError:
-        # arg_name is not in list
-        pass
+        for i, arg in enumerate(command_line):
+            if arg.startswith(f"{arg_name}="):
+                command_line[i] = f"{arg_name}={arg_value}"
+                return command_line
 
     if arg_name_index is not None:
         if arg_name_index + 1 >= len(command_line):

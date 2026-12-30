@@ -474,6 +474,24 @@ def test_logging_handler_does_not_warn():
     logger.warning.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "engine, expected", [((1, "1.10.23"), "legacy"), ((1, "1.11.0"), "engine"), ((2, None), "engine")]
+)
+def test_artifact_directories_follow_dbt_version(engine, expected, monkeypatch):
+    for option in ("TARGET_PATH", "PROFILES_DIR"):
+        monkeypatch.setenv(f"DBT_{option}", "legacy")
+        monkeypatch.setenv(f"DBT_ENGINE_{option}", "engine")
+    processor = DbtLocalArtifactProcessor(
+        producer="https://github.com/OpenLineage/OpenLineage",
+        project_dir=CURRENT_DIR + "/env_vars",
+        job_namespace="ol-namespace",
+        dbt_engine=engine,
+    )
+    assert processor.build_target_path({}) == expected
+    assert processor.get_dbt_profiles_dir([]) == expected
+    assert processor.get_dbt_profiles_dir(["--profiles-dir", "cli"]) == "cli"
+
+
 @mock.patch.dict(os.environ, {"DBT_TARGET_PATH": "target-from-envvar"}, clear=True)
 def test_build_target_path_with_user_defined():
     processor = DbtLocalArtifactProcessor(

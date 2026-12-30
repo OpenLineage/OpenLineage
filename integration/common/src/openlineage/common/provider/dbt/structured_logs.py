@@ -91,7 +91,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
         """Configure live log processing using the artifact processor's selected project directory."""
         super().__init__(dbt_command_line, *args, **kwargs)
 
-        self.profiles_dir = get_dbt_profiles_dir(command=self.dbt_command_line)
+        self.profiles_dir = get_dbt_profiles_dir(command=self.dbt_command_line, engine=self.dbt_engine)
         self.dbt_log_file_path: str = get_dbt_log_path(
             command=self.dbt_command_line, project_dir=self.project_dir
         )
