@@ -135,7 +135,7 @@ from openlineage.client.facet import (
 )
 from openlineage.client.uuid import generate_new_uuid
 from datetime import datetime, timezone, timedelta
-from typing import List
+from typing import ClassVar, List
 import attr
 from random import random
 
@@ -170,7 +170,7 @@ class MyFacet(BaseFacet):
     name: str
     age: str
     email: str
-    _additional_skip_redact: List[str] = ['name', 'age', 'email']
+    _additional_skip_redact: ClassVar[List[str]] = ['name', 'age', 'email']
     def __init__(self, name, age, email):
         super().__init__()
         self.name = name
@@ -354,7 +354,7 @@ class MyFacet(BaseFacet):
     name: str
     age: str
     email: str
-    _additional_skip_redact: List[str] = ['name', 'age', 'email']
+    _additional_skip_redact: ClassVar[List[str]] = ['name', 'age', 'email']
     def __init__(self, name, age, email):
         super().__init__()
         self.name = name
@@ -514,7 +514,7 @@ class MyFacet(BaseFacet):
     name: str
     age: str
     email: str
-    _additional_skip_redact: List[str] = ['name', 'age', 'email']
+    _additional_skip_redact: ClassVar[List[str]] = ['name', 'age', 'email']
     def __init__(self, name, age, email):
         super().__init__()
         self.name = name

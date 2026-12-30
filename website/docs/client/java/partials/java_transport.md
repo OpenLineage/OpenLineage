@@ -282,12 +282,14 @@ openlineage.transport.proxy.port=3128
 Anonymous connection:
 
 ```java
+import java.net.URI;
+
 import io.openlineage.client.OpenLineageClient;
 import io.openlineage.client.transports.HttpConfig;
 import io.openlineage.client.transports.HttpTransport;
 
 HttpConfig httpConfig = new HttpConfig();
-httpConfig.setUrl("http://localhost:5000");
+httpConfig.setUrl(URI.create("http://localhost:5000"));
 
 OpenLineageClient client = OpenLineageClient.builder()
   .transport(
@@ -298,6 +300,8 @@ OpenLineageClient client = OpenLineageClient.builder()
 With authorization:
 
 ```java
+import java.net.URI;
+
 import io.openlineage.client.OpenLineageClient;
 import io.openlineage.client.transports.ApiKeyTokenProvider;
 import io.openlineage.client.transports.HttpConfig;
@@ -307,7 +311,7 @@ ApiKeyTokenProvider apiKeyTokenProvider = new ApiKeyTokenProvider();
 apiKeyTokenProvider.setApiKey("f38d2189-c603-4b46-bdea-e573a3b5a7d5");
 
 HttpConfig httpConfig = new HttpConfig();
-httpConfig.setUrl("http://localhost:5000");
+httpConfig.setUrl(URI.create("http://localhost:5000"));
 httpConfig.setAuth(apiKeyTokenProvider);
 
 OpenLineageClient client = OpenLineageClient.builder()
@@ -319,6 +323,7 @@ OpenLineageClient client = OpenLineageClient.builder()
 Full example:
 
 ```java
+import java.net.URI;
 import java.util.Map;
 
 import io.openlineage.client.OpenLineageClient;
@@ -339,7 +344,7 @@ ApiKeyTokenProvider apiKeyTokenProvider = new ApiKeyTokenProvider();
 apiKeyTokenProvider.setApiKey("f38d2189-c603-4b46-bdea-e573a3b5a7d5");
 
 HttpConfig httpConfig = new HttpConfig();
-httpConfig.setUrl("http://localhost:5000");
+httpConfig.setUrl(URI.create("http://localhost:5000"));
 httpConfig.setEndpoint("/api/v1/lineage");
 httpConfig.setUrlParams(queryParams);
 httpConfig.setAuth(apiKeyTokenProvider);
@@ -513,14 +518,16 @@ openlineage.transport.auth.responseType=cloud_iam
 Standard OAuth configuration:
 
 ```java
+import java.net.URI;
+
 import io.openlineage.client.OpenLineageClient;
 import io.openlineage.client.transports.HttpConfig;
 import io.openlineage.client.transports.HttpTransport;
 import io.openlineage.client.transports.JwtTokenProvider;
 
-JwtTokenProvider jwtTokenProvider = new JwtTokenProvider();
-jwtTokenProvider.setApiKey("your-api-key");
-jwtTokenProvider.setTokenEndpoint(URI.create("https://auth.example.com/token"));
+JwtTokenProvider jwtTokenProvider = new JwtTokenProvider(
+    "your-api-key",
+    URI.create("https://auth.example.com/token"));
 
 HttpConfig httpConfig = new HttpConfig();
 httpConfig.setUrl(URI.create("https://api.example.com"));
@@ -534,14 +541,16 @@ OpenLineageClient client = OpenLineageClient.builder()
 IBM Cloud IAM configuration:
 
 ```java
+import java.net.URI;
+
 import io.openlineage.client.OpenLineageClient;
 import io.openlineage.client.transports.HttpConfig;
 import io.openlineage.client.transports.HttpTransport;
 import io.openlineage.client.transports.JwtTokenProvider;
 
-JwtTokenProvider jwtTokenProvider = new JwtTokenProvider();
-jwtTokenProvider.setApiKey("your-ibm-api-key");
-jwtTokenProvider.setTokenEndpoint(URI.create("https://iam.cloud.ibm.com/identity/token"));
+JwtTokenProvider jwtTokenProvider = new JwtTokenProvider(
+    "your-ibm-api-key",
+    URI.create("https://iam.cloud.ibm.com/identity/token"));
 jwtTokenProvider.setGrantType("urn:ibm:params:oauth:grant-type:apikey");
 jwtTokenProvider.setResponseType("cloud_iam");
 
@@ -643,6 +652,8 @@ openlineage.transport.auth.tokenEndpoint=https://auth.example.com/token
 <TabItem value="java" label="Java Code">
 
 ```java
+import java.net.URI;
+
 import io.openlineage.client.OpenLineageClient;
 import io.openlineage.client.transports.HttpConfig;
 import io.openlineage.client.transports.HttpTransport;
@@ -759,14 +770,11 @@ kafkaProperties.setProperty("retries", "3");
 kafkaProperties.setProperty("key.serializer", "org.apache.kafka.common.serialization.StringSerializer");
 kafkaProperties.setProperty("value.serializer", "org.apache.kafka.common.serialization.StringSerializer");
 
-KafkaConfig kafkaConfig = new KafkaConfig();
-KafkaConfig.setTopicName("openlineage.events");
-KafkaConfig.setProperties(kafkaProperties);
-KafkaConfig.setMessageKey("some-key");
+KafkaConfig kafkaConfig = new KafkaConfig("openlineage.events", "some-key", kafkaProperties);
 
 OpenLineageClient client = OpenLineageClient.builder()
   .transport(
-    new KafkaTransport(httpConfig))
+    new KafkaTransport(kafkaConfig))
   .build();
 ```
 
@@ -1032,23 +1040,22 @@ openlineage.transport.transports.my_kafka.properties.value.serializer=org.apache
 
 ```java
 import java.util.Arrays;
+import java.net.URI;
+import java.util.Arrays;
+import java.util.Properties;
+
 import io.openlineage.client.OpenLineageClient;
 import io.openlineage.client.transports.CompositeConfig;
+import io.openlineage.client.transports.CompositeTransport;
 import io.openlineage.client.transports.HttpConfig;
-import io.openlineage.client.transports.HttpTransport;
 import io.openlineage.client.transports.KafkaConfig;
-import io.openlineage.client.transports.KafkaTransport;
 
 HttpConfig httpConfig = new HttpConfig();
-httpConfig.setUrl("http://example.com/api");
-KafkaConfig kafkaConfig = new KafkaConfig();
-KafkaConfig.setTopicName("openlineage.events");
-KafkaConfig.setMessageKey("some-key");
+httpConfig.setUrl(URI.create("http://example.com/api"));
+KafkaConfig kafkaConfig = new KafkaConfig("openlineage.events", "some-key", new Properties());
 
-CompositeConfig compositeConfig = new CompositeConfig(Arrays.asList(
-  new HttpTransport(httpConfig),
-  new KafkaTransport(kafkaConfig)
-), true);
+CompositeConfig compositeConfig = CompositeConfig.createFromTransportConfigs(
+  Arrays.asList(httpConfig, kafkaConfig), true, true);
 
 OpenLineageClient client = OpenLineageClient.builder()
   .transport(
@@ -1142,10 +1149,12 @@ openlineage.transport.transport.url=http://example.com/api
 
 ```java
 import java.util.Arrays;
+import java.net.URI;
+
 import io.openlineage.client.OpenLineageClient;
 import io.openlineage.client.transports.TransformConfig;
+import io.openlineage.client.transports.TransformTransport;
 import io.openlineage.client.transports.HttpConfig;
-import io.openlineage.client.transports.HttpTransport;
 
 HttpConfig httpConfig = new HttpConfig();
 httpConfig.setUrl(URI.create("http://example.com/api"));
@@ -1234,14 +1243,14 @@ openlineage.transport.credentialsFile=path/to/credentials.json
 ```java
 import io.openlineage.client.OpenLineageClient;
 import io.openlineage.client.transports.gcplineage.GcpLineageTransportConfig;
-import io.openlineage.client.transports.dataplex.GcpLineageTransport;
+import io.openlineage.client.transports.gcplineage.GcpLineageTransport;
 
 
 GcpLineageTransportConfig gcplineageConfig = new GcpLineageTransportConfig();
 
 gcplineageConfig.setProjectId("your_gcp_project_id");
 gcplineageConfig.setLocation("your_gcp_location");
-gcplineageConfig.setMode(MODE.SYNC);
+gcplineageConfig.setMode(GcpLineageTransportConfig.Mode.SYNC);
 gcplineageConfig.setCredentialsFile("path/to/credentials.json");
 
 OpenLineageClient client = OpenLineageClient.builder()
@@ -1317,10 +1326,10 @@ openlineage.transport.credentialsFile=file/name/prefix/
 ```java
 import io.openlineage.client.OpenLineageClient;
 import io.openlineage.client.transports.gcs.GcsTransportConfig;
-import io.openlineage.client.transports.dataplex.GcsTransport;
+import io.openlineage.client.transports.gcs.GcsTransport;
 
 
-DataplexConfig gcsConfig = new GcsTransportConfig();
+GcsTransportConfig gcsConfig = new GcsTransportConfig();
 
 gcsConfig.setBucketName("my-bucket-name");
 gcsConfig.setFileNamePrefix("/file/name/prefix/");
@@ -1328,7 +1337,7 @@ gcsConfig.setCredentialsFile("path/to/credentials.json");
 
 OpenLineageClient client = OpenLineageClient.builder()
         .transport(
-                new GcsTransport(dataplexConfig))
+                new GcsTransport(gcsConfig))
         .build();
 ```
 
@@ -1386,10 +1395,10 @@ openlineage.transport.domainId=dzd-domain-id
 
 ```java
 import io.openlineage.client.OpenLineageClient;
-import io.openlineage.client.transports.datazone.AmazonDataZoneTransportConfig;
+import io.openlineage.client.transports.datazone.AmazonDataZoneConfig;
 import io.openlineage.client.transports.datazone.AmazonDataZoneTransport;
 
-AmazonDataZoneTransportConfig datazoneConfig = new AmazonDataZoneTransportConfig();
+AmazonDataZoneConfig datazoneConfig = new AmazonDataZoneConfig();
 
 datazoneConfig.setDomainId("dzd-domain-id");
 
