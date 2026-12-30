@@ -66,6 +66,18 @@ public class ClassUtils {
     return false;
   }
 
+  // The Avro library can be present even when Flink's optional format module is absent.
+  public static boolean hasFlinkAvroClasses() {
+    try {
+      ClassLoader loader = ClassUtils.class.getClassLoader();
+      loader.loadClass("org.apache.flink.formats.avro.AvroDeserializationSchema");
+      loader.loadClass("org.apache.flink.formats.avro.AvroRowDataDeserializationSchema");
+      return true;
+    } catch (ClassNotFoundException | NoClassDefFoundError e) {
+      return false;
+    }
+  }
+
   public static boolean hasAvroClasses() {
     try {
       ClassUtils.class.getClassLoader().loadClass("org.apache.avro.Schema");

@@ -7,6 +7,7 @@ package io.openlineage.flink.visitor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -15,14 +16,18 @@ import static org.mockito.Mockito.when;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineage.SchemaDatasetFacet;
 import io.openlineage.flink.api.OpenLineageContext;
+import io.openlineage.flink.utils.ClassUtils;
 import io.openlineage.flink.visitor.wrapper.KafkaSourceWrapper;
 import java.net.URI;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
 import lombok.SneakyThrows;
+import org.apache.flink.api.common.serialization.SimpleStringSchema;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -76,6 +81,46 @@ class KafkaSourceVisitorTest {
       assertEquals(1, fields.size());
       assertEquals("a", fields.get(0).getName());
       assertEquals("long", fields.get(0).getType());
+    }
+  }
+
+  @Test
+  void testStringSourceWithoutFlinkAvro() throws Exception {
+    KafkaSource<String> source =
+        KafkaSource.<String>builder()
+            .setBootstrapServers("broker:9092")
+            .setTopics("orders")
+            .setGroupId("test")
+            .setValueOnlyDeserializer(new SimpleStringSchema())
+            .build();
+
+    // Reload the visitor and its Avro checks without the test runtime's flink-avro dependency.
+    ClassLoader parent =
+        new ClassLoader(getClass().getClassLoader()) {
+          @Override
+          protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (name.startsWith("org.apache.flink.formats.avro.")
+                || name.equals(KafkaSourceVisitor.class.getName())
+                || name.equals(KafkaSourceWrapper.class.getName())
+                || name.equals(ClassUtils.class.getName())) {
+              throw new ClassNotFoundException(name);
+            }
+            return super.loadClass(name, resolve);
+          }
+        };
+    URL classes = KafkaSourceVisitor.class.getProtectionDomain().getCodeSource().getLocation();
+    try (URLClassLoader loader = new URLClassLoader(new URL[] {classes}, parent)) {
+      Visitor<?> visitor =
+          loader
+              .loadClass(KafkaSourceVisitor.class.getName())
+              .asSubclass(Visitor.class)
+              .getConstructor(OpenLineageContext.class)
+              .newInstance(context);
+      List<?> inputs = visitor.apply(source);
+      assertEquals(1, inputs.size());
+      OpenLineage.InputDataset input = (OpenLineage.InputDataset) inputs.get(0);
+      assertEquals("orders", input.getName());
+      assertNull(input.getFacets().getSchema());
     }
   }
 
