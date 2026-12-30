@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import attr
+from openlineage.client.utils import optional_config_value_to_str
 
 
 @attr.define
 class SourceCodeLocationConfig:
     disabled: bool = True
-    repo_url: str | None = None
-    version: str | None = None
-    tag: str | None = None
-    branch: str | None = None
-    pull_request_number: str | None = None
+    repo_url: str | None = attr.field(default=None, converter=optional_config_value_to_str)
+    version: str | None = attr.field(default=None, converter=optional_config_value_to_str)
+    tag: str | None = attr.field(default=None, converter=optional_config_value_to_str)
+    branch: str | None = attr.field(default=None, converter=optional_config_value_to_str)
+    pull_request_number: str | None = attr.field(default=None, converter=optional_config_value_to_str)
 
 
 @attr.define

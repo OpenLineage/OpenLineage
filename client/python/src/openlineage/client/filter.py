@@ -8,6 +8,7 @@ import warnings
 
 import attr
 from openlineage.client.event_v2 import RunEvent as RunEvent_v2
+from openlineage.client.utils import optional_config_value_to_str
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
@@ -19,9 +20,9 @@ RunEventType = RunEvent | RunEvent_v2
 
 @attr.define
 class FilterConfig:
-    type: str | None = None
-    match: str | None = None
-    regex: str | None = None
+    type: str | None = attr.field(default=None, converter=optional_config_value_to_str)
+    match: str | None = attr.field(default=None, converter=optional_config_value_to_str)
+    regex: str | None = attr.field(default=None, converter=optional_config_value_to_str)
 
 
 class Filter:

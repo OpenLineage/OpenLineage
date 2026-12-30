@@ -20,7 +20,8 @@ from unittest.mock import patch
 
 import pytest
 from openlineage.client import event_v2
-from openlineage.client.client import OpenLineageClient
+from openlineage.client.client import OpenLineageClient, OpenLineageConfig
+from openlineage.client.filter import create_filter
 from openlineage.client.serde import Serde
 from openlineage.client.tags import TagsConfig
 from openlineage.client.transport.composite import CompositeTransport
@@ -516,3 +517,77 @@ def test_config_value_to_str() -> None:
 
 def test_file_config_from_dict_converts_path() -> None:
     assert FileConfig.from_dict({"log_file_path": 20261005}).log_file_path == "20261005"
+
+
+def test_source_code_location_scalars_become_strings() -> None:
+    config = OpenLineageConfig.from_dict(
+        {
+            "facets": {
+                "source_code_location": {
+                    "disabled": False,
+                    "repo_url": "https://example.com/repo",
+                    "version": 1.0,
+                    "tag": 2024,
+                    "branch": True,
+                    "pull_request_number": 456,
+                }
+            }
+        }
+    )
+    scl = config.facets.source_code_location
+    assert scl.repo_url == "https://example.com/repo"
+    assert scl.version == "1.0"
+    assert scl.tag == "2024"
+    assert scl.branch == "true"
+    assert scl.pull_request_number == "456"
+
+
+def test_source_code_location_scalars_from_env_keep_text() -> None:
+    client = _client_from_env(
+        {
+            "OPENLINEAGE__FACETS__SOURCE_CODE_LOCATION__DISABLED": "false",
+            "OPENLINEAGE__FACETS__SOURCE_CODE_LOCATION__VERSION": "1.10",
+            "OPENLINEAGE__FACETS__SOURCE_CODE_LOCATION__PULL_REQUEST_NUMBER": "456",
+        }
+    )
+    scl = client.config.facets.source_code_location
+    assert scl.version == "1.10"
+    assert scl.pull_request_number == "456"
+
+
+def test_filter_scalars_become_strings() -> None:
+    config = OpenLineageConfig.from_dict(
+        {
+            "filters": [
+                {"type": "exact", "match": 42},
+                {"type": "exact", "match": 0},
+                {"type": "regex", "regex": 42},
+            ]
+        }
+    )
+    assert [f.match for f in config.filters] == ["42", "0", None]
+    assert config.filters[2].regex == "42"
+    exact = create_filter(config.filters[0])
+    assert exact is not None
+    event = event_v2.RunEvent(
+        eventType=event_v2.RunState.COMPLETE,
+        eventTime="2026-10-05T00:00:00+00:00",
+        run=event_v2.Run(runId="0199b2c6-7b4b-7d6e-9a5e-1f2c3d4e5f60"),
+        job=event_v2.Job(namespace="ns", name="42"),
+    )
+    assert exact.filter_event(event) is None
+    zero = create_filter(config.filters[1])
+    assert zero is not None
+    assert (
+        zero.filter_event(
+            event_v2.RunEvent(
+                eventType=event_v2.RunState.COMPLETE,
+                eventTime="2026-10-05T00:00:00+00:00",
+                run=event_v2.Run(runId="0199b2c6-7b4b-7d6e-9a5e-1f2c3d4e5f60"),
+                job=event_v2.Job(namespace="ns", name="0"),
+            )
+        )
+        is None
+    )
+    assert create_filter(config.filters[2]) is not None
+    assert OpenLineageConfig.from_dict({"filters": [{"type": 42}]}).filters[0].type == "42"
