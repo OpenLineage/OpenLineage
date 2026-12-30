@@ -469,7 +469,7 @@ jobs:
           command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
       - restore_cache:
           keys:
-            - v1-client-java-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-client-java-{{ checksum "/tmp/checksum.txt" }}
       - set_java_version
       - run: ./gradlew --no-daemon --console=plain --stacktrace build check jacocoTestReport
       - run: bash <(curl -s https://codecov.io/bash)
@@ -524,7 +524,7 @@ jobs:
           path: transports-datazone/build/libs
           destination: libs
       - save_cache:
-          key: v1-client-java-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-client-java-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
 
@@ -558,7 +558,7 @@ jobs:
           path: ./transports-datazone/build/libs
           destination: transports-datazone-artifacts
       - save_cache:
-          key: v1-release-client-java-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-release-client-java-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.m2
   # SPARK
@@ -573,7 +573,7 @@ jobs:
           command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
       - restore_cache:
           keys:
-            - v1-release-client-java-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-release-client-java-{{ checksum "/tmp/checksum.txt" }}
       - attach_workspace:
           at: ~/
       - set_java_version
@@ -611,7 +611,7 @@ jobs:
       - set_java_version
       - restore_cache:
           keys:
-            - v1-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-integration-spark-{{ checksum "/tmp/checksum.txt" }}
       - attach_workspace:
           at: ~/
       - run: |
@@ -632,7 +632,7 @@ jobs:
           path: build/libs
           destination: libs
       - save_cache:
-          key: v1-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-integration-spark-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
 
@@ -657,7 +657,7 @@ jobs:
             env-variant: << parameters.env-variant >>
       - restore_cache:
           keys:
-            - v1-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-integration-spark-{{ checksum "/tmp/checksum.txt" }}
       - run: |
           echo "Setting default Java to ${JAVA_BIN}"
           sudo update-alternatives --set java ${JAVA_BIN}
@@ -703,17 +703,14 @@ jobs:
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
       - *checkout_project_root
-      - gcp-cli/install
-      - gcp-cli/initialize
       - run:
           name: Generate cache key
           command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
       - set_java_spark_scala_version:
             env-variant: << parameters.env-variant >>
-      - run: mkdir -p app/build/gcloud && echo $GCLOUD_SERVICE_KEY > app/build/gcloud/gcloud-service-key.json && chmod 644 app/build/gcloud/gcloud-service-key.json
       - restore_cache:
           keys:
-            - v1-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-integration-spark-{{ checksum "/tmp/checksum.txt" }}
       - attach_workspace:
           at: ~/
       - run: ./gradlew --no-daemon --console=plain integrationTest -x test -Pspark.version=${SPARK} -Pscala.binary.version=${SCALA} -Pjava.compile.home=${JAVA17_HOME} -Papp.java.test.home=${JAVA_TEST_HOME} -Pspark.docker.java.version=${JAVA}
@@ -724,7 +721,43 @@ jobs:
           path: app/build/reports/tests/integrationTest
           destination: test-report
       - save_cache:
-          key: v1-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+          paths:
+            - ~/.gradle
+
+  integration-test-cloud-integration-spark:
+    parameters:
+      env-variant:
+        type: string
+    working_directory: ~/openlineage/integration/spark
+    machine:
+      image: ubuntu-2404:current
+    resource_class: large
+    environment:
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+    steps:
+      - *checkout_project_root
+      - gcp-cli/install
+      - gcp-cli/initialize
+      - run:
+          name: Generate cache key
+          command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
+      - set_java_spark_scala_version:
+            env-variant: << parameters.env-variant >>
+      - run: mkdir -p app/build/gcloud && echo $GCLOUD_SERVICE_KEY > app/build/gcloud/gcloud-service-key.json && chmod 644 app/build/gcloud/gcloud-service-key.json
+      - restore_cache:
+          keys:
+            - v2-<< pipeline.parameters.build-context >>-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+      - attach_workspace:
+          at: ~/
+      - run: ./gradlew --no-daemon --console=plain cloudIntegrationTest -x test -Pspark.version=${SPARK} -Pscala.binary.version=${SCALA} -Pjava.compile.home=${JAVA17_HOME} -Papp.java.test.home=${JAVA_TEST_HOME} -Pspark.docker.java.version=${JAVA}
+      - store_test_results:
+          path: app/build/test-results/cloudIntegrationTest
+      - store_artifacts:
+          path: app/build/reports/tests/cloudIntegrationTest
+          destination: test-report
+      - save_cache:
+          key: v2-<< pipeline.parameters.build-context >>-integration-spark-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
 
@@ -746,7 +779,7 @@ jobs:
           at: ~/
       - restore_cache:
           keys:
-            - v1-spark-extension-interfaces-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-spark-extension-interfaces-{{ checksum "/tmp/checksum.txt" }}
       - run: ./gradlew --no-daemon --console=plain --stacktrace build
       - run: ./gradlew --no-daemon --console=plain --info check
       - run: |
@@ -763,7 +796,7 @@ jobs:
             - openlineage/integration/spark-extension-interfaces/build-cache
             - openlineage/integration/spark-extension-interfaces/build
       - save_cache:
-          key: v1-spark-extension-interfaces-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-spark-extension-interfaces-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
 
@@ -785,7 +818,7 @@ jobs:
           at: ~/
       - restore_cache:
           keys:
-            - v1-spark-extension-entrypoint-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-spark-extension-entrypoint-{{ checksum "/tmp/checksum.txt" }}
       - run: ./gradlew --no-daemon --console=plain --stacktrace build
       - run: ./gradlew --no-daemon --console=plain --info check
       - persist_to_workspace:
@@ -795,7 +828,7 @@ jobs:
             - openlineage/integration/spark-extension-entrypoint/build-cache
             - openlineage/integration/spark-extension-entrypoint/build
       - save_cache:
-          key: v1-spark-extension-entrypoint-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-spark-extension-entrypoint-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
 
@@ -815,7 +848,7 @@ jobs:
           path: ./build/libs
           destination: spark-extension-interfaces-artifacts
       - save_cache:
-          key: v1-release-spark-extension-interfaces-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-release-spark-extension-interfaces-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.m2
 
@@ -841,7 +874,7 @@ jobs:
           path: ./build/libs
           destination: spark-extension-entrypoint-artifacts
       - save_cache:
-          key: v1-release-spark-extension-spark-extension-entrypoint-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-release-spark-extension-spark-extension-entrypoint-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.m2
 
@@ -869,7 +902,7 @@ jobs:
                 command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
             - restore_cache:
                 keys:
-                  - v1-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+                  - v2-<< pipeline.parameters.build-context >>-integration-spark-{{ checksum "/tmp/checksum.txt" }}
             - attach_workspace:
                 at: ~/
             - set_java_spark_scala_version:
@@ -896,7 +929,7 @@ jobs:
                 path: app/build/events
                 destination: events
             - save_cache:
-                key: v1-databricks-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+                key: v2-<< pipeline.parameters.build-context >>-databricks-integration-spark-{{ checksum "/tmp/checksum.txt" }}
                 paths:
                   - ~/.gradle
 
@@ -913,7 +946,7 @@ jobs:
           steps:
             - restore_cache:
                 keys:
-                  - v1-configurable-integration-test
+                  - v2-<< pipeline.parameters.build-context >>-configurable-integration-test
             - set_java_version
             - run: ./integration/spark/cli/configurable-test.sh --spark ./integration/spark/cli/spark-conf.yml --test ./integration/spark/cli/tests
             - run: ./integration/spark/cli/configurable-test.sh --spark ./integration/spark/cli/spark-conf-docker.yml --test ./integration/spark/cli/tests
@@ -921,7 +954,7 @@ jobs:
                 path: integration/spark/cli/runs
                 destination: test-report
             - save_cache:
-                key: configurable-integration-test
+                key: v2-<< pipeline.parameters.build-context >>-configurable-integration-test
                 paths:
                   - ~/.gradle
 
@@ -939,7 +972,7 @@ jobs:
           command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
       - restore_cache:
           keys:
-            - v1-integration-spark-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-integration-spark-{{ checksum "/tmp/checksum.txt" }}
       - set_java_version
       - attach_workspace:
           at: ~/
@@ -972,7 +1005,7 @@ jobs:
           command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
       - restore_cache:
           keys:
-            - v1-release-client-java-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-release-client-java-{{ checksum "/tmp/checksum.txt" }}
       - attach_workspace:
           at: ~/
       - set_java_version
@@ -1008,7 +1041,7 @@ jobs:
           java_version: "8"
       - restore_cache:
           keys:
-            - v1-integration-hive-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-integration-hive-{{ checksum "/tmp/checksum.txt" }}
       - attach_workspace:
           at: ~/
       - run: |
@@ -1029,7 +1062,7 @@ jobs:
           path: build/libs
           destination: libs
       - save_cache:
-          key: v1-integration-hive-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-integration-hive-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
 
@@ -1051,7 +1084,7 @@ jobs:
           java_version: "8"
       - restore_cache:
           keys:
-            - v1-integration-hive-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-integration-hive-{{ checksum "/tmp/checksum.txt" }}
       - run: |
           echo "Setting default Java to ${JAVA_BIN}"
           sudo update-alternatives --set java ${JAVA_BIN}
@@ -1081,7 +1114,7 @@ jobs:
           command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
       - restore_cache:
           keys:
-            - v1-integration-hive-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-integration-hive-{{ checksum "/tmp/checksum.txt" }}
       - attach_workspace:
           at: ~/
       - run: ./gradlew --no-daemon --console=plain integrationTest -x test
@@ -1092,7 +1125,7 @@ jobs:
           path: app/build/reports/tests/integrationTest
           destination: test-report
       - save_cache:
-          key: v1-integration-hive-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-integration-hive-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
 
@@ -1110,7 +1143,7 @@ jobs:
           command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
       - restore_cache:
           keys:
-            - v1-integration-hive-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-integration-hive-{{ checksum "/tmp/checksum.txt" }}
       - set_java_version
       - attach_workspace:
           at: ~/
@@ -1129,7 +1162,7 @@ jobs:
           command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
       - restore_cache:
           keys:
-            - v1-release-client-java-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-release-client-java-{{ checksum "/tmp/checksum.txt" }}
       - attach_workspace:
           at: ~/
       - publish_shadow_jar
@@ -1154,7 +1187,7 @@ jobs:
           command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
       - restore_cache:
           keys:
-            - v1-integration-flink-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-integration-flink-{{ checksum "/tmp/checksum.txt" }}
       - attach_workspace:
           at: ~/
       - run: chmod -R 777 data/iceberg/db
@@ -1180,7 +1213,7 @@ jobs:
           path: flink2/build/reports/tests/integrationTest
           destination: test-report
       - save_cache:
-          key: v1-integration-flink-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-integration-flink-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
 
@@ -1198,7 +1231,7 @@ jobs:
           command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
       - restore_cache:
           keys:
-            - v1-integration-flink-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-integration-flink-{{ checksum "/tmp/checksum.txt" }}
       - attach_workspace:
           at: ~/
       - publish_shadow_jar_local
@@ -1229,7 +1262,7 @@ jobs:
           command: ./../../.circleci/checksum.sh /tmp/checksum.txt $CIRCLE_BRANCH
       - restore_cache:
           keys:
-            - v1-integration-flink-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-integration-flink-{{ checksum "/tmp/checksum.txt" }}
       - attach_workspace:
           at: ~/
       - run: ./gradlew --no-daemon --console=plain --stacktrace build check -Pflink.version=<< parameters.flink-version >>
@@ -1249,7 +1282,7 @@ jobs:
       - store_submodule_tests:
           submodule: flink118
       - save_cache:
-          key: v1-integration-flink-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-integration-flink-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
 
@@ -1267,17 +1300,17 @@ jobs:
       - restore_cache:
           name: Restore pre-commit cache
           keys:
-            - v1.0-prek-deps-{{ checksum ".pre-commit-config.yaml" }}
+            - v2-<< pipeline.parameters.build-context >>-prek-deps-{{ checksum ".pre-commit-config.yaml" }}
       - restore_cache:
           name: Restore pmd cache
           keys:
-            - v1.0-pmd-{{ checksum ".pre_commit/run-pmd.sh" }}
-            - v1.0-pmd-
+            - v2-<< pipeline.parameters.build-context >>-pmd-{{ checksum ".pre_commit/run-pmd.sh" }}
+            - v2-<< pipeline.parameters.build-context >>-pmd-
       - restore_cache:
           name: Restore Gradle cache
           keys:
-            - v1.1-gradle-pre-commit-{{ checksum "/tmp/checksum.txt" }}
-            - v1.1-gradle-pre-commit-
+            - v2-<< pipeline.parameters.build-context >>-gradle-pre-commit-{{ checksum "/tmp/checksum.txt" }}
+            - v2-<< pipeline.parameters.build-context >>-gradle-pre-commit-
 
       - run:
           name: Install Python Dependencies
@@ -1288,15 +1321,15 @@ jobs:
       - save_cache:
           paths:
             - ~/.cache/prek
-          key: v1.0-prek-deps-{{ checksum ".pre-commit-config.yaml" }}
+          key: v2-<< pipeline.parameters.build-context >>-prek-deps-{{ checksum ".pre-commit-config.yaml" }}
           name: Save pre-commit cache
       - save_cache:
           paths:
             - ./.pmd_cache
-          key: v1.0-pmd-{{ checksum ".pre_commit/run-pmd.sh" }}
+          key: v2-<< pipeline.parameters.build-context >>-pmd-{{ checksum ".pre_commit/run-pmd.sh" }}
           name: Save pmd cache
       - save_cache:
-          key: v1.1-gradle-pre-commit-{{ checksum "/tmp/checksum.txt" }}
+          key: v2-<< pipeline.parameters.build-context >>-gradle-pre-commit-{{ checksum "/tmp/checksum.txt" }}
           paths:
             - ~/.gradle
             - client/java/.gradle
@@ -1312,7 +1345,7 @@ jobs:
       - *checkout_project_root
       - restore_cache:
           keys:
-            - v1-go-mod-{{ checksum "go.sum" }}-{{ checksum "../../generator/go/go.sum" }}
+            - v2-<< pipeline.parameters.build-context >>-go-mod-{{ checksum "go.sum" }}-{{ checksum "../../generator/go/go.sum" }}
       - run:
           name: Download generator dependencies
           command: cd ~/openlineage/generator/go && go mod download
@@ -1343,7 +1376,7 @@ jobs:
           name: Run tests
           command: go test ./... -v -race -coverprofile=coverage.out
       - save_cache:
-          key: v1-go-mod-{{ checksum "go.sum" }}-{{ checksum "../../generator/go/go.sum" }}
+          key: v2-<< pipeline.parameters.build-context >>-go-mod-{{ checksum "go.sum" }}-{{ checksum "../../generator/go/go.sum" }}
           paths:
             - /home/circleci/go/pkg/mod
 
@@ -1356,7 +1389,7 @@ jobs:
       - *checkout_project_root
       - restore_cache:
           keys:
-            - v1-go-mod-{{ checksum "go.sum" }}
+            - v2-<< pipeline.parameters.build-context >>-go-mod-{{ checksum "go.sum" }}
       - run:
           name: Download dependencies
           command: go mod download

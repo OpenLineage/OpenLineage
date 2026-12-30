@@ -141,7 +141,10 @@ public class SparkContainerUtils {
     }
 
     final Path buildDir = Paths.get(System.getProperty("build.dir")).toAbsolutePath();
-    mountPath(container, buildDir.resolve("gcloud"), Paths.get("/opt/gcloud"));
+    Path gcloudDir = buildDir.resolve("gcloud");
+    if (Files.exists(gcloudDir)) {
+      mountPath(container, gcloudDir, Paths.get("/opt/gcloud"));
+    }
     mountPath(container, HOST_RESOURCES_DIR.resolve("test_data"), Paths.get("/test_data"));
     mountFiles(
         container, HOST_RESOURCES_DIR.resolve("spark_scripts"), Paths.get("/opt/spark_scripts"));

@@ -6,7 +6,6 @@ setup: true
 # the path of an updated fileset
 orbs:
   continuation: circleci/continuation@1.0.0
-  github-cli: circleci/github-cli@2.4.0
 
 # optional parameter when triggering to
 # only run a particular type of integration
@@ -52,7 +51,6 @@ jobs:
       - image: cimg/python:3.11
     steps:
       - checkout
-      - github-cli/setup
       - run:
           name: Install yq
           command: |
@@ -66,52 +64,41 @@ jobs:
             NIGHTLY_RUN: << pipeline.parameters.nightly-run >>
             INTEGRATION_TYPE: << pipeline.parameters.integration-type >>
       - run:
-          name: Remove approval steps if committer is the PR author or a project committer.
+          name: Attach integration-tests context to default Spark integration job on nightly main runs
           command: |
-            pip install pyyaml==6.0.1
-            if [ -z "$CIRCLE_PULL_REQUEST" ]; then
-              # Not a pull request build (e.g. main branch or tag) - no approval needed.
-              echo "Not a pull request build. Removing approval steps."
-              python dev/filter_approvals.py
-            else
-              PR_AUTHOR=$(gh pr view "$CIRCLE_PULL_REQUEST" --repo OpenLineage/OpenLineage --json author -q .author.login 2>/dev/null)
-              COMMITTER="${CIRCLE_USERNAME:-}"
-              COMMITTER_LOWER=$(echo "$COMMITTER" | tr '[:upper:]' '[:lower:]')
-              AUTHOR_LOWER=$(echo "$PR_AUTHOR" | tr '[:upper:]' '[:lower:]')
-              echo "Committer: ${COMMITTER:-<unset>}"
-              echo "PR author: ${PR_AUTHOR:-<unknown>}"
-              if [ -n "$COMMITTER_LOWER" ] && [ -n "$AUTHOR_LOWER" ] && [ "$COMMITTER_LOWER" == "$AUTHOR_LOWER" ]; then
-                echo "Committer is the PR author. Removing approval steps."
-                python dev/filter_approvals.py
-              elif [ -n "$COMMITTER" ] && gh api "repos/OpenLineage/OpenLineage/collaborators/$COMMITTER" >/dev/null 2>&1; then
-                # Covers committers who push to their own fork: they are trusted
-                # collaborators of the repo even though the PR comes from a fork.
-                echo "Committer is a project committer. Removing approval steps."
-                python dev/filter_approvals.py
-              else
-                echo "Committer is not the PR author and not a project committer. Keeping approval steps."
-              fi
+            if [ "<< pipeline.parameters.nightly-run >>" == "active" ] && [ "<< pipeline.git.branch >>" == "main" ]; then
+              yq -i '(.workflows.build.jobs[] | select(has("integration-test-integration-spark")).integration-test-integration-spark.context) = "integration-tests"' complete_config.yml
             fi
-      - run: |
-          export PR_NUM=$(echo $CIRCLE_PULL_REQUEST | cut -d'/' -f7)
-          export HAS_FULL_TESTS_LABEL=$(gh pr view $CIRCLE_PULL_REQUEST --repo OpenLineage/OpenLineage --json labels | jq 'any(.labels[]; .name == "full-tests")')
-          if [ "<< pipeline.parameters.nightly-run >>" == "active" ]; then
-            export IS_FULL_TESTS=1
-          elif [ "<< pipeline.git.branch >>" == "main" ]; then
-            export IS_FULL_TESTS=1
-          elif [ "$HAS_FULL_TESTS_LABEL" == "true" ]; then
-            export IS_FULL_TESTS=1
-          else
-            export IS_FULL_TESTS=0
-          fi
+      - run:
+          name: Filter Spark matrix unless running full tests
+          command: |
+            if [ -n "${CIRCLE_PULL_REQUEST:-}" ]; then
+              PR_NUM=$(echo "$CIRCLE_PULL_REQUEST" | cut -d'/' -f7)
+              if ! HAS_FULL_TESTS_LABEL=$(curl -sSfL "https://api.github.com/repos/OpenLineage/OpenLineage/issues/${PR_NUM}/labels" | jq 'any(.[]; .name == "full-tests")'); then
+                echo "WARNING: could not read the PR labels, skipping full tests"
+                HAS_FULL_TESTS_LABEL="false"
+              fi
+            else
+              HAS_FULL_TESTS_LABEL="false"
+            fi
 
-          echo $IS_FULL_TESTS
+            if [ "<< pipeline.parameters.nightly-run >>" == "active" ]; then
+              IS_FULL_TESTS=1
+            elif [ "<< pipeline.git.branch >>" == "main" ]; then
+              IS_FULL_TESTS=1
+            elif [ "$HAS_FULL_TESTS_LABEL" == "true" ]; then
+              IS_FULL_TESTS=1
+            else
+              IS_FULL_TESTS=0
+            fi
 
-          if [ -z "$IS_FULL_TESTS" ] || [ "$IS_FULL_TESTS" == "0" ]; then
-            echo "Skipping full tests"
-            pip install pyyaml==6.0.1
-            python dev/filter_matrix.py 
-          fi
+            echo "IS_FULL_TESTS=$IS_FULL_TESTS (full-tests label: $HAS_FULL_TESTS_LABEL)"
+
+            if [ "$IS_FULL_TESTS" == "0" ]; then
+              echo "Skipping full tests"
+              pip install pyyaml==6.0.1
+              python dev/filter_matrix.py
+            fi
       - when:
           condition:
             or:
@@ -136,7 +123,6 @@ workflows:
   schedule_workflow:
     jobs:
       - determine_changed_modules:
-          context: pr
           filters:
             tags:
               only: /^[0-9]+(\.[0-9]+){2}(-rc\.[0-9]+)?$/

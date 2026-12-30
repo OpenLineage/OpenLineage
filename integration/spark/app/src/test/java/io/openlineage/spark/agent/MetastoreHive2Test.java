@@ -30,6 +30,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 @Slf4j
 @Tag("integration-test")
+@Tag("google-cloud")
 @Testcontainers
 @EnabledIfEnvironmentVariable(named = "CI", matches = "true")
 @EnabledIfSystemProperty(named = "spark.version", matches = "([34].*)")

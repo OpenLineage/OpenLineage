@@ -622,6 +622,7 @@ class SparkReadWriteIntegTest {
   }
 
   @Test
+  @Tag("s3")
   @EnabledIfEnvironmentVariable(named = "CI", matches = "true")
   void testExternalRDDWithS3Bucket(SparkSession spark)
       throws InterruptedException, TimeoutException, IOException, URISyntaxException {

@@ -3,27 +3,36 @@
 
 import yaml
 
-with open("complete_config.yml") as f:
-    d = yaml.safe_load(f)
 
-for _, workflow_definition in d["workflows"].items():
-    jobs = workflow_definition.get("jobs") if isinstance(workflow_definition, dict) else None
-    if not jobs:
-        continue
+def filter_matrix(config: dict) -> dict:
+    for _, workflow_definition in config["workflows"].items():
+        jobs = workflow_definition.get("jobs") if isinstance(workflow_definition, dict) else None
+        if not jobs:
+            continue
 
-    test_job = None
-    integration_test_job = None
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            cfg = next(iter(job.values()))
+            params = cfg.get("matrix", {}).get("parameters", {}) if isinstance(cfg, dict) else {}
+            variants = params.get("env-variant")
+            if not variants:
+                continue
+            filtered = [x for x in variants if "full-tests" not in x]
+            if filtered:
+                params["env-variant"] = filtered
+    return config
 
-    for job in jobs:
-        if "test-integration-spark" in job:
-            test_job = job["test-integration-spark"]
-        elif "integration-test-integration-spark" in job:
-            integration_test_job = job["integration-test-integration-spark"]
 
-    for job in [x for x in [test_job, integration_test_job] if x is not None]:
-        variants = [
-            x for x in test_job.get("matrix").get("parameters").get("env-variant") if "full-tests" not in x
-        ]
-        job["matrix"]["parameters"]["env-variant"] = variants
-with open("complete_config.yml", "w") as f:
-    f.write(yaml.dump(d, sort_keys=False))
+def main() -> None:
+    with open("complete_config.yml") as f:
+        config = yaml.safe_load(f)
+
+    filter_matrix(config)
+
+    with open("complete_config.yml", "w") as f:
+        f.write(yaml.dump(config, sort_keys=False))
+
+
+if __name__ == "__main__":
+    main()
