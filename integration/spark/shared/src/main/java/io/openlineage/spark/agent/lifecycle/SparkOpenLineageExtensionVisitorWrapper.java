@@ -22,12 +22,17 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
+import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.IOUtils;
@@ -45,6 +50,14 @@ public final class SparkOpenLineageExtensionVisitorWrapper {
 
   private static final String providerCanonicalName =
       "io.openlineage.spark.extension.OpenLineageExtensionProvider";
+
+  /**
+   * Guards the provider lookup against a failure which repeats on every attempt instead of moving
+   * past the services file or provider which failed. Every known failure moves past it, so the
+   * limit is set well above any realistic number of broken providers. The {@link ServiceLoader}
+   * iterator does not show whether a failure moved past anything, so all failures count.
+   */
+  private static final int MAX_PROVIDER_LOOKUP_FAILURES = 100;
 
   private static ByteBuffer providerClassBytes;
   private static boolean providerFailWarned;
@@ -217,8 +230,7 @@ public final class SparkOpenLineageExtensionVisitorWrapper {
     return Optional.empty();
   }
 
-  private static List<Object> init(String testExtensionProvider)
-      throws ClassNotFoundException, IOException, InstantiationException, IllegalAccessException {
+  private static List<Object> init(String testExtensionProvider) {
     List<Object> objects = new ArrayList<>();
     // The following sequence of operations must be preserved as is.
     // We cannot use ResourceFinder or ServiceLoader to determine if there are any
@@ -227,35 +239,92 @@ public final class SparkOpenLineageExtensionVisitorWrapper {
     // As a result, there is no reliable way to bypass the entire mechanism, even if
     // no OpenLineageExtensionProvider implementations are present.
 
-    List<ClassLoader> availableClassloaders =
+    List<ClassLoader> contextClassloaders =
         Thread.getAllStackTraces().keySet().stream()
             .map(Thread::getContextClassLoader)
             .filter(Objects::nonNull)
             .collect(Collectors.toList());
 
-    // Mutates the state of available classloader(s)
-    loadProviderToAvailableClassloaders(availableClassloaders);
-    ExtensionClassloader classLoader = new ExtensionClassloader(availableClassloaders);
-
-    ServiceLoader<OpenLineageExtensionProvider> serviceLoader =
-        ServiceLoader.load(OpenLineageExtensionProvider.class, classLoader);
-
-    for (OpenLineageExtensionProvider service : serviceLoader) {
-      String className = service.getVisitorClassName();
+    for (OpenLineageExtensionProvider service : loadProviders(contextClassloaders)) {
       if (testExtensionProvider == null) {
-        final Object classInstance = getClassInstance(className);
-        objects.add(classInstance);
+        loadVisitor(service).ifPresent(objects::add);
       } else if (testExtensionProvider.equals(service.getClass().getCanonicalName())) {
-        Object classInstance = getClassInstance(className);
-        objects.add(classInstance);
+        loadVisitor(service).ifPresent(objects::add);
         break;
       }
     }
     return objects;
   }
 
-  private static void loadProviderToAvailableClassloaders(List<ClassLoader> classloaders)
-      throws IOException {
+  /**
+   * Loads extension providers visible to the classloader of this class or to any of the given
+   * context classloaders.
+   *
+   * <p>The classloader of this class is tried first, so a provider it can see always implements its
+   * {@link OpenLineageExtensionProvider}. Another classloader may hold its own copy of the
+   * interface (for example Hive's isolated metastore client loader). A provider defined there is
+   * never a subtype of it, and looking the provider up there would hide a copy of it which another
+   * classloader can load, so such classloaders are not used. Providers which fail to load are
+   * skipped instead of failing all of them.
+   */
+  static List<OpenLineageExtensionProvider> loadProviders(
+      Collection<ClassLoader> contextClassloaders) {
+    // Mutates the state of available classloader(s). OpenLineageExtensionProvider is referenced
+    // only after this, so it is resolved after the class may have been defined in a parent
+    // classloader.
+    loadProviderToAvailableClassloaders(new ArrayList<>(contextClassloaders));
+
+    Set<ClassLoader> orderedClassloaders = new LinkedHashSet<>();
+    orderedClassloaders.add(SparkOpenLineageExtensionVisitorWrapper.class.getClassLoader());
+    orderedClassloaders.add(OpenLineageExtensionProvider.class.getClassLoader());
+    orderedClassloaders.addAll(contextClassloaders);
+    List<ClassLoader> availableClassloaders =
+        orderedClassloaders.stream()
+            .filter(Objects::nonNull)
+            .filter(SparkOpenLineageExtensionVisitorWrapper::sharesProviderInterface)
+            .collect(Collectors.toList());
+    ExtensionClassloader classLoader = new ExtensionClassloader(availableClassloaders);
+
+    Iterator<OpenLineageExtensionProvider> iterator =
+        ServiceLoader.load(OpenLineageExtensionProvider.class, classLoader).iterator();
+    List<OpenLineageExtensionProvider> providers = new ArrayList<>();
+    int failures = 0;
+    while (failures < MAX_PROVIDER_LOOKUP_FAILURES) {
+      try {
+        if (!iterator.hasNext()) {
+          return providers;
+        }
+        providers.add(iterator.next());
+      } catch (ServiceConfigurationError | LinkageError e) {
+        // the iterator has moved past the services file or provider class which failed, so
+        // the next attempt continues with the next one. Java 9+ loads provider classes in
+        // hasNext() and Java 8 in next(), so a failure can come from either.
+        failures++;
+        log.warn("Skipping OpenLineageExtensionProvider which failed to load", e);
+      }
+    }
+    log.warn(
+        "Stopped looking up OpenLineageExtensionProvider implementations after {} failures",
+        MAX_PROVIDER_LOOKUP_FAILURES);
+    return providers;
+  }
+
+  /**
+   * Returns false for a classloader which resolves {@link OpenLineageExtensionProvider} to a
+   * different copy of it, since no provider it defines can be used.
+   */
+  private static boolean sharesProviderInterface(ClassLoader classloader) {
+    try {
+      return OpenLineageExtensionProvider.class.equals(
+          classloader.loadClass(providerCanonicalName));
+    } catch (ClassNotFoundException | LinkageError | RuntimeException e) {
+      // it cannot define providers, but it may still list services files of providers which
+      // another classloader defines
+      return true;
+    }
+  }
+
+  private static void loadProviderToAvailableClassloaders(List<ClassLoader> classloaders) {
     List<ClassLoader> filteredClassloaders =
         classloaders.stream()
             // Skip the class loader associated with SparkOpenLineageExtensionVisitorWrapper
@@ -338,11 +407,44 @@ public final class SparkOpenLineageExtensionVisitorWrapper {
     }
   }
 
-  private static Object getClassInstance(String className)
-      throws ClassNotFoundException, InstantiationException, IllegalAccessException {
-    Class<?> loadedClass = Class.forName(className);
-    Object classInstance = loadedClass.newInstance();
-    return classInstance;
+  /**
+   * Instantiates the visitor of the given provider. The visitor is loaded through the provider's
+   * classloader, since the connector jar may not be visible to the classloader of this class.
+   */
+  static Optional<Object> loadVisitor(OpenLineageExtensionProvider provider) {
+    try {
+      return Optional.of(loadVisitorClass(provider).newInstance());
+    } catch (Exception | LinkageError e) {
+      log.warn(
+          "Skipping OpenLineageExtensionProvider {} whose visitor failed to load",
+          provider.getClass().getName(),
+          e);
+      return Optional.empty();
+    }
+  }
+
+  private static Class<?> loadVisitorClass(OpenLineageExtensionProvider provider)
+      throws ClassNotFoundException {
+    String visitorClassName = provider.getVisitorClassName();
+    ClassLoader providerClassloader = provider.getClass().getClassLoader();
+    try {
+      return Class.forName(visitorClassName, true, providerClassloader);
+    } catch (ClassNotFoundException | NoClassDefFoundError e) {
+      ClassLoader ownClassloader = SparkOpenLineageExtensionVisitorWrapper.class.getClassLoader();
+      if (Objects.equals(ownClassloader, providerClassloader)) {
+        throw e;
+      }
+      // the visitor may be visible only to this class, for example when an unshaded connector is
+      // in a parent classloader and spark-extension-interfaces is added to the classloader of the
+      // agent. The provider's classloader may also find the visitor but fail to link a class which
+      // only the classloader of this class can see
+      try {
+        return Class.forName(visitorClassName, true, ownClassloader);
+      } catch (ClassNotFoundException | NoClassDefFoundError fallbackFailure) {
+        fallbackFailure.addSuppressed(e);
+        throw fallbackFailure;
+      }
+    }
   }
 
   @SuppressWarnings("PMD") // always point locally
