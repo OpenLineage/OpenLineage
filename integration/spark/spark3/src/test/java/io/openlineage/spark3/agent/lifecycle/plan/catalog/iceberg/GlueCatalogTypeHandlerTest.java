@@ -17,7 +17,7 @@ class GlueCatalogTypeHandlerTest {
 
   private final GlueCatalogTypeHandler handler = new GlueCatalogTypeHandler();
 
-  /** Federation glue.id on type=glue is not Glue; S3 Tables identity is a follow-up. */
+  /** Federation glue.id on type=glue is claimed by S3TablesCatalogTypeHandler, not Glue. */
   @Test
   void matchesCatalogType_typeGlueWithFederatedGlueId_returnsFalse() {
     Map<String, String> catalogConf = new HashMap<>();

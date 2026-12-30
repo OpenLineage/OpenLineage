@@ -18,6 +18,12 @@ import org.mockito.MockedStatic;
 
 class S3TablesUtilsTest {
   private static final String CATALOG_IMPL = "catalog-impl";
+  private static final String TYPE = "type";
+  private static final String GLUE = "glue";
+  private static final String GLUE_ID = "glue.id";
+  private static final String FEDERATED_GLUE_ID = "557690578487:s3tablescatalog/my-bucket";
+  private static final String AWS_DEFAULT_REGION = "AWS_DEFAULT_REGION";
+  private static final String EU_CENTRAL_1 = "eu-central-1";
   private static final String WAREHOUSE = "warehouse";
   private static final String HIVE_METASTORE_GLUE_CATALOG_ID = "hive.metastore.glue.catalogid";
 
@@ -38,7 +44,7 @@ class S3TablesUtilsTest {
   @Test
   void matchesS3TablesCatalogConfig_ModeB_RestEndpoint() {
     Map<String, String> conf = new HashMap<>();
-    conf.put("type", "rest");
+    conf.put(TYPE, "rest");
     conf.put("uri", "https://s3tables.eu-central-1.amazonaws.com/iceberg");
     assertThat(S3TablesUtils.matchesS3TablesCatalogConfig(conf)).isTrue();
   }
@@ -53,8 +59,8 @@ class S3TablesUtilsTest {
   @Test
   void matchesS3TablesCatalogConfig_ModeC_FederationWarehouse() {
     Map<String, String> conf = new HashMap<>();
-    conf.put("type", "rest");
-    conf.put(WAREHOUSE, "557690578487:s3tablescatalog/my-bucket");
+    conf.put(TYPE, "rest");
+    conf.put(WAREHOUSE, FEDERATED_GLUE_ID);
     assertThat(S3TablesUtils.matchesS3TablesCatalogConfig(conf)).isTrue();
   }
 
@@ -62,8 +68,54 @@ class S3TablesUtilsTest {
   void matchesS3TablesCatalogConfig_ModeD_GlueImplPlusFederationId() {
     Map<String, String> conf = new HashMap<>();
     conf.put(CATALOG_IMPL, "org.apache.iceberg.aws.glue.GlueCatalog");
-    conf.put("glue.id", "557690578487:s3tablescatalog/my-bucket");
+    conf.put(GLUE_ID, FEDERATED_GLUE_ID);
     assertThat(S3TablesUtils.matchesS3TablesCatalogConfig(conf)).isTrue();
+  }
+
+  /** Matches type=glue shorthand with S3 Tables federation glue.id when catalog-impl is absent. */
+  @Test
+  void matchesS3TablesCatalogConfig_ModeD_TypeGluePlusFederationId() {
+    Map<String, String> conf = new HashMap<>();
+    conf.put(TYPE, GLUE);
+    conf.put(GLUE_ID, FEDERATED_GLUE_ID);
+    assertThat(S3TablesUtils.matchesS3TablesCatalogConfig(conf)).isTrue();
+  }
+
+  /** Matches type case-insensitively with S3 Tables federation glue.id. */
+  @Test
+  void matchesS3TablesCatalogConfig_ModeD_TypeGlueCaseInsensitivePlusFederationId() {
+    Map<String, String> conf = new HashMap<>();
+    conf.put(TYPE, "GLUE");
+    conf.put(GLUE_ID, FEDERATED_GLUE_ID);
+    assertThat(S3TablesUtils.matchesS3TablesCatalogConfig(conf)).isTrue();
+  }
+
+  /** Preserves catalog-impl precedence so non-Glue catalog-impl rejects type=glue federation. */
+  @Test
+  void matchesS3TablesCatalogConfig_TypeGluePlusNonGlueImplWithFederationId_DoesNotMatch() {
+    Map<String, String> conf = new HashMap<>();
+    conf.put(TYPE, GLUE);
+    conf.put(CATALOG_IMPL, "org.apache.iceberg.hadoop.HadoopCatalog");
+    conf.put(GLUE_ID, FEDERATED_GLUE_ID);
+    assertThat(S3TablesUtils.matchesS3TablesCatalogConfig(conf)).isFalse();
+  }
+
+  /** Does not match plain numeric glue.id even when type=glue is set. */
+  @Test
+  void matchesS3TablesCatalogConfig_TypeGluePlusPlainGlueId_DoesNotMatch() {
+    Map<String, String> conf = new HashMap<>();
+    conf.put(TYPE, GLUE);
+    conf.put(GLUE_ID, "557690578487");
+    conf.put(WAREHOUSE, "s3://my-glue-warehouse/");
+    assertThat(S3TablesUtils.matchesS3TablesCatalogConfig(conf)).isFalse();
+  }
+
+  /** Requires a Glue or REST catalog signal before matching federation glue.id alone. */
+  @Test
+  void matchesS3TablesCatalogConfig_NoCatalogTypeOrImplWithFederationGlueId_DoesNotMatch() {
+    Map<String, String> conf = new HashMap<>();
+    conf.put(GLUE_ID, FEDERATED_GLUE_ID);
+    assertThat(S3TablesUtils.matchesS3TablesCatalogConfig(conf)).isFalse();
   }
 
   @Test
@@ -80,7 +132,7 @@ class S3TablesUtilsTest {
   }
 
   @Test
-  @SetEnvironmentVariable(key = "AWS_DEFAULT_REGION", value = "eu-central-1")
+  @SetEnvironmentVariable(key = AWS_DEFAULT_REGION, value = EU_CENTRAL_1)
   void buildS3TablesArnFromCatalogConf_PrefersWarehouseArn() {
     SparkConf sparkConf = new SparkConf();
     Configuration hadoopConf = new Configuration();
@@ -93,21 +145,35 @@ class S3TablesUtilsTest {
   }
 
   @Test
-  @SetEnvironmentVariable(key = "AWS_DEFAULT_REGION", value = "eu-central-1")
+  @SetEnvironmentVariable(key = AWS_DEFAULT_REGION, value = EU_CENTRAL_1)
   void buildS3TablesArnFromCatalogConf_PrefersGlueIdOverWarehouse() {
     SparkConf sparkConf = new SparkConf();
     Configuration hadoopConf = new Configuration();
     Map<String, String> catalogConf = new HashMap<>();
     catalogConf.put(CATALOG_IMPL, "org.apache.iceberg.aws.glue.GlueCatalog");
-    catalogConf.put("glue.id", "557690578487:s3tablescatalog/federated-bucket");
+    catalogConf.put(GLUE_ID, "557690578487:s3tablescatalog/federated-bucket");
     catalogConf.put(WAREHOUSE, "s3://some-other/warehouse/");
 
     String arn = S3TablesUtils.buildS3TablesArnFromCatalogConf(sparkConf, hadoopConf, catalogConf);
     assertThat(arn).isEqualTo("arn:aws:s3tables:eu-central-1:557690578487:bucket/federated-bucket");
   }
 
+  /** Builds the federated S3 Tables bucket ARN when configured with type=glue shorthand. */
   @Test
-  @SetEnvironmentVariable(key = "AWS_DEFAULT_REGION", value = "eu-central-1")
+  @SetEnvironmentVariable(key = AWS_DEFAULT_REGION, value = EU_CENTRAL_1)
+  void buildS3TablesArnFromCatalogConf_TypeGlueWithFederationId() {
+    SparkConf sparkConf = new SparkConf();
+    Configuration hadoopConf = new Configuration();
+    Map<String, String> catalogConf = new HashMap<>();
+    catalogConf.put(TYPE, GLUE);
+    catalogConf.put(GLUE_ID, "557690578487:s3tablescatalog/federated-bucket");
+
+    String arn = S3TablesUtils.buildS3TablesArnFromCatalogConf(sparkConf, hadoopConf, catalogConf);
+    assertThat(arn).isEqualTo("arn:aws:s3tables:eu-central-1:557690578487:bucket/federated-bucket");
+  }
+
+  @Test
+  @SetEnvironmentVariable(key = AWS_DEFAULT_REGION, value = EU_CENTRAL_1)
   void buildS3TablesArnFromCatalogConf_AccountFallbackOrder() {
     Map<String, String> catalogConf = new HashMap<>();
 
