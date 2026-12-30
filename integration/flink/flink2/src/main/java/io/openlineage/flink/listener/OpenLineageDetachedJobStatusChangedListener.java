@@ -19,6 +19,7 @@ import io.openlineage.flink.config.FlinkConfigParser;
 import io.openlineage.flink.config.FlinkOpenLineageConfig;
 import io.openlineage.flink.converter.LineageGraphConverter;
 import io.openlineage.flink.facets.FlinkJobDetailsFacet;
+import io.openlineage.flink.facets.RunTagsFacetBuilder;
 import io.openlineage.flink.tracker.FlinkRestApiClient;
 import io.openlineage.flink.tracker.OpenLineageContinousJobTracker;
 import io.openlineage.flink.util.JobStatusUtil;
@@ -169,11 +170,13 @@ public class OpenLineageDetachedJobStatusChangedListener implements JobStatusCha
                     .newRunBuilder()
                     .runId(context.getRunUuid())
                     .facets(
-                        openLineage
-                            .newRunFacetsBuilder()
-                            .processing_engine(buildProcessingEngineFacet(openLineage))
-                            .put("checkpoints", checkpointFacet)
-                            .put(FLINK_JOB_FACET_KEY, buildJobDetailsFacet())
+                        RunTagsFacetBuilder.addTags(
+                                context,
+                                openLineage
+                                    .newRunFacetsBuilder()
+                                    .processing_engine(buildProcessingEngineFacet(openLineage))
+                                    .put("checkpoints", checkpointFacet)
+                                    .put(FLINK_JOB_FACET_KEY, buildJobDetailsFacet()))
                             .build())
                     .build())
             .build();
@@ -242,10 +245,12 @@ public class OpenLineageDetachedJobStatusChangedListener implements JobStatusCha
                     .newRunBuilder()
                     .runId(context.getRunUuid())
                     .facets(
-                        openLineage
-                            .newRunFacetsBuilder()
-                            .processing_engine(buildProcessingEngineFacet(openLineage))
-                            .put(FLINK_JOB_FACET_KEY, buildJobDetailsFacet())
+                        RunTagsFacetBuilder.addTags(
+                                context,
+                                openLineage
+                                    .newRunFacetsBuilder()
+                                    .processing_engine(buildProcessingEngineFacet(openLineage))
+                                    .put(FLINK_JOB_FACET_KEY, buildJobDetailsFacet()))
                             .build())
                     .build())
             .build();
