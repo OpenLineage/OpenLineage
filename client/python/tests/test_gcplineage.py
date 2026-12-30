@@ -478,6 +478,30 @@ class TestGCPLineageTransportAsyncRules:
         event_with_facet = self._create_event("spark", "batch")
         assert transport._should_use_async_transport(event_with_facet) is True
 
+    @pytest.mark.parametrize(
+        ("rules", "job_type", "use_async"),
+        [
+            ({"*": {"*": True}, "dbt": {"*": False}}, "model", False),
+            ({"dbt": {"*": False}, "*": {"*": True}}, "model", False),
+            ({"*": {"model": True}, "dbt": {"*": False}}, "model", False),
+            ({"dbt": {"*": True, "model": False}}, "model", False),
+            ({"dbt": {"model": False, "*": True}}, "model", False),
+            ({"*": {"*": False}, "dbt": {"model": True}}, "model", True),
+            ({"*": {"model": False}, "dbt": {"*": True}}, "model", True),
+            ({"DBT": {"*": False}, "dbt": {"model": True}}, "model", True),
+            ({"DBT": {"model": False}, "dbt": {"model": True}}, "model", False),
+            ({"dbt": {"model": True}, "DBT": {"model": False}}, "model", True),
+            ({"dbt": {"MODEL": False, "model": True}}, "model", False),
+            ({"dbt": {"": True}}, "", True),
+            ({"dbt": {"": False, "*": True}}, "", False),
+        ],
+    )
+    def test_specific_async_rules_win_over_wildcards(self, rules, job_type, use_async):
+        config = GCPLineageConfig.from_dict({"project_id": "test-project", "async_transport_rules": rules})
+        transport = GCPLineageTransport(config)
+
+        assert transport._should_use_async_transport(self._create_event("dbt", job_type)) is use_async
+
 
 class TestGCPLineageTransportIntegration:
     """Integration-style tests without mocking the underlying clients."""

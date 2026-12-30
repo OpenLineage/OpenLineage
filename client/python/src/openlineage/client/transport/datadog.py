@@ -8,9 +8,8 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import attr
-from openlineage.client import event_v2
-from openlineage.client.run import JobEvent, RunEvent
 from openlineage.client.transport.async_http import AsyncHttpConfig, AsyncHttpTransport
+from openlineage.client.transport.async_rules import should_use_async_transport
 from openlineage.client.transport.http import HttpConfig, HttpTransport
 from openlineage.client.transport.transport import Config, Transport
 from openlineage.client.utils import config_value_to_str, first_config_value, get_only_specified_fields
@@ -152,36 +151,4 @@ class DatadogTransport(Transport):
         return http_result and async_result
 
     def _should_use_async_transport(self, event: Event) -> bool:
-        """
-        Determine if event should use async transport based on async_transport_rules.
-        Returns True if the event matches the configured rules for async transport.
-        """
-
-        # Check for double wildcard first - if present, use async for all events
-        wildcard_rules = self.config.async_transport_rules.get("*", {})
-        if wildcard_rules.get("*"):
-            return True
-
-        if not isinstance(event, (RunEvent, JobEvent, event_v2.RunEvent, event_v2.JobEvent)):
-            return False
-
-        job_facets = event.job.facets
-        if not job_facets:
-            return False
-
-        job_type_facet = job_facets.get("jobType")
-        if not job_type_facet:
-            return False
-
-        integration = (getattr(job_type_facet, "integration", "") or "").lower()
-        job_type = (getattr(job_type_facet, "jobType", "") or "").lower()
-
-        if not integration:
-            return False
-
-        for rule_integration, job_type_rules in self.config.async_transport_rules.items():
-            if rule_integration == "*" or rule_integration.lower() == integration:
-                for rule_job_type, use_async in job_type_rules.items():
-                    if rule_job_type == "*" or rule_job_type.lower() == job_type:
-                        return use_async
-        return False
+        return should_use_async_transport(self.config.async_transport_rules, event)
