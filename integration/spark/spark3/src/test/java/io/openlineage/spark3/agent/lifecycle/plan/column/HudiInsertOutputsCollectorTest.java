@@ -75,6 +75,17 @@ class HudiInsertOutputsCollectorTest {
   }
 
   @Test
+  void testQueryWithoutColumnsIsLeftToUsualCollection() {
+    queryOutputs();
+
+    assertThat(
+            HudiInsertOutputsCollector.collect(
+                context, command, query, schema("_hoodie_commit_time")))
+        .isFalse();
+    verify(builder, never()).addOutput(any(), any());
+  }
+
+  @Test
   void testValuesAreAlignedByPosition() {
     // INSERT INTO t VALUES (1, 'a', 10): Spark names the columns col1, col2, col3
     List<Attribute> outputs = queryOutputs("col1", "col2", "col3");

@@ -261,6 +261,23 @@ class LogicalRelationDatasetBuilderTest {
   }
 
   @Test
+  void testApplyForHudiBaseRelationWithUnresolvableMetaClientUsesItsBasePath() {
+    HoodieBaseRelation hudiRelation = mock(HoodieBaseRelation.class);
+    when(logicalRelation.relation()).thenReturn(hudiRelation);
+    when(logicalRelation.catalogTable()).thenReturn(Option.empty());
+    when(hudiRelation.basePath()).thenReturn(new Path("/tmp/hudi_mor"));
+    when(hudiRelation.schema()).thenReturn(hudiSchema());
+    when(hudiRelation.metaClient()).thenThrow(new IllegalStateException("incompatible Hudi"));
+
+    List<OpenLineage.Dataset> datasets =
+        visitor.apply(mock(SparkListenerEvent.class), logicalRelation);
+
+    assertEquals(1, datasets.size());
+    assertEquals("/tmp/hudi_mor", datasets.get(0).getName());
+    assertNull(datasets.get(0).getFacets().getDatasetType());
+  }
+
+  @Test
   void testApplyForCatalogBackedHudiRelationWithUnresolvableMetadataFallsBackToCatalog() {
     HoodieBaseRelation hudiRelation = mock(HoodieBaseRelation.class);
     CatalogTable catalogTable = mock(CatalogTable.class);

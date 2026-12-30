@@ -43,10 +43,14 @@ public class HudiCommandInputDatasetBuilder
   @Override
   protected List<InputDataset> apply(SparkListenerEvent event, LogicalPlan x) {
     if (HudiUtils.isInsertIntoHoodieTableCommand(x)) {
-      return HudiUtils.insertQuery(x).map(query -> collect(query, event)).orElseGet(ArrayList::new);
+      return HudiUtils.insertQuery(x)
+          .map(query -> collectWithSubqueries(query, event))
+          .orElseGet(ArrayList::new);
     }
     if (HudiUtils.isCreateHoodieTableAsSelectCommand(x)) {
-      return HudiUtils.ctasQuery(x).map(query -> collect(query, event)).orElseGet(ArrayList::new);
+      return HudiUtils.ctasQuery(x)
+          .map(query -> collectWithSubqueries(query, event))
+          .orElseGet(ArrayList::new);
     }
     List<InputDataset> datasets = new ArrayList<>();
     HudiUtils.dmlTarget(x).ifPresent(target -> datasets.addAll(delegate(target, event)));
@@ -54,6 +58,16 @@ public class HudiCommandInputDatasetBuilder
         .map(MergeIntoTable::sourceTable)
         .ifPresent(source -> datasets.addAll(collect(source, event)));
     HudiUtils.dmlSubqueries(x).forEach(subquery -> datasets.addAll(collect(subquery, event)));
+    return datasets;
+  }
+
+  /**
+   * Collects the inputs of a plan and of its subqueries, such as {@code WHERE id IN (SELECT ...)}.
+   * The query of a leaf command isn't optimized, so its subqueries aren't rewritten into joins.
+   */
+  private List<InputDataset> collectWithSubqueries(LogicalPlan plan, SparkListenerEvent event) {
+    List<InputDataset> datasets = collect(plan, event);
+    HudiUtils.subqueries(plan).forEach(subquery -> datasets.addAll(collect(subquery, event)));
     return datasets;
   }
 

@@ -20,6 +20,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.reflect.MethodUtils;
 import org.apache.spark.sql.catalyst.expressions.Attribute;
 import org.apache.spark.sql.catalyst.expressions.ExprId;
+import org.apache.spark.sql.catalyst.expressions.NamedExpression;
 import org.apache.spark.sql.catalyst.plans.logical.Assignment;
 import org.apache.spark.sql.catalyst.plans.logical.InsertAction;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
@@ -67,10 +68,23 @@ public class HudiMergeIntoColumnLineageVisitor implements ColumnLevelLineageVisi
             });
   }
 
+  /**
+   * Registers the target's columns as outputs under new expression ids. The target's own ids are
+   * its columns before the merge, which assignments read, as in {@code SET prev_name = t.name}, so
+   * an output with the same id would depend on itself and on what that input column is set to.
+   */
   @Override
   public void collectOutputs(ColumnLevelLineageContext context, LogicalPlan node) {
     if (HudiUtils.isMergeIntoHoodieTableCommand(node)) {
-      HudiUtils.dmlTarget(node).ifPresent(target -> OutputFieldsCollector.collect(context, target));
+      HudiUtils.dmlTarget(node)
+          .ifPresent(
+              target ->
+                  ScalaConversionUtils.fromSeq(target.output())
+                      .forEach(
+                          attribute ->
+                              context
+                                  .getBuilder()
+                                  .addOutput(NamedExpression.newExprId(), attribute.name())));
     }
   }
 

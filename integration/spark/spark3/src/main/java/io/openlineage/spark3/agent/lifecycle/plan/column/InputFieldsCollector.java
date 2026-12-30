@@ -138,9 +138,10 @@ public class InputFieldsCollector {
       return extractDatasetIdentifier(context, ((LogicalRelation) node).catalogTable().get());
     } else if (node instanceof LogicalRelation && isHudiCopyOnWrite((LogicalRelation) node)) {
       // the table's base path, not the partition path or glob the table may be read through
-      return HudiUtils.copyOnWriteBasePath((HadoopFsRelation) ((LogicalRelation) node).relation())
+      HadoopFsRelation relation = (HadoopFsRelation) ((LogicalRelation) node).relation();
+      return HudiUtils.copyOnWriteBasePath(relation)
           .map(uri -> Collections.singletonList(PathUtils.fromURI(uri)))
-          .orElse(Collections.emptyList());
+          .orElseGet(() -> extractDatasetIdentifier(context, relation));
     } else if (node instanceof LogicalRelation
         && (((LogicalRelation) node).relation() instanceof HadoopFsRelation)) {
       HadoopFsRelation relation = (HadoopFsRelation) ((LogicalRelation) node).relation();

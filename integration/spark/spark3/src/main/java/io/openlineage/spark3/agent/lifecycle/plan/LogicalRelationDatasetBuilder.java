@@ -110,13 +110,13 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
 
   private List<D> handleHudiRelation(LogicalRelation logRel, boolean hudiBaseRelation) {
     Object relation = logRel.relation();
-    Object metaClient =
-        hudiBaseRelation
-            ? HudiUtils.metaClient(relation)
-            : HudiUtils.metaClient(((HadoopFsRelation) relation).location());
+    // a HoodieBaseRelation has its own base path and meta client, a copy-on-write table's
+    // HadoopFsRelation has them on its HoodieFileIndex
+    Object hudiTable = hudiBaseRelation ? relation : ((HadoopFsRelation) relation).location();
+    Optional<Object> metaClient = metaClient(hudiTable);
     // without a table type the dataset is still emitted, just without its datasetType facet
     SparkDatasetBuilder<D> builder = datasetFactory.sparkDatasetBuilder();
-    HudiUtils.tableType(metaClient).ifPresent(type -> builder.datasetType("TABLE", type));
+    metaClient.flatMap(HudiUtils::tableType).ifPresent(type -> builder.datasetType("TABLE", type));
     if (hasCatalogTable(logRel)) {
       return handleCatalogTable(logRel, builder);
     }
@@ -125,7 +125,23 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
     StructType schema =
         hudiBaseRelation ? HudiUtils.schema(relation) : ((HadoopFsRelation) relation).schema();
     return Collections.singletonList(
-        builder.dataset(HudiUtils.basePath(relation, metaClient)).schema(schema).build());
+        builder
+            .dataset(HudiUtils.basePath(hudiTable, metaClient.orElse(null)))
+            .schema(schema)
+            .build());
+  }
+
+  /**
+   * The meta client is only needed for the table type, and for the base path when the relation
+   * doesn't have it, so a failure to get it doesn't drop the dataset.
+   */
+  private static Optional<Object> metaClient(Object hudiTable) {
+    try {
+      return Optional.ofNullable(HudiUtils.metaClient(hudiTable));
+    } catch (RuntimeException e) {
+      log.debug("Unable to resolve Hudi meta client", e);
+      return Optional.empty();
+    }
   }
 
   /**

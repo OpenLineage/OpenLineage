@@ -495,11 +495,8 @@ tasks.register("hudiIntegrationTest", Test.class) {
         }
     }
     doLast {
-        // An up-to-date integrationTest ran no tests in this build, so the count can't tell
-        def integrationTest = tasks.named("integrationTest", Test.class).get()
-        def integrationTestFilter = integrationTest.filter
+        def integrationTestFilter = tasks.named("integrationTest", Test.class).get().filter
         if (!integrationTestFilter.commandLineIncludePatterns.isEmpty()
-                && !integrationTest.state.skipped
                 && filteredIntegrationTestCount.get() == 0) {
             throw new GradleException(
                     "No tests found for given includes: ${integrationTestFilter.commandLineIncludePatterns}")
@@ -510,12 +507,14 @@ tasks.register("hudiIntegrationTest", Test.class) {
 // Apply the --tests filter given to integrationTest to hudiIntegrationTest, so filtered local runs
 // work the same way. This runs before Gradle snapshots the task inputs, so the filter counts
 // toward up-to-date checks. A filter may only match tests of one of the two tasks, so neither
-// fails on its own; hudiIntegrationTest checks that it matched tests in either.
+// fails on its own; hudiIntegrationTest checks that it matched tests in either. A filtered
+// integrationTest always runs, as an up-to-date one adds nothing to the count of matched tests.
 gradle.taskGraph.whenReady { graph ->
     def integrationTest = tasks.named("integrationTest", Test.class).get()
     def hudiIntegrationTest = tasks.named("hudiIntegrationTest", Test.class).get()
     def patterns = integrationTest.filter.commandLineIncludePatterns
     if (!patterns.isEmpty() && graph.hasTask(hudiIntegrationTest) && hasHudiDependencies(spark, scala)) {
+        integrationTest.outputs.upToDateWhen { false }
         integrationTest.filter.failOnNoMatchingTests = false
         hudiIntegrationTest.filter.includePatterns = patterns
         hudiIntegrationTest.filter.failOnNoMatchingTests = false

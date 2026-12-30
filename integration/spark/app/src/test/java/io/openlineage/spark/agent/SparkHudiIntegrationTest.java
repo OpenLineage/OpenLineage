@@ -55,6 +55,7 @@ class SparkHudiIntegrationTest {
 
   private static final String HUDI_BASE_PATH = "/tmp/hudi";
   private static final String INPUT_PATH = HUDI_BASE_PATH + "/input";
+  private static final String LOOKUP_PATH = HUDI_BASE_PATH + "/lookup";
 
   private static final Map<String, String> RENAMED_ID_LINEAGE =
       ImmutableMap.of("entity_id", "id", "name", "name", "ts", "ts");
@@ -300,9 +301,13 @@ class SparkHudiIntegrationTest {
 
     RunEvent event = getCompleteEventWritingTo(outputPath);
     assertThat(inputNames(event)).contains(INPUT_PATH, outputPath);
-    // prev_name reads only the target's name
+    // prev_name reads only the target's name, and name only the source's
     assertColumnLineage(outputPath, outputPath, ImmutableMap.of("prev_name", "name"));
     assertColumnLineage(outputPath, INPUT_PATH, ImmutableMap.of("name", "name", "ts", "ts"));
+    assertThat(inputFieldsOf(outputPath, "prev_name"))
+        .doesNotContain(describe("file", INPUT_PATH, "name"));
+    assertThat(inputFieldsOf(outputPath, "name"))
+        .doesNotContain(describe("file", outputPath, "name"));
   }
 
   @Test
@@ -362,6 +367,46 @@ class SparkHudiIntegrationTest {
 
     RunEvent event = getCompleteEventWritingTo(outputPath);
     assertThat(inputNames(event)).contains(outputPath, INPUT_PATH);
+  }
+
+  @Test
+  void testHudiSqlInsertWithSubqueryReadsSubqueryTable() {
+    String outputPath = HUDI_BASE_PATH + "/sql_insert_subquery_target";
+    String tableName = "default.hudi_sql_insert_subquery_target";
+    writeHudiSqlTable("COPY_ON_WRITE", outputPath, tableName);
+    writeLookupView();
+
+    spark.sql(
+        "INSERT INTO "
+            + tableName
+            + " SELECT id as entity_id, name, ts FROM hudi_sql_input"
+            + " WHERE id IN (SELECT id FROM hudi_sql_lookup)");
+
+    RunEvent event = getCompleteEventWritingTo(outputPath);
+    assertThat(inputNames(event)).contains(INPUT_PATH, LOOKUP_PATH);
+  }
+
+  @Test
+  void testHudiSqlCreateTableAsSelectWithSubqueryReadsSubqueryTable() {
+    String outputPath = HUDI_BASE_PATH + "/sql_ctas_subquery_target";
+    String tableName = "default.hudi_sql_ctas_subquery_target";
+    writeInputParquet();
+    spark.read().parquet(INPUT_PATH).createOrReplaceTempView("hudi_sql_input");
+    spark.sql("DROP TABLE IF EXISTS " + tableName);
+    writeLookupView();
+
+    spark.sql(
+        String.format(
+            Locale.ROOT,
+            "CREATE TABLE %s USING hudi LOCATION '%s' "
+                + "TBLPROPERTIES (primaryKey = 'entity_id', preCombineField = 'ts') "
+                + "AS SELECT id as entity_id, name, ts FROM hudi_sql_input "
+                + "WHERE id IN (SELECT id FROM hudi_sql_lookup)",
+            tableName,
+            outputPath));
+
+    RunEvent event = getCompleteEventWritingTo(outputPath);
+    assertThat(inputNames(event)).contains(INPUT_PATH, LOOKUP_PATH);
   }
 
   @Test
@@ -573,6 +618,15 @@ class SparkHudiIntegrationTest {
    */
   private void assertColumnLineage(
       String outputPath, String inputPath, Map<String, String> expectedLineage) {
+    expectedLineage.forEach(
+        (outputField, inputField) ->
+            assertThat(inputFieldsOf(outputPath, outputField))
+                .as("input fields of output field %s", outputField)
+                .contains(describe("file", inputPath, inputField)));
+  }
+
+  /** The input fields of an output field in the last column lineage facet of the output. */
+  private List<String> inputFieldsOf(String outputPath, String outputField) {
     ColumnLineageDatasetFacet columnLineage =
         MockServerUtils.getEventsEmitted(mockServer).stream()
             .filter(e -> e.getOutputs() != null)
@@ -586,25 +640,17 @@ class SparkHudiIntegrationTest {
                 () ->
                     new AssertionError(
                         "No column lineage facet was emitted for output dataset " + outputPath));
-
-    expectedLineage.forEach(
-        (outputField, inputField) -> {
-          assertThat(columnLineage.getFields().getAdditionalProperties())
-              .as("column lineage for output field %s", outputField)
-              .containsKey(outputField);
-          List<String> inputFields =
-              columnLineage
-                  .getFields()
-                  .getAdditionalProperties()
-                  .get(outputField)
-                  .getInputFields()
-                  .stream()
-                  .map(SparkHudiIntegrationTest::describe)
-                  .collect(Collectors.toList());
-          assertThat(inputFields)
-              .as("input fields of output field %s", outputField)
-              .contains(describe("file", inputPath, inputField));
-        });
+    assertThat(columnLineage.getFields().getAdditionalProperties())
+        .as("column lineage for output field %s", outputField)
+        .containsKey(outputField);
+    return columnLineage
+        .getFields()
+        .getAdditionalProperties()
+        .get(outputField)
+        .getInputFields()
+        .stream()
+        .map(SparkHudiIntegrationTest::describe)
+        .collect(Collectors.toList());
   }
 
   private static String describe(InputField inputField) {
@@ -668,6 +714,18 @@ class SparkHudiIntegrationTest {
             "INSERT OVERWRITE TABLE %s SELECT %s FROM hudi_sql_input",
             tableName,
             selectList));
+  }
+
+  /** A second parquet table, read only by subqueries, as the view {@code hudi_sql_lookup}. */
+  private void writeLookupView() {
+    createInputDataset()
+        .where("id < 3")
+        .write()
+        .mode(SaveMode.Overwrite)
+        .format("parquet")
+        .save(LOOKUP_PATH);
+    spark.read().parquet(LOOKUP_PATH).createOrReplaceTempView("hudi_sql_lookup");
+    MockServerUtils.clearRequests(mockServer);
   }
 
   private void writeInputParquet() {

@@ -20,6 +20,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.reflect.MethodUtils;
 import org.apache.hadoop.fs.Path;
 import org.apache.spark.sql.SaveMode;
+import org.apache.spark.sql.catalyst.TableIdentifier;
 import org.apache.spark.sql.catalyst.catalog.CatalogTable;
 import org.apache.spark.sql.catalyst.plans.logical.DeleteFromTable;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
@@ -142,8 +143,9 @@ public class HudiUtils {
    * Returns the relation of the target table of a Hudi {@code MERGE INTO}, {@code UPDATE} or {@code
    * DELETE} command. Hudi 1.x's {@code DeleteHoodieTableCommand} keeps the target as a catalog
    * table and the query that reads it, with no {@code DeleteFromTable}, so the relation is taken
-   * from the query. A query whose predicate folded to {@code false} has no relation left; {@link
-   * #dmlCatalogTable} still has the table then.
+   * from the query: the relation of its catalog table, else the first one. A query whose predicate
+   * folded to {@code false} has no relation left; {@link #dmlCatalogTable} still has the table
+   * then.
    */
   public static Optional<LogicalRelation> dmlTarget(LogicalPlan command) {
     Optional<LogicalPlan> table;
@@ -163,12 +165,33 @@ public class HudiUtils {
     } else {
       table = Optional.empty();
     }
+    Optional<TableIdentifier> target = dmlCatalogTable(command).map(CatalogTable::identifier);
     return table.flatMap(
-        plan ->
-            ScalaConversionUtils.fromSeq(plan.collectLeaves()).stream()
-                .filter(LogicalRelation.class::isInstance)
-                .map(LogicalRelation.class::cast)
-                .findFirst());
+        plan -> {
+          List<LogicalRelation> relations =
+              ScalaConversionUtils.fromSeq(plan.collectLeaves()).stream()
+                  .filter(LogicalRelation.class::isInstance)
+                  .map(LogicalRelation.class::cast)
+                  .collect(Collectors.toList());
+          // Spark keeps the target first, the catalog table only makes sure of it
+          Optional<LogicalRelation> named =
+              target.flatMap(
+                  identifier ->
+                      relations.stream()
+                          .filter(relation -> isTable(relation, identifier))
+                          .findFirst());
+          return named.isPresent() ? named : relations.stream().findFirst();
+        });
+  }
+
+  private static boolean isTable(LogicalRelation relation, TableIdentifier identifier) {
+    if (!relation.catalogTable().isDefined()) {
+      return false;
+    }
+    // the catalog name, set from Spark 3.4 on, may be set on one of them only
+    TableIdentifier other = relation.catalogTable().get().identifier();
+    return identifier.table().equalsIgnoreCase(other.table())
+        && identifier.database().equals(other.database());
   }
 
   /**
@@ -192,20 +215,30 @@ public class HudiUtils {
    */
   public static List<LogicalPlan> dmlSubqueries(LogicalPlan command) {
     List<LogicalPlan> plans = new ArrayList<>();
-    mergeInto(command).ifPresent(plans::add);
-    invoke(command, "ut")
-        .filter(LogicalPlan.class::isInstance)
-        .ifPresent(p -> plans.add((LogicalPlan) p));
-    invoke(command, "dft")
-        .filter(LogicalPlan.class::isInstance)
-        .ifPresent(p -> plans.add((LogicalPlan) p));
-    if (isHudiDmlCommand(command)) {
-      invoke(command, QUERY_METHOD)
-          .filter(LogicalPlan.class::isInstance)
-          .ifPresent(p -> plans.add((LogicalPlan) p));
+    if (isMergeIntoHoodieTableCommand(command)) {
+      mergeInto(command).ifPresent(plans::add);
+    } else if (isInstanceOf(command, UPDATE_HOODIE_TABLE_COMMAND_CLASS)) {
+      // Hudi 1.x has the query besides the update
+      planField(command, "ut").ifPresent(plans::add);
+      planField(command, QUERY_METHOD).ifPresent(plans::add);
+    } else if (isInstanceOf(command, DELETE_HOODIE_TABLE_COMMAND_CLASS)) {
+      // Hudi 1.x has the query instead of the delete
+      Optional<LogicalPlan> deleteFrom = planField(command, "dft");
+      (deleteFrom.isPresent() ? deleteFrom : planField(command, QUERY_METHOD))
+          .ifPresent(plans::add);
     }
     List<LogicalPlan> subqueries = new ArrayList<>();
     plans.forEach(plan -> addSubqueries(plan, subqueries));
+    return subqueries;
+  }
+
+  /**
+   * Returns the subqueries of a plan and of its children, such as {@code WHERE id IN (SELECT ...)}.
+   * Nested subqueries are included.
+   */
+  public static List<LogicalPlan> subqueries(LogicalPlan plan) {
+    List<LogicalPlan> subqueries = new ArrayList<>();
+    addSubqueries(plan, subqueries);
     return subqueries;
   }
 
@@ -294,6 +327,13 @@ public class HudiUtils {
       log.debug("Unable to call {} on Hudi object {}", method, target.getClass().getName(), e);
       return Optional.empty();
     }
+  }
+
+  /** A plan field that only some Hudi versions have, so a missing one isn't worth a warning. */
+  private static Optional<LogicalPlan> planField(LogicalPlan command, String method) {
+    return invoke(command, method)
+        .filter(LogicalPlan.class::isInstance)
+        .map(LogicalPlan.class::cast);
   }
 
   private static Optional<LogicalPlan> invokePlanMethod(LogicalPlan command, String method) {

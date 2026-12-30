@@ -27,7 +27,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.conf.Configuration;
@@ -195,16 +194,7 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
         || ((HadoopFsRelation) relation).location() instanceof InMemoryFileIndex;
   }
 
-  protected List<D> handleHadoopFsRelation(LogicalRelation logRel) {
-    return handleHadoopFsRelation(logRel, datasetFactory::sparkDatasetBuilder);
-  }
-
-  /**
-   * Builds one dataset per directory of the relation, each from a new builder, so that facets set
-   * while building one path's dataset (e.g. {@code fabric_onelake}) don't leak into the next.
-   */
-  protected List<D> handleHadoopFsRelation(
-      LogicalRelation x, Supplier<SparkDatasetBuilder<D>> sparkBuilders) {
+  private List<D> handleHadoopFsRelation(LogicalRelation x) {
     HadoopFsRelation relation = (HadoopFsRelation) x.relation();
     try {
       return context
@@ -263,7 +253,12 @@ public class LogicalRelationDatasetBuilder<D extends OpenLineage.Dataset>
       List<Path> paths =
           new ArrayList<>(ScalaConversionUtils.fromSeq(relation.location().rootPaths()));
       for (Path p : paths) {
-        inputDatasets.add(sparkBuilders.get().dataset(p.toUri()).schema(relation.schema()).build());
+        inputDatasets.add(
+            datasetFactory
+                .sparkDatasetBuilder()
+                .dataset(p.toUri())
+                .schema(relation.schema())
+                .build());
       }
       if (inputDatasets.isEmpty()) {
         return Collections.emptyList();

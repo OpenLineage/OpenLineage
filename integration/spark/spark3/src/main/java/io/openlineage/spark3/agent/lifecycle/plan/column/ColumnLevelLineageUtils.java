@@ -60,8 +60,11 @@ public class ColumnLevelLineageUtils {
 
     LogicalPlan plan = getAdjustedPlan(olContext);
 
-    if (!HudiInsertOutputsCollector.collect(
+    if (HudiInsertOutputsCollector.collect(
         context, olContext.getOptimizedPlan(), plan, schemaFacet)) {
+      // custom collectors still see the plan, as they would through OutputFieldsCollector
+      CustomCollectorsUtils.collectOutputs(context, plan);
+    } else {
       OutputFieldsCollector.collect(context, plan);
     }
     collectInputsAndExpressionDependencies(context, plan);

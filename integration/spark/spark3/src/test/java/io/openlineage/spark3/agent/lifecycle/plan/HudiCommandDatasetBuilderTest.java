@@ -21,6 +21,7 @@ import io.openlineage.spark.agent.util.PathUtils;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
+import io.openlineage.spark3.agent.utils.HudiUtils;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -206,6 +207,34 @@ class HudiCommandDatasetBuilderTest {
   }
 
   @Test
+  void testHudi1DeleteTargetIsTheRelationOfItsCatalogTable() {
+    // the target as the second relation of the query, which Spark doesn't do today
+    CatalogTable table = mock(CatalogTable.class);
+    when(table.identifier()).thenReturn(new TableIdentifier("hudi_target", Option.apply("db")));
+    HoodieCatalogTable hoodieTable = mock(HoodieCatalogTable.class);
+    when(hoodieTable.table()).thenReturn(table);
+    LogicalRelation other = relationOf(new TableIdentifier("lookup", Option.apply("db")));
+    LogicalRelation target = relationOf(new TableIdentifier("HUDI_TARGET", Option.apply("db")));
+    LogicalPlan query = mock(LogicalPlan.class);
+    when(query.collectLeaves())
+        .thenReturn(ScalaConversionUtils.fromList(Arrays.asList(other, target)));
+    DeleteHoodieTableCommand command =
+        mock(DeleteHoodieTableCommand.class, withSettings().extraInterfaces(Hudi1Delete.class));
+    when(((Hudi1Delete) command).catalogTable()).thenReturn(hoodieTable);
+    when(((Hudi1Delete) command).query()).thenReturn(query);
+
+    assertThat(HudiUtils.dmlTarget(command)).containsSame(target);
+  }
+
+  private static LogicalRelation relationOf(TableIdentifier identifier) {
+    CatalogTable table = mock(CatalogTable.class);
+    when(table.identifier()).thenReturn(identifier);
+    LogicalRelation relation = mock(LogicalRelation.class);
+    when(relation.catalogTable()).thenReturn(Option.apply(table));
+    return relation;
+  }
+
+  @Test
   void testCtasReadsQueryAndIsNamedAfterCreatedTable() {
     CatalogTable table = mock(CatalogTable.class);
     when(table.identifier()).thenReturn(new TableIdentifier("orders", Option.apply("db")));
@@ -225,8 +254,7 @@ class HudiCommandDatasetBuilderTest {
     assertThat(HudiCommandOutputDatasetBuilder.ctasLifecycle(command))
         .hasValue(LifecycleStateChange.CREATE);
     when(command.mode()).thenReturn(SaveMode.Ignore);
-    assertThat(HudiCommandOutputDatasetBuilder.ctasLifecycle(command))
-        .hasValue(LifecycleStateChange.CREATE);
+    assertThat(HudiCommandOutputDatasetBuilder.ctasLifecycle(command)).isEmpty();
     when(command.mode()).thenReturn(SaveMode.Overwrite);
     assertThat(HudiCommandOutputDatasetBuilder.ctasLifecycle(command))
         .hasValue(LifecycleStateChange.OVERWRITE);

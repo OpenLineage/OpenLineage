@@ -50,9 +50,9 @@ final class HudiInsertOutputsCollector {
    * Adds the query's output columns to the target's columns the way Hudi aligns them, under the
    * target's spelling of the column names.
    *
-   * @return {@code true} if the outputs were added, {@code false} if the plan isn't a Hudi insert
-   *     or the query has a different number of columns than the target, so that the usual
-   *     collection applies
+   * @return {@code true} if the outputs were added, {@code false} if the plan isn't a Hudi insert,
+   *     the query has no columns or a different number of columns than the target, so that the
+   *     usual collection applies
    */
   static boolean collect(
       ColumnLevelLineageContext context,
@@ -76,7 +76,7 @@ final class HudiInsertOutputsCollector {
             .filter(name -> !META_COLUMNS.contains(normalize(name)))
             .filter(name -> !staticPartitions.contains(normalize(name)))
             .collect(Collectors.toList());
-    if (outputs.size() != columns.size()) {
+    if (outputs.isEmpty() || outputs.size() != columns.size()) {
       return false;
     }
     Map<String, String> columnsByName =

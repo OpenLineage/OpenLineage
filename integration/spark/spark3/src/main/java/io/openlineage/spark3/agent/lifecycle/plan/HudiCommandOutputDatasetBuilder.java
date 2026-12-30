@@ -95,8 +95,10 @@ public class HudiCommandOutputDatasetBuilder
   }
 
   /**
-   * {@code CREATE OR REPLACE TABLE ... AS SELECT} and {@code saveAsTable} in overwrite mode replace
-   * the table, and {@code saveAsTable} in append mode only adds to it.
+   * {@code saveAsTable} in overwrite mode replaces the table, and in append mode only adds to it.
+   * {@code CREATE TABLE IF NOT EXISTS ... AS SELECT} and {@code saveAsTable} in ignore mode leave
+   * an existing table untouched, and whether the table existed isn't known here, so neither has a
+   * lifecycle change.
    */
   static Optional<LifecycleStateChange> ctasLifecycle(LogicalPlan command) {
     SaveMode mode = HudiUtils.ctasMode(command).orElse(SaveMode.ErrorIfExists);
@@ -104,6 +106,7 @@ public class HudiCommandOutputDatasetBuilder
       case Overwrite:
         return Optional.of(LifecycleStateChange.OVERWRITE);
       case Append:
+      case Ignore:
         return Optional.empty();
       default:
         return Optional.of(LifecycleStateChange.CREATE);

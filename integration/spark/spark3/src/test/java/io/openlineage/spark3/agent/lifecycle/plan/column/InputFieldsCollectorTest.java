@@ -40,6 +40,7 @@ import lombok.SneakyThrows;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.hudi.HoodieBaseRelation;
+import org.apache.hudi.HoodieFileIndex;
 import org.apache.spark.scheduler.SparkListenerEvent;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.catalog.CatalogTable;
@@ -364,6 +365,28 @@ class InputFieldsCollectorTest {
     InputFieldsCollector.collect(context, plan);
     verify(builder, times(1))
         .addInput(exprId, new DatasetIdentifier("/tmp/hudi_mor", FILE), SOME_NAME);
+  }
+
+  @Test
+  void collectHudiCopyOnWriteWithUnresolvableBasePathUsesRootPaths() {
+    LogicalRelation logicalRelation = mock(LogicalRelation.class);
+    when(logicalRelation.catalogTable()).thenReturn(Option.empty());
+    HadoopFsRelation relation = mock(HadoopFsRelation.class);
+    HoodieFileIndex fileIndex = mock(HoodieFileIndex.class);
+    when(logicalRelation.relation()).thenReturn(relation);
+    when(relation.location()).thenReturn(fileIndex);
+    when(fileIndex.metaClient()).thenThrow(new IllegalStateException("incompatible Hudi"));
+    when(fileIndex.rootPaths())
+        .thenReturn(
+            ScalaConversionUtils.fromList(
+                Collections.singletonList(new Path("file:/tmp/hudi_cow/alpha"))));
+    when(logicalRelation.output())
+        .thenReturn(ScalaConversionUtils.fromList(Collections.singletonList(attributeReference)));
+
+    InputFieldsCollector.collect(context, createPlanWithGrandChild(logicalRelation));
+
+    verify(builder, times(1))
+        .addInput(exprId, new DatasetIdentifier("/tmp/hudi_cow/alpha", FILE), SOME_NAME);
   }
 
   @Test

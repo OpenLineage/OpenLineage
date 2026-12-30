@@ -9,17 +9,21 @@ import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtu
 import static io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelFixtures.field;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageBuilder;
 import io.openlineage.spark.agent.lifecycle.plan.column.ColumnLevelLineageContext;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import org.apache.spark.sql.catalyst.expressions.AttributeReference;
 import org.apache.spark.sql.catalyst.expressions.ExprId;
 import org.apache.spark.sql.catalyst.plans.logical.Assignment;
@@ -27,17 +31,22 @@ import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.catalyst.plans.logical.MergeAction;
 import org.apache.spark.sql.catalyst.plans.logical.MergeIntoTable;
 import org.apache.spark.sql.catalyst.plans.logical.UpdateAction;
+import org.apache.spark.sql.execution.datasources.LogicalRelation;
 import org.apache.spark.sql.hudi.command.MergeIntoHoodieTableCommand;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
+@SuppressWarnings("PMD.AvoidDuplicateLiterals")
 class HudiMergeIntoColumnLineageVisitorTest {
 
-  private static final ExprId TARGET_NAME = ExprId.apply(1);
-  private static final ExprId TARGET_ID = ExprId.apply(2);
-  private static final ExprId TARGET_PREV_NAME = ExprId.apply(3);
-  private static final ExprId SOURCE_NAME = ExprId.apply(4);
-  private static final ExprId EARLIER_INPUT = ExprId.apply(5);
+  // ids of another JVM, so they don't collide with the ids NamedExpression.newExprId() hands out
+  private static final UUID PLAN_JVM = UUID.randomUUID();
+  private static final ExprId TARGET_NAME = new ExprId(1, PLAN_JVM);
+  private static final ExprId TARGET_ID = new ExprId(2, PLAN_JVM);
+  private static final ExprId TARGET_PREV_NAME = new ExprId(3, PLAN_JVM);
+  private static final ExprId SOURCE_NAME = new ExprId(4, PLAN_JVM);
+  private static final ExprId EARLIER_INPUT = new ExprId(5, PLAN_JVM);
 
   ColumnLevelLineageContext context = mock(ColumnLevelLineageContext.class);
   ColumnLevelLineageBuilder builder = mock(ColumnLevelLineageBuilder.class);
@@ -82,6 +91,29 @@ class HudiMergeIntoColumnLineageVisitorTest {
     }
 
     assertThat(inputs).containsOnlyKeys(TARGET_NAME, EARLIER_INPUT);
+  }
+
+  @Test
+  void testOutputsAreNotTheTargetColumnsTheAssignmentsRead() {
+    LogicalRelation target = mock(LogicalRelation.class);
+    when(target.output())
+        .thenReturn(asSeq(field("name", TARGET_NAME), field("prev_name", TARGET_PREV_NAME)));
+    MergeIntoTable merge = mock(MergeIntoTable.class);
+    when(merge.targetTable()).thenReturn(target);
+    when(target.collectLeaves()).thenReturn(asSeq((LogicalPlan) target));
+    MergeIntoHoodieTableCommand command = mock(MergeIntoHoodieTableCommand.class);
+    when(command.mergeInto()).thenReturn(merge);
+    when(context.getBuilder()).thenReturn(builder);
+
+    new HudiMergeIntoColumnLineageVisitor().collectOutputs(context, command);
+
+    ArgumentCaptor<ExprId> name = ArgumentCaptor.forClass(ExprId.class);
+    ArgumentCaptor<ExprId> prevName = ArgumentCaptor.forClass(ExprId.class);
+    verify(builder).addOutput(name.capture(), eq("name"));
+    verify(builder).addOutput(prevName.capture(), eq("prev_name"));
+    assertThat(Arrays.asList(name.getValue(), prevName.getValue()))
+        .doesNotContain(TARGET_NAME, TARGET_PREV_NAME)
+        .doesNotHaveDuplicates();
   }
 
   @Test
