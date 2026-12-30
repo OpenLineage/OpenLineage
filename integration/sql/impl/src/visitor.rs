@@ -712,15 +712,7 @@ fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
     }
 
     context.set_column_context(None);
-    // Columns that share a name share their lineage, so they can't be matched
-    // by position either.
-    if let Some(columns) = &output_columns {
-        let unique: HashSet<&String> = columns.iter().map(|column| &column.name).collect();
-        if unique.len() != columns.len() {
-            output_columns = None;
-        }
-    }
-    context.set_output_columns(output_columns);
+    context.set_output_columns(without_repeated_names(output_columns));
 
     for clause in [&select.selection, &select.having, &select.qualify]
         .into_iter()
@@ -730,6 +722,16 @@ fn visit_select_clauses(select: &Select, context: &mut Context) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Columns that share a name share their lineage, so output columns with a
+/// repeated name can't be matched by position: they are dropped, which keeps
+/// the merge by name.
+fn without_repeated_names(columns: Option<Vec<OutputColumn>>) -> Option<Vec<OutputColumn>> {
+    columns.filter(|columns| {
+        let unique: HashSet<&String> = columns.iter().map(|column| &column.name).collect();
+        unique.len() == columns.len()
+    })
 }
 
 /// Renames the output columns of `frame` (the columns without an origin) from
@@ -837,6 +839,7 @@ impl Visit for SetExpr {
                             rename_output_columns(&mut frame, &from, &to);
                             names
                         })
+                        .and_then(|names| without_repeated_names(Some(names)))
                 };
                 context.collect(frame);
                 context.set_output_columns(output_columns);

@@ -231,3 +231,16 @@ fn test_recursive_cte_columns_that_feed_each_other_give_a_stable_lineage() {
         assert_eq!(lineage_lines(sql), vec!["a <- x@s, y@s", "b <- x@s, y@s"]);
     }
 }
+
+#[test]
+fn test_union_by_name_with_a_repeated_output_name_merges_by_name() {
+    // The `BY NAME` union has two columns named `x` on Snowflake once the
+    // unquoted `x` is folded, so they cannot be matched by position.
+    assert_eq!(
+        lineage_lines_dialect(
+            r#"SELECT p, q FROM a UNION ALL (SELECT "x" FROM b UNION ALL BY NAME SELECT x FROM c)"#,
+            "snowflake"
+        ),
+        vec!["p <- p@a", "q <- q@a", "x <- x@b, x@c"]
+    );
+}
