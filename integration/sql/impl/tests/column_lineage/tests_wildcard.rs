@@ -2146,3 +2146,46 @@ fn test_star_over_derived_table_named_like_source() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn test_star_over_unresolved_subquery_chain_offers_no_phantom_lineage() {
+    assert_eq!(
+        edges(
+            "SELECT * FROM (SELECT a.id FROM (SELECT * FROM raw.orders) a) d",
+            "postgres"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        edges(
+            "SELECT * FROM (SELECT id FROM (SELECT * FROM raw.orders) a) d",
+            "postgres"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        edges(
+            "SELECT * FROM (SELECT s.id, s.n FROM (SELECT id, count(*) AS n FROM t GROUP BY id) s) z",
+            "postgres"
+        ),
+        vec!["id <- t.id"]
+    );
+}
+
+#[test]
+fn test_scalar_subquery_in_update_and_insert_values() {
+    assert_eq!(
+        edges(
+            "UPDATE t SET total = COALESCE((SELECT total FROM s), 0)",
+            "postgres"
+        ),
+        vec!["total <- s.total"]
+    );
+    assert_eq!(
+        edges(
+            "INSERT INTO t (total) VALUES (COALESCE((SELECT total FROM s), 0))",
+            "postgres"
+        ),
+        vec!["total <- s.total"]
+    );
+}

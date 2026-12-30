@@ -34,7 +34,9 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import lombok.SneakyThrows;
@@ -51,9 +53,11 @@ import org.apache.spark.sql.catalyst.plans.logical.CreateTableAsSelect;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
 import org.apache.spark.sql.catalyst.plans.logical.Project;
 import org.apache.spark.sql.catalyst.plans.logical.ReplaceTableAsSelect;
+import org.apache.spark.sql.catalyst.util.CaseInsensitiveMap$;
 import org.apache.spark.sql.execution.datasources.HadoopFsRelation;
 import org.apache.spark.sql.execution.datasources.LogicalRelation;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions;
+import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions$;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCRelation;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2ScanRelation;
@@ -448,6 +452,10 @@ class InputFieldsCollectorTest {
   @Test
   void jdbcUnresolvedColumnsStillGetFallbackInput() {
     JDBCRelation jdbcRelation = createMockJdbcRelation();
+    setJdbcParameter(
+        jdbcRelation,
+        JDBCOptions$.MODULE$.JDBC_TABLE_NAME(),
+        "users JOIN orders ON users.id = orders.user_id");
 
     AttributeReference resolvedAttr = mock(AttributeReference.class);
     when(resolvedAttr.exprId()).thenReturn(ExprId.apply(101));
@@ -499,6 +507,104 @@ class InputFieldsCollectorTest {
     // did before partial lineage existed; it cannot tell which table
     // total came from.
     verify(builder, times(2)).addInput(any(), any(), eq("total"));
+  }
+
+  private void setJdbcParameter(JDBCRelation jdbcRelation, String key, String value) {
+    Map<String, String> parameters = new HashMap<>();
+    parameters.put(key, value);
+    when(jdbcRelation.jdbcOptions().parameters())
+        .thenReturn(
+            CaseInsensitiveMap$.MODULE$.<String>apply(
+                ScalaConversionUtils.fromJavaMap(parameters)));
+  }
+
+  private void collectJdbc(String key, String value, String resolved, String... outputNames) {
+    JDBCRelation jdbcRelation = createMockJdbcRelation();
+    setJdbcParameter(jdbcRelation, key, value);
+
+    List<AttributeReference> attributes = new ArrayList<>();
+    for (int i = 0; i < outputNames.length; i++) {
+      AttributeReference attribute = mock(AttributeReference.class);
+      when(attribute.exprId()).thenReturn(ExprId.apply(200 + i));
+      when(attribute.name()).thenReturn(outputNames[i]);
+      attributes.add(attribute);
+    }
+
+    LogicalRelation logicalRelation = mock(LogicalRelation.class);
+    when(logicalRelation.catalogTable()).thenReturn(Option.empty());
+    when(logicalRelation.relation()).thenReturn(jdbcRelation);
+    when(logicalRelation.output())
+        .thenReturn(
+            scala.collection.JavaConverters.collectionAsScalaIterableConverter(attributes)
+                .asScala()
+                .toSeq());
+
+    SqlMeta sqlMeta = mock(SqlMeta.class);
+    ColumnLineage columnLineage = mock(ColumnLineage.class);
+    when(columnLineage.descendant()).thenReturn(new ColumnMeta(null, resolved));
+    when(sqlMeta.columnLineage()).thenReturn(Collections.singletonList(columnLineage));
+    when(sqlMeta.inTables())
+        .thenReturn(Collections.singletonList(new DbTableMeta(null, null, "orders")));
+
+    when(context.getNamespaceResolver())
+        .thenReturn(new DatasetNamespaceCombinedResolver(new SparkOpenLineageConfig()));
+    when(openLineageContext.getOpenLineageConfig()).thenReturn(new SparkOpenLineageConfig());
+
+    LogicalPlan plan = createPlanWithGrandChild(logicalRelation);
+
+    try (MockedStatic<JdbcSparkUtils> mockedJdbcUtils = mockStatic(JdbcSparkUtils.class)) {
+      mockedJdbcUtils
+          .when(() -> JdbcSparkUtils.extractQueryFromSpark(jdbcRelation))
+          .thenReturn(Optional.of(sqlMeta));
+      mockedJdbcUtils
+          .when(() -> JdbcSparkUtils.getDatasetIdentifier(any(), any()))
+          .thenCallRealMethod();
+
+      InputFieldsCollector.collect(context, plan);
+    }
+  }
+
+  @Test
+  void jdbcComputedColumnGetsNoFallbackInput() {
+    // The parser resolves only user_id; cnt is computed, so no input is
+    // guessed for it from a table column of the same name.
+    collectJdbc(
+        JDBCOptions$.MODULE$.JDBC_QUERY_STRING(),
+        "SELECT user_id, count(*) AS cnt FROM orders GROUP BY user_id",
+        "user_id",
+        "user_id",
+        "cnt");
+
+    verify(builder, never()).addInput(any(), any(), eq("user_id"));
+    verify(builder, never()).addInput(any(), any(), eq("cnt"));
+  }
+
+  @Test
+  void jdbcResolvedColumnReturnedInUpperCaseGetsNoFallbackInput() {
+    // A join dbtable allows the fallback, so total still gets an input,
+    // while the resolved column is skipped despite the case difference.
+    collectJdbc(
+        JDBCOptions$.MODULE$.JDBC_TABLE_NAME(),
+        "orders o JOIN users u ON o.id = u.user_id",
+        "user_id",
+        "USER_ID",
+        "total");
+
+    verify(builder, never()).addInput(any(), any(), eq("USER_ID"));
+    verify(builder, times(1)).addInput(any(), any(), eq("total"));
+  }
+
+  @Test
+  void jdbcJoinInsideSubqueryDbtableGetsNoFallbackInput() {
+    collectJdbc(
+        JDBCOptions$.MODULE$.JDBC_TABLE_NAME(),
+        "(SELECT o.user_id, count(*) AS cnt FROM orders o JOIN users u"
+            + " ON o.id = u.user_id GROUP BY o.user_id) t",
+        "user_id",
+        "user_id",
+        "cnt");
+
+    verify(builder, never()).addInput(any(), any(), eq("cnt"));
   }
 
   @Test

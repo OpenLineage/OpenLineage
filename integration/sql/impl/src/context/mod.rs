@@ -215,11 +215,11 @@ pub struct ContextFrame {
     // Whether scalar subquery operands in this frame register their
     // columns here instead of being visited isolated. Set only for a
     // join condition, whose frame is withheld from wildcard expansion
-    // but whose ancestry explicit references resolve through, as they
-    // did before operand isolation. Not inherited by nested frames: a
-    // subquery inside the condition is a new query scope, where operand
-    // isolation applies as usual and only its projection columns
-    // register back into the condition's frame.
+    // but whose ancestry explicit references resolve through. Not
+    // inherited by nested frames: a subquery inside the condition is a
+    // new query scope, where operand isolation applies as usual and
+    // only its projection columns register back into the condition's
+    // frame.
     pool_subquery_operands: bool,
     predicate_operand: bool,
 }
@@ -454,22 +454,38 @@ impl<'a> Context<'a> {
             .or_insert_with(|| HashSet::from_iter(ancestors));
     }
 
-    /// Whether `ancestor` points at a column of a CTE in scope that the
-    /// CTE's recorded columns do not resolve, e.g. `source.id` when
-    /// `source` is `SELECT * FROM raw.orders` and its columns are not
-    /// known. Such an ancestor names a dataset that does not exist, so
-    /// columns carrying only it are skipped until #5177 can resolve it.
-    fn is_unresolved_cte_ancestor(
-        &self,
-        ancestor: &ColumnMeta,
-        exempt: Option<&DbTableMeta>,
-    ) -> bool {
+    /// Whether `ancestor` names a column of a table the statement reads.
+    /// An ancestor pointing at a CTE or derived-table alias whose columns
+    /// could not be resolved, e.g. `source.id` when `source` is
+    /// `SELECT * FROM raw.orders`, names a dataset that does not exist,
+    /// so it is skipped until #5177 can resolve it.
+    fn ancestor_is_read(&self, ancestor: &ColumnMeta) -> bool {
         let Some(origin) = &ancestor.origin else {
             return false;
         };
-        if origin.database.is_some() || origin.schema.is_some() || Some(origin) == exempt {
+        let is_read = |table: &DbTableMeta| {
+            table.database == origin.database
+                && table.schema == origin.schema
+                && table.name == origin.name
+        };
+        // Inputs are only collected at the end; while visiting, the tables
+        // read so far are the frames' dependencies, including CTE bodies.
+        if self.inputs.iter().any(is_read)
+            || self.frames.iter().any(|frame| {
+                frame.dependencies.iter().any(|dep| is_read(dep.table()))
+                    || frame
+                        .cte_dependencies
+                        .values()
+                        .any(|cte| cte.deps.iter().any(|dep| is_read(dep.table())))
+            })
+        {
+            return true;
+        }
+        if origin.database.is_some() || origin.schema.is_some() {
             return false;
         }
+        // A resolved CTE column is not a table the statement reads, but
+        // explicit references expand through it to the tables behind it.
         let mut ident = Ident::new(origin.name.clone());
         ident.quote_style = origin.quote_style.as_ref().and_then(|q| q.name);
         let key = ident_key(&ident, self.dialect.as_base());
@@ -479,13 +495,13 @@ impl<'a> Context<'a> {
                 .as_ref()
                 .is_some_and(|(recursive_key, _)| recursive_key == &key)
             {
-                return true;
+                return false;
             }
             if let Some(cte) = frame.cte_dependencies.get(&key) {
-                return !cte.columns.contains_key(&ancestor.name);
+                return cte.columns.contains_key(&ancestor.name);
             }
             if frame.forward_cte_names.contains(&key) {
-                return true;
+                return false;
             }
         }
         false
@@ -585,9 +601,9 @@ impl<'a> Context<'a> {
                 .map(|(_, alias)| alias.value.clone())
                 .unwrap_or_else(|| col.name.clone());
             // A column whose ancestors are only itself (a derived table
-            // named like its source) or a CTE column that cannot be
-            // resolved would report an empty or phantom lineage; skip
-            // it. With some resolved ancestors, register those directly.
+            // named like its source) or point at a relation the statement
+            // does not read would report an empty or phantom lineage;
+            // skip it. With some read ancestors, register those directly.
             let ancestors = tables_frame
                 .column_ancestry
                 .get(col)
@@ -595,10 +611,7 @@ impl<'a> Context<'a> {
                 .unwrap_or_default();
             let resolved: Vec<ColumnMeta> = ancestors
                 .iter()
-                .filter(|ancestor| {
-                    *ancestor != col
-                        && !self.is_unresolved_cte_ancestor(ancestor, col.origin.as_ref())
-                })
+                .filter(|ancestor| *ancestor != col && self.ancestor_is_read(ancestor))
                 .cloned()
                 .collect();
             if !ancestors.is_empty() && resolved.is_empty() {
@@ -1407,7 +1420,7 @@ impl<'a> Context<'a> {
         // table it reads records `id <- orders.id`, and offering it would
         // make the explicit reference resolve to itself and vanish. Skip
         // the column if nothing else remains, and likewise a column whose
-        // ancestors are CTE columns that cannot be resolved.
+        // ancestors do not point at a table the statement reads.
         let cte_origins = origins.clone();
         let offered: Vec<(String, ColumnAncestors)> = offered
             .into_iter()
@@ -1420,7 +1433,7 @@ impl<'a> Context<'a> {
                                 .origin
                                 .as_ref()
                                 .is_some_and(|origin| cte_origins.contains(origin)))
-                            && !self.is_unresolved_cte_ancestor(ancestor, cte_origins.first())
+                            && self.ancestor_is_read(ancestor)
                     })
                     .collect();
                 (!kept.is_empty()).then_some((name, kept))

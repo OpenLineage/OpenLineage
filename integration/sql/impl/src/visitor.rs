@@ -111,9 +111,7 @@ impl Visit for With {
                 // When a branch's names cannot be known the fold refuses:
                 // the columns are then withheld from the wildcard offer
                 // below, but the frame keeps them, because explicit
-                // references resolve through it - they resolved on main,
-                // before the fold existed, and a refused fold must not
-                // take that lineage away.
+                // references resolve through it.
                 let folded = fold_set_operation_columns(&mut f, &cte.query);
                 // A column list (`WITH d(x, y) AS ...`) renames the CTE's
                 // output columns by position, as it does for a derived table.
@@ -348,7 +346,7 @@ fn is_scalar_subquery(expr: &Expr) -> bool {
 /// column that shares it. The exception is a join condition: its frame
 /// is already withheld from wildcard expansion, and explicit references
 /// resolve through the ancestry it pools, so operands there keep
-/// registering as they did before.
+/// registering in the condition's frame.
 fn visit_operand(expr: &Expr, context: &mut Context) -> Result<()> {
     if is_scalar_subquery(expr) && !context.pool_subquery_operands() {
         visit_projection_expr(expr, context)
@@ -383,15 +381,14 @@ fn visit_predicate_operand(expr: &Expr, context: &mut Context) -> Result<()> {
 /// frame's ancestors - a scalar subquery has one output column, so
 /// every ancestor in the frame belongs to it - is registered under
 /// the outer column's name, and the frame's dependencies carry up.
-/// That keeps the lineage a scalar projection has always reported
-/// (`(SELECT orders.id FROM helper) AS id` traces id to orders.id)
+/// So `(SELECT orders.id FROM helper) AS id` traces id to orders.id,
 /// without the inner name ever reaching the enclosing frame.
 fn visit_projection_expr(expr: &Expr, context: &mut Context) -> Result<()> {
     if !is_scalar_subquery(expr) {
         return expr.visit(context);
     }
     let Some(outer) = context.column_context().clone() else {
-        return visit_isolated(context, |ctx| expr.visit(ctx));
+        return expr.visit(context);
     };
     context.push_frame();
     let result = expr.visit(context);
@@ -1102,10 +1099,9 @@ fn visit_select_clauses(
                         ColumnMeta::new(ids.last().unwrap().value.clone(), None),
                     )),
                     // An unaliased scalar subquery keeps its own output
-                    // name when that name is unique in the select list,
-                    // as it did when its columns pooled here; otherwise
-                    // it gets a generated name so it cannot pool into a
-                    // sibling column of the same name.
+                    // name when that name is unique in the select list;
+                    // otherwise it gets a generated name so it cannot
+                    // pool into a sibling column of the same name.
                     _ if is_scalar_subquery(expr) => {
                         match scalar_subquery_output_name(expr).filter(|name| {
                             select_output_names(select).is_some_and(|names| {

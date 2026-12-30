@@ -21,8 +21,10 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.fs.Path;
@@ -42,6 +44,7 @@ import org.apache.spark.sql.execution.LogicalRDD;
 import org.apache.spark.sql.execution.columnar.InMemoryRelation;
 import org.apache.spark.sql.execution.datasources.HadoopFsRelation;
 import org.apache.spark.sql.execution.datasources.LogicalRelation;
+import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions$;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCRelation;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation;
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2ScanRelation;
@@ -49,6 +52,12 @@ import org.apache.spark.sql.execution.datasources.v2.DataSourceV2ScanRelation;
 /** Traverses LogicalPlan and collect input fields with the corresponding ExprId. */
 @Slf4j
 public class InputFieldsCollector {
+
+  // A wildcard projection: `SELECT *`, `SELECT t.*` or `SELECT a, t.*`.
+  // `count(*)` does not match, as it follows neither SELECT nor a comma.
+  private static final Pattern WILDCARD_PROJECTION =
+      Pattern.compile("(?is)(?:\\bselect\\s+(?:distinct\\s+|all\\s+)?|,\\s*)(?:[\\w$]+\\.)?\\*");
+  private static final Pattern JOIN = Pattern.compile("(?is)\\bjoin\\b");
 
   public static void collect(ColumnLevelLineageContext context, LogicalPlan plan) {
     discoverInputsFromNode(context, plan);
@@ -76,13 +85,17 @@ public class InputFieldsCollector {
     Set<String> jdbcResolved = jdbcResolvedColumns(node);
     if (isQueryRelationNode(node)) {
       QueryRelationColumnLineageCollector.extractExternalInputs(context, node);
-    } else if (!jdbcResolved.isEmpty()) {
+    } else if (!jdbcResolved.isEmpty() && jdbcFallbackAllowed(node)) {
       // JdbcColumnLineageVisitor handles the resolved columns via SqlCollector, which
       // correctly resolves alias names to original column names; adding those output
-      // attributes here would create phantom input fields. Columns the parser did not
-      // resolve still get the fallback input, as a join dbtable can now parse to
-      // lineage for only some of its columns.
+      // attributes here would create phantom input fields. When the SQL selects a
+      // wildcard or dbtable is a join, columns the parser did not resolve still get
+      // the fallback input, as those shapes can parse to lineage for only some
+      // columns. Otherwise every column is skipped, so a computed column such as
+      // count(*) AS cnt is not guessed to come from a table column of that name.
       extractInternalInputs(node, context.getBuilder(), datasetIdentifiers, jdbcResolved);
+    } else if (!jdbcResolved.isEmpty()) {
+      // Skip: JdbcColumnLineageVisitor handles input collection via SqlCollector.
     } else {
       extractInternalInputs(node, context.getBuilder(), datasetIdentifiers);
     }
@@ -114,9 +127,53 @@ public class InputFieldsCollector {
         .map(
             meta ->
                 meta.columnLineage().stream()
-                    .map(lineage -> lineage.descendant().name())
+                    .map(lineage -> lineage.descendant().name().toLowerCase(Locale.ROOT))
                     .collect(Collectors.toSet()))
         .orElse(Collections.emptySet());
+  }
+
+  /**
+   * Whether unresolved JDBC output columns may keep the fallback input: only when the SQL selects a
+   * wildcard, or dbtable is a join. In other shapes an unresolved column is computed or aliased,
+   * and guessing a source column of the same name would invent lineage.
+   */
+  private static boolean jdbcFallbackAllowed(LogicalPlan node) {
+    if (!(node instanceof LogicalRelation)) return false;
+    if (!(((LogicalRelation) node).relation() instanceof JDBCRelation)) {
+      return false;
+    }
+    JDBCRelation relation = (JDBCRelation) ((LogicalRelation) node).relation();
+    if (relation.jdbcOptions() == null || relation.jdbcOptions().parameters() == null) {
+      return false;
+    }
+    Optional<String> dbtable =
+        ScalaConversionUtils.asJavaOptional(
+            relation.jdbcOptions().parameters().get(JDBCOptions$.MODULE$.JDBC_TABLE_NAME()));
+    if (dbtable.isPresent()) {
+      return JOIN.matcher(topLevel(dbtable.get())).find()
+          || WILDCARD_PROJECTION.matcher(dbtable.get()).find();
+    }
+    return ScalaConversionUtils.asJavaOptional(
+            relation.jdbcOptions().parameters().get(JDBCOptions$.MODULE$.JDBC_QUERY_STRING()))
+        .map(query -> WILDCARD_PROJECTION.matcher(query).find())
+        .orElse(false);
+  }
+
+  /** The text outside any parentheses, so a join inside a subquery does not count. */
+  private static String topLevel(String sql) {
+    StringBuilder result = new StringBuilder();
+    int depth = 0;
+    for (int i = 0; i < sql.length(); i++) {
+      char c = sql.charAt(i);
+      if (c == '(') {
+        depth++;
+      } else if (c == ')' && depth > 0) {
+        depth--;
+      } else if (depth == 0) {
+        result.append(c);
+      }
+    }
+    return result.toString();
   }
 
   private static void extractInternalInputs(
@@ -138,7 +195,7 @@ public class InputFieldsCollector {
               ScalaConversionUtils.fromSeq(node.output()).stream()
                   .filter(attr -> attr instanceof AttributeReference)
                   .map(attr -> (AttributeReference) attr)
-                  .filter(attr -> !skipColumns.contains(attr.name()))
+                  .filter(attr -> !skipColumns.contains(attr.name().toLowerCase(Locale.ROOT)))
                   .collect(Collectors.toList())
                   .forEach(attr -> builder.addInput(attr.exprId(), di, attr.name()));
             });
