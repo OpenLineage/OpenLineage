@@ -219,4 +219,39 @@ class CheckpointColumnLineageTest {
         .as("the replacement is taken literally")
         .isEqualTo("price$usd * 2");
   }
+
+  @Test
+  void testDescriptionSubstitutionKeepsReferenceWithoutCapturedDescription() {
+    String outer = "concat(a, b)";
+    assertThat(CheckpointField.substitute(outer, "a", "")).isEqualTo(outer);
+    assertThat(CheckpointField.substitute(outer, "a", null)).isEqualTo(outer);
+  }
+
+  @Test
+  void testDescriptionSubstitutionSkipsQualifiedColumnsOfOtherTables() {
+    assertThat(CheckpointField.substitute("coalesce(a, spark_catalog.default.t1.a)", "a", UPPER_B))
+        .isEqualTo("coalesce(upper(b), spark_catalog.default.t1.a)");
+    assertThat(CheckpointField.substitute("coalesce(`a`, t1.`a`)", "a", UPPER_B))
+        .isEqualTo("coalesce(upper(b), t1.`a`)");
+  }
+
+  @Test
+  void testDescriptionSubstitutionSkipsStringLiterals() {
+    assertThat(CheckpointField.substitute("concat(a, 'a')", "a", UPPER_B))
+        .isEqualTo("concat(upper(b), 'a')");
+    assertThat(CheckpointField.substitute("concat(a, 'it\\'s a')", "a", UPPER_B))
+        .as("escaped quotes don't end the literal")
+        .isEqualTo("concat(upper(b), 'it\\'s a')");
+  }
+
+  @Test
+  void testDescriptionSubstitutionSkipsFunctionNames() {
+    assertThat(CheckpointField.substitute("max(max)", "max", UPPER_B)).isEqualTo("max(upper(b))");
+  }
+
+  @Test
+  void testDescriptionSubstitutionMatchesQuotedFieldNames() {
+    assertThat(CheckpointField.substitute("`my col` + `my col x`", "my col", UPPER_B))
+        .isEqualTo("upper(b) + `my col x`");
+  }
 }

@@ -471,10 +471,12 @@ class SparkSQLExecutionContextTest {
     when(olContext.getSparkContext()).thenReturn(Optional.of(spark.sparkContext()));
     List<RDD<Integer>> rdds = localCheckpointsAtCallSite(spark, 2);
     try {
-      context.start(checkpointExecutionStart());
-      context.start(jobStart(rdds.get(1).id(), scoped("checkpoint")));
+      CheckpointExecution checkpoint = startCheckpoint(LOCAL_CHECKPOINT_CALL_SITE);
+      checkpoint.recordJobStart(jobStart(1, rdds.get(1).id(), scoped("checkpoint")));
 
-      assertThat(context.resolveCheckpointRddId()).contains(rdds.get(1).id());
+      assertThat(resolveRdd(checkpoint)).contains(rdds.get(1).id());
+      assertThat(olContext.getCheckpointContext().isClaimed(rdds.get(1).id())).isTrue();
+      assertThat(olContext.getCheckpointContext().isClaimed(rdds.get(0).id())).isFalse();
     } finally {
       rdds.forEach(rdd -> rdd.unpersist(true));
     }
@@ -486,11 +488,11 @@ class SparkSQLExecutionContextTest {
     when(olContext.getSparkContext()).thenReturn(Optional.of(spark.sparkContext()));
     List<RDD<Integer>> rdds = localCheckpointsAtCallSite(spark, 1);
     try {
-      context.start(checkpointExecutionStart());
+      CheckpointExecution checkpoint = startCheckpoint(LOCAL_CHECKPOINT_CALL_SITE);
       // e.g. a broadcast run while preparing the plan of a lazy checkpoint
-      context.start(jobStart(rdds.get(0).id() + 100, scoped("collect")));
+      checkpoint.recordJobStart(jobStart(1, rdds.get(0).id() + 100, scoped("collect")));
 
-      assertThat(context.resolveCheckpointRddId()).contains(rdds.get(0).id());
+      assertThat(resolveRdd(checkpoint)).contains(rdds.get(0).id());
     } finally {
       rdds.forEach(rdd -> rdd.unpersist(true));
     }
@@ -499,16 +501,17 @@ class SparkSQLExecutionContextTest {
   @Test
   void testNonLocalCheckpointIsResolvedFromItsMaterializationJobOnly() {
     enableCheckpointLineage();
-    SparkListenerSQLExecutionStart start = mock(SparkListenerSQLExecutionStart.class);
-    when(start.details()).thenReturn(NON_LOCAL_CHECKPOINT_CALL_SITE);
-    context.start(start);
+    CheckpointExecution checkpoint = startCheckpoint(NON_LOCAL_CHECKPOINT_CALL_SITE);
 
     // a lazy checkpoint runs no materialization job, only ones preparing its plan
-    context.start(jobStart(42, scoped("collect")));
-    assertThat(context.resolveCheckpointRddId()).isEmpty();
+    checkpoint.recordJobStart(jobStart(1, 42, scoped("collect")));
+    assertThat(resolveRdd(checkpoint)).isEmpty();
 
-    context.start(jobStart(43, scoped("checkpoint")));
-    assertThat(context.resolveCheckpointRddId()).contains(43);
+    checkpoint.recordJobStart(jobStart(2, 43, scoped("checkpoint")));
+    assertThat(resolveRdd(checkpoint)).contains(43);
+    assertThat(olContext.getCheckpointContext().isClaimed(43))
+        .as("only local checkpoints are claimed")
+        .isFalse();
   }
 
   /**
@@ -520,17 +523,80 @@ class SparkSQLExecutionContextTest {
   void testFailedCheckpointIsNotCapturedButItsRddIsClaimed() {
     enableCheckpointLineage();
     CheckpointContext checkpointContext = olContext.getCheckpointContext();
-    context.start(checkpointExecutionStart());
-    context.start(jobStart(42, scoped("checkpoint")));
-    SparkListenerJobEnd jobEnd = mock(SparkListenerJobEnd.class);
-    when(jobEnd.jobResult()).thenReturn(new JobFailed(new RuntimeException("task failed")));
+    CheckpointExecution checkpoint = startCheckpoint(LOCAL_CHECKPOINT_CALL_SITE);
+    checkpoint.recordJobStart(jobStart(1, 42, scoped("checkpoint")));
+    checkpoint.recordJobEnd(failedJobEnd(1));
 
-    context.end(jobEnd);
     context.end(mock(SparkListenerSQLExecutionEnd.class));
 
+    assertThat(checkpoint.isFailed()).isTrue();
     assertThat(checkpointContext.getCheckpoint(42)).isEmpty();
     assertThat(checkpointContext.isClaimed(42)).isTrue();
     verify(eventEmitter, times(0)).emit(any());
+  }
+
+  /**
+   * A job preparing the plan being checkpointed (e.g. a broadcast) failing fails the execution
+   * before the RDD gets checkpointed - so the checkpoint isn't resolved to another execution's RDD
+   * created at the same call site, which is left for that execution to claim.
+   */
+  @Test
+  void testCheckpointFailedWhilePreparingItsPlanDoesNotClaimAnotherExecutionsRdd(
+      SparkSession spark) {
+    enableCheckpointLineage();
+    when(olContext.getSparkContext()).thenReturn(Optional.of(spark.sparkContext()));
+    List<RDD<Integer>> rdds = localCheckpointsAtCallSite(spark, 1);
+    try {
+      CheckpointExecution checkpoint = startCheckpoint(LOCAL_CHECKPOINT_CALL_SITE);
+      checkpoint.recordJobStart(jobStart(1, 100, scoped("collect")));
+      checkpoint.recordJobEnd(failedJobEnd(1));
+
+      context.end(mock(SparkListenerSQLExecutionEnd.class));
+
+      assertThat(checkpoint.isFailed()).isTrue();
+      assertThat(resolveRdd(checkpoint)).isEmpty();
+      assertThat(olContext.getCheckpointContext().isClaimed(rdds.get(0).id())).isFalse();
+      verify(eventEmitter, times(0)).emit(any());
+    } finally {
+      rdds.forEach(rdd -> rdd.unpersist(true));
+    }
+  }
+
+  @Test
+  void testCheckpointRddIsResolvedOnce(SparkSession spark) {
+    enableCheckpointLineage();
+    when(olContext.getSparkContext()).thenReturn(Optional.of(spark.sparkContext()));
+    List<RDD<Integer>> rdds = localCheckpointsAtCallSite(spark, 2);
+    try {
+      CheckpointExecution checkpoint = startCheckpoint(LOCAL_CHECKPOINT_CALL_SITE);
+
+      // resolved by the listener first, then again when capturing the lineage
+      assertThat(resolveRdd(checkpoint)).contains(rdds.get(0).id());
+      assertThat(resolveRdd(checkpoint))
+          .as("not resolved to the next unclaimed RDD, once its own one was claimed")
+          .contains(rdds.get(0).id());
+    } finally {
+      rdds.forEach(rdd -> rdd.unpersist(true));
+    }
+  }
+
+  /** Detects a checkpoint and hands it to the context, as the listener does. */
+  private CheckpointExecution startCheckpoint(String callSite) {
+    CheckpointExecution checkpoint = CheckpointExecution.detect(callSite).get();
+    context.setCheckpointExecution(checkpoint);
+    context.start(checkpointExecutionStart(callSite));
+    return checkpoint;
+  }
+
+  private Optional<Integer> resolveRdd(CheckpointExecution checkpoint) {
+    return checkpoint.resolveRdd(olContext.getSparkContext(), olContext.getCheckpointContext());
+  }
+
+  private static SparkListenerJobEnd failedJobEnd(int jobId) {
+    SparkListenerJobEnd jobEnd = mock(SparkListenerJobEnd.class);
+    when(jobEnd.jobId()).thenReturn(jobId);
+    when(jobEnd.jobResult()).thenReturn(new JobFailed(new RuntimeException("task failed")));
+    return jobEnd;
   }
 
   private static final String RDD_SCOPE_PROPERTY = "spark.rdd.scope";
@@ -548,9 +614,9 @@ class SparkSQLExecutionContextTest {
     when(olContext.getCheckpointContext()).thenReturn(new CheckpointContext());
   }
 
-  private static SparkListenerSQLExecutionStart checkpointExecutionStart() {
+  private static SparkListenerSQLExecutionStart checkpointExecutionStart(String callSite) {
     SparkListenerSQLExecutionStart start = mock(SparkListenerSQLExecutionStart.class);
-    when(start.details()).thenReturn(LOCAL_CHECKPOINT_CALL_SITE);
+    when(start.details()).thenReturn(callSite);
     return start;
   }
 
@@ -581,13 +647,15 @@ class SparkSQLExecutionContextTest {
     return properties;
   }
 
-  private static SparkListenerJobStart jobStart(int resultStageRddId, Properties properties) {
+  private static SparkListenerJobStart jobStart(
+      int jobId, int resultStageRddId, Properties properties) {
     RDDInfo rddInfo = mock(RDDInfo.class);
     when(rddInfo.id()).thenReturn(resultStageRddId);
     StageInfo stage = mock(StageInfo.class);
     when(stage.stageId()).thenReturn(1);
     when(stage.rddInfos()).thenReturn(ScalaConversionUtils.fromList(Arrays.asList(rddInfo)));
     SparkListenerJobStart jobStart = mock(SparkListenerJobStart.class);
+    when(jobStart.jobId()).thenReturn(jobId);
     when(jobStart.stageInfos()).thenReturn(ScalaConversionUtils.fromList(Arrays.asList(stage)));
     when(jobStart.properties()).thenReturn(properties);
     return jobStart;

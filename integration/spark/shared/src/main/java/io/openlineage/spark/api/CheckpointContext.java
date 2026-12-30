@@ -97,4 +97,10 @@ public class CheckpointContext {
   public synchronized Optional<Checkpoint> getCheckpoint(int rddId) {
     return Optional.ofNullable(checkpointsByRddId.get(rddId));
   }
+
+  /** Drops all captured checkpoints and claimed RDDs, once the application ends. */
+  public synchronized void clear() {
+    checkpointsByRddId.clear();
+    claimedRddIds.clear();
+  }
 }

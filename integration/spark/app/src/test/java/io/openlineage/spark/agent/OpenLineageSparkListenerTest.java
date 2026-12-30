@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -20,6 +21,7 @@ import static org.mockito.Mockito.withSettings;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.openlineage.client.Environment;
 import io.openlineage.client.OpenLineage;
+import io.openlineage.client.circuitBreaker.CircuitBreaker;
 import io.openlineage.spark.agent.filters.EventFilterUtils;
 import io.openlineage.spark.agent.lifecycle.CheckpointExecution;
 import io.openlineage.spark.agent.lifecycle.ContextFactory;
@@ -38,6 +40,7 @@ import java.util.Collections;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.hadoop.fs.Path;
 import org.apache.spark.SparkConf;
 import org.apache.spark.SparkContext;
@@ -320,6 +323,60 @@ class OpenLineageSparkListenerTest {
     assertThat(checkpoint.getValue().isFailed()).isTrue();
   }
 
+  /**
+   * Checkpoint bookkeeping runs outside the circuit breaker, so a breaker skipping some events
+   * doesn't make a checkpoint pass for a regular execution, or a failed one for a successful one.
+   */
+  @Test
+  void testCheckpointIsTrackedWhileCircuitBreakerIsClosed() {
+    ContextFactory contextFactory = checkpointLineageContextFactory();
+    ExecutionContext executionContext = checkpointHoldingContext();
+    when(contextFactory.createSparkSQLExecutionContext(70L))
+        .thenReturn(Optional.of(executionContext));
+    OpenLineageSparkListener listener = new OpenLineageSparkListener(sparkConf);
+    listener.skipInitializationForTests(contextFactory);
+    listener.setCircuitBreakerForTests(closedCircuitBreaker());
+
+    listener.onOtherEvent(checkpointExecutionStart(70L));
+    listener.onJobStart(checkpointMaterializationJobStart(7, 70L, 42));
+    listener.onJobEnd(failedJobEnd(7));
+
+    assertThat(executionContext.getCheckpointExecution())
+        .hasValueSatisfying(
+            checkpoint -> {
+              assertThat(checkpoint.isLocal()).isTrue();
+              assertThat(checkpoint.getMaterializedRddId()).contains(42);
+              assertThat(checkpoint.isFailed()).isTrue();
+            });
+    verify(executionContext, never()).start(any(SparkListenerSQLExecutionStart.class));
+    verify(executionContext, never()).start(any(SparkListenerJobStart.class));
+    verify(executionContext, never()).end(any(SparkListenerJobEnd.class));
+  }
+
+  /**
+   * The RDD of a local checkpoint is claimed even if no context can be created to capture its
+   * lineage (e.g. on Spark versions whose end events carry no query execution), so that the next
+   * checkpoint created at the same call site isn't resolved to it.
+   */
+  @Test
+  void testLocalCheckpointRddIsClaimedWithoutContext() {
+    ContextFactory contextFactory = checkpointLineageContextFactory();
+    CheckpointContext checkpointContext = new CheckpointContext();
+    when(contextFactory.getCheckpointContext()).thenReturn(checkpointContext);
+    SparkListenerSQLExecutionEnd sqlEnd = mock(SparkListenerSQLExecutionEnd.class);
+    when(sqlEnd.executionId()).thenReturn(70L);
+    when(contextFactory.createSparkSQLExecutionContext(sqlEnd)).thenReturn(Optional.empty());
+    OpenLineageSparkListener listener = new OpenLineageSparkListener(sparkConf);
+    listener.skipInitializationForTests(contextFactory);
+
+    listener.onOtherEvent(checkpointExecutionStart(70L));
+    listener.onJobStart(checkpointMaterializationJobStart(7, 70L, 42));
+    listener.onOtherEvent(sqlEnd);
+
+    assertThat(checkpointContext.isClaimed(42)).isTrue();
+    assertThat(checkpointContext.getCheckpoint(42)).isEmpty();
+  }
+
   /** Pending checkpoint executions are bounded, in case their end events get dropped. */
   @Test
   void testPendingCheckpointExecutionsAreBounded() {
@@ -342,6 +399,36 @@ class OpenLineageSparkListenerTest {
     when(kept.executionId()).thenReturn(100L);
     listener.onOtherEvent(kept);
     verify(executionContext).setCheckpointExecution(any());
+  }
+
+  /** A context holding the checkpoint handed to it, as {@code SparkSQLExecutionContext} does. */
+  private static ExecutionContext checkpointHoldingContext() {
+    ExecutionContext executionContext = mock(ExecutionContext.class);
+    AtomicReference<CheckpointExecution> checkpoint = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              checkpoint.set(invocation.getArgument(0));
+              return null;
+            })
+        .when(executionContext)
+        .setCheckpointExecution(any());
+    when(executionContext.getCheckpointExecution())
+        .thenAnswer(invocation -> Optional.ofNullable(checkpoint.get()));
+    return executionContext;
+  }
+
+  /** A circuit breaker that's closed, so it doesn't run anything. */
+  private static CircuitBreaker closedCircuitBreaker() {
+    CircuitBreaker circuitBreaker = mock(CircuitBreaker.class);
+    when(circuitBreaker.run(any())).thenReturn(null);
+    return circuitBreaker;
+  }
+
+  private static SparkListenerJobEnd failedJobEnd(int jobId) {
+    SparkListenerJobEnd jobEnd = mock(SparkListenerJobEnd.class);
+    when(jobEnd.jobId()).thenReturn(jobId);
+    when(jobEnd.jobResult()).thenReturn(new JobFailed(new RuntimeException("task failed")));
+    return jobEnd;
   }
 
   private static ContextFactory checkpointLineageContextFactory() {

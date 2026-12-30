@@ -18,8 +18,12 @@ public class OpenLineageRunStatus {
   private boolean detectedInputs;
   private boolean detectedOutputs;
 
-  /** Whether the run read a checkpoint whose lineage was captured incompletely. */
-  private boolean readIncompleteCheckpoint;
+  /**
+   * Whether the run read a checkpoint whose lineage was captured incompletely. Volatile, as it's
+   * set while building the input datasets on the timeout executor's thread, which may still be
+   * running once the inputs timed out.
+   */
+  private volatile boolean readIncompleteCheckpoint;
 
   public void capturedInputs(int datasetsCount) {
     if (datasetsCount > 0) {

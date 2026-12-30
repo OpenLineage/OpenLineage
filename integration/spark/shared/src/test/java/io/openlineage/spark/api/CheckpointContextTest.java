@@ -46,4 +46,16 @@ class CheckpointContextTest {
     assertThat(context.getCheckpoint(1)).isEmpty();
     assertThat(context.isClaimed(1)).isFalse();
   }
+
+  @Test
+  void testClearDropsCheckpointsAndClaims() {
+    CheckpointContext context = new CheckpointContext();
+    context.addCheckpoint(1, new Checkpoint(null, null));
+    context.claim(2);
+
+    context.clear();
+
+    assertThat(context.getCheckpoint(1)).isEmpty();
+    assertThat(context.isClaimed(2)).isFalse();
+  }
 }

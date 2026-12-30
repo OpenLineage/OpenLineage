@@ -20,6 +20,9 @@ import lombok.EqualsAndHashCode;
 @AllArgsConstructor
 @EqualsAndHashCode
 class CheckpointField {
+  private static final String QUOTED_IDENTIFIER = "quoted";
+  private static final String IDENTIFIER = "identifier";
+
   private final CheckpointColumnLineage lineage;
   private final String fieldName;
 
@@ -30,6 +33,7 @@ class CheckpointField {
    */
   Stream<TransformedInput> resolve(Dependency dependency, boolean descriptionsEnabled) {
     TransformationInfo downstream = dependency.getTransformationInfo();
+    Pattern reference = descriptionsEnabled ? referencePattern(fieldName) : null;
     return lineage.getFieldInputs(fieldName).stream()
         .map(
             captured -> {
@@ -40,20 +44,62 @@ class CheckpointField {
                   downstream.merge(
                       captured.getTransformationInfo(),
                       (outer, inner) ->
-                          descriptionsEnabled ? substitute(outer, fieldName, inner) : "");
+                          reference != null ? substitute(outer, reference, fieldName, inner) : "");
               return new TransformedInput(captured.getInput(), merged);
             });
   }
 
   /**
    * Substitutes the description of the field's captured expression for references to the field in
-   * the description of the downstream expression. Only whole identifiers are replaced, optionally
-   * backtick-quoted - not occurrences within function names, keywords, string literals or other
-   * identifiers.
+   * the description of the downstream expression, as rendered by Spark's {@code Expression.sql()}.
+   * Only unqualified references to the field are replaced, optionally backtick-quoted - not
+   * occurrences within string literals, other identifiers, qualified names of other tables' columns
+   * or function names. If there's no captured description, the reference is kept.
    */
   static String substitute(String outer, String fieldName, String inner) {
-    Pattern reference =
-        Pattern.compile("(?<![\\w`])`?" + Pattern.quote(fieldName) + "`?(?![\\w`])");
-    return reference.matcher(outer).replaceAll(Matcher.quoteReplacement(inner));
+    return substitute(outer, referencePattern(fieldName), fieldName, inner);
+  }
+
+  private static String substitute(
+      String outer, Pattern reference, String fieldName, String inner) {
+    if (outer == null || inner == null || inner.isEmpty()) {
+      return outer;
+    }
+    Matcher matcher = reference.matcher(outer);
+    StringBuffer result = new StringBuffer();
+    while (matcher.find()) {
+      boolean isReference =
+          matcher.group(QUOTED_IDENTIFIER) == null
+              ? matcher.group(IDENTIFIER) != null
+              : fieldName.equals(matcher.group(QUOTED_IDENTIFIER).replace("``", "`"))
+                  && !isQualified(outer, matcher.start());
+      matcher.appendReplacement(
+          result, Matcher.quoteReplacement(isReference ? inner : matcher.group()));
+    }
+    matcher.appendTail(result);
+    return result.toString();
+  }
+
+  private static boolean isQualified(String description, int identifierStart) {
+    return identifierStart > 0 && description.charAt(identifierStart - 1) == '.';
+  }
+
+  /**
+   * Matches, in order: a string literal (Spark escapes quotes and backslashes within them), a
+   * backtick-quoted identifier, or an unquoted reference to the field - not part of another
+   * identifier, not qualified and not a function name. Literals and quoted identifiers are matched
+   * so that they're skipped as a whole, whatever they contain.
+   */
+  private static Pattern referencePattern(String fieldName) {
+    return Pattern.compile(
+        "'(?:[^'\\\\]|\\\\.)*'"
+            + "|`(?<"
+            + QUOTED_IDENTIFIER
+            + ">(?:[^`]|``)*)`"
+            + "|(?<"
+            + IDENTIFIER
+            + ">(?<![\\w.])"
+            + Pattern.quote(fieldName)
+            + "(?![\\w(]))");
   }
 }

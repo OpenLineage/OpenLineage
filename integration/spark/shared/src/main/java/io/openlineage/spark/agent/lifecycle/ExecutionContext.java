@@ -55,9 +55,14 @@ public interface ExecutionContext {
 
   /**
    * Marks the SQL execution as materializing a checkpoint, detected from its start event by the
-   * listener as no context could be created for it then.
+   * listener.
    */
   default void setCheckpointExecution(CheckpointExecution checkpoint) {}
+
+  /** The checkpoint the SQL execution materializes, if it's one. */
+  default Optional<CheckpointExecution> getCheckpointExecution() {
+    return Optional.empty();
+  }
 
   /** Release scheduler objects retained for a completed Spark job. */
   default void evictJob(int jobId) {}

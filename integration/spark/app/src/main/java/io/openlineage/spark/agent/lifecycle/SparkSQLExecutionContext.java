@@ -11,7 +11,6 @@ import static io.openlineage.client.OpenLineage.RunEvent.EventType.RUNNING;
 import static io.openlineage.client.OpenLineage.RunEvent.EventType.START;
 import static io.openlineage.spark.agent.util.TimeUtils.toZonedTime;
 
-import com.google.common.annotations.VisibleForTesting;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineage.RunEvent;
 import io.openlineage.client.OpenLineage.RunEvent.EventType;
@@ -29,8 +28,6 @@ import java.util.Optional;
 import java.util.Stack;
 import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.spark.SparkContext;
-import org.apache.spark.rdd.RDD;
 import org.apache.spark.scheduler.ActiveJob;
 import org.apache.spark.scheduler.JobFailed;
 import org.apache.spark.scheduler.SparkListenerApplicationEnd;
@@ -93,9 +90,6 @@ class SparkSQLExecutionContext implements ExecutionContext {
       log.debug("SparkListenerSQLExecutionStart - executionId: {}", startEvent.executionId());
     }
 
-    if (isCheckpointLineageEnabled()) {
-      checkpoint = CheckpointExecution.detect(startEvent.details());
-    }
     if (checkpoint.isPresent()) {
       log.debug(
           "Not emitting OpenLineage events for checkpoint execution: {}", startEvent.description());
@@ -323,7 +317,7 @@ class SparkSQLExecutionContext implements ExecutionContext {
     log.debug("SparkListenerJobStart - executionId: {}", executionId);
     olContext.setActiveJobId(jobStart.jobId());
     if (checkpoint.isPresent()) {
-      checkpoint.get().recordJobStart(jobStart);
+      // the job is recorded onto the checkpoint by the listener
       return;
     }
     if (!olContext.getQueryExecution().isPresent()) {
@@ -369,7 +363,7 @@ class SparkSQLExecutionContext implements ExecutionContext {
       log.debug("SparkListenerJobEnd - executionId: {}", executionId);
       olContext.setActiveJobId(jobEnd.jobId());
       if (checkpoint.isPresent()) {
-        checkpoint.get().recordJobEnd(jobEnd);
+        // the job is recorded onto the checkpoint by the listener
         return;
       }
       if (!finished.compareAndSet(false, true)) {
@@ -450,76 +444,14 @@ class SparkSQLExecutionContext implements ExecutionContext {
   @Override
   public void end(SparkListenerApplicationEnd applicationEnd) {}
 
-  /**
-   * Whether capturing lineage across {@code checkpoint()}/{@code localCheckpoint()} boundaries is
-   * enabled. Disabled by default - see {@link
-   * io.openlineage.spark.api.SparkOpenLineageConfig.CheckpointConfig}.
-   */
-  private boolean isCheckpointLineageEnabled() {
-    return olContext.getOpenLineageConfig().getCheckpointConfig().getEnabled();
-  }
-
-  /**
-   * Resolves the id of the RDD checkpointed within this execution, which the captured lineage is
-   * looked up by once the checkpointed RDD is read downstream.
-   *
-   * <ul>
-   *   <li>eager checkpoints (local or non-local) are resolved from the job materializing them,
-   *       which computes exactly the checkpointed RDD.
-   *   <li>lazy local checkpoints - and eager ones with no partitions, which run no job - persist
-   *       the checkpointed RDD as soon as {@code localCheckpoint()} is called, so it's found among
-   *       the persisted RDDs.
-   *   <li>lazy non-local checkpoints run no job computing the checkpointed RDD and there's no other
-   *       way to reach it, so they're not supported.
-   * </ul>
-   */
-  @VisibleForTesting
-  Optional<Integer> resolveCheckpointRddId() {
-    return checkpoint.flatMap(this::resolveCheckpointRddId);
-  }
-
-  private Optional<Integer> resolveCheckpointRddId(CheckpointExecution checkpoint) {
-    if (checkpoint.getMaterializedRddId().isPresent()) {
-      return checkpoint.getMaterializedRddId();
-    }
-    return checkpoint.isLocal()
-        ? findLocalCheckpointRddId(checkpoint.getCallSite())
-        : Optional.empty();
-  }
-
   @Override
   public void setCheckpointExecution(CheckpointExecution checkpoint) {
     this.checkpoint = Optional.of(checkpoint);
   }
 
-  /**
-   * Finds the RDD of a local checkpoint among the persisted RDDs: locally checkpointed, created at
-   * the same call site as this execution and not yet claimed by another checkpoint execution. If
-   * there are multiple (e.g. checkpoints created in a loop), the one with the lowest id is picked -
-   * RDDs are numbered in creation order and checkpoint executions are handled in the same order.
-   * That doesn't hold for lazy checkpoints created concurrently at the same call site (e.g. by the
-   * same method run from multiple threads), which may be resolved to each other's RDDs. Eager ones
-   * aren't affected, as they're resolved from their materialization job instead. Only the id is
-   * kept, as persisted RDDs are referenced weakly by Spark and shouldn't be kept alive by us.
-   */
-  private Optional<Integer> findLocalCheckpointRddId(String callSite) {
-    Optional<Integer> result = Optional.empty();
-    Optional<SparkContext> sparkContext = olContext.getSparkContext();
-    if (!sparkContext.isPresent()) {
-      return result;
-    }
-    scala.collection.Iterator<RDD<?>> persistedRdds =
-        sparkContext.get().getPersistentRDDs().valuesIterator();
-    while (persistedRdds.hasNext()) {
-      RDD<?> rdd = persistedRdds.next();
-      if (rdd.isLocallyCheckpointed()
-          && callSite.equals(rdd.creationSite().longForm())
-          && !olContext.getCheckpointContext().isClaimed(rdd.id())
-          && result.map(id -> rdd.id() < id).orElse(true)) {
-        result = Optional.of(rdd.id());
-      }
-    }
-    return result;
+  @Override
+  public Optional<CheckpointExecution> getCheckpointExecution() {
+    return checkpoint;
   }
 
   /**
@@ -531,18 +463,14 @@ class SparkSQLExecutionContext implements ExecutionContext {
    */
   private void captureCheckpointLineage(
       SparkListenerSQLExecutionEnd endEvent, CheckpointExecution checkpoint) {
-    Optional<Integer> rddId = resolveCheckpointRddId(checkpoint);
+    Optional<Integer> rddId =
+        checkpoint.resolveRdd(olContext.getSparkContext(), olContext.getCheckpointContext());
     if (!rddId.isPresent()) {
       log.debug(
           "Not capturing checkpoint lineage for executionId: {} as the checkpointed RDD can't be "
-              + "resolved (e.g. lazy non-local checkpoint)",
+              + "resolved (e.g. lazy non-local or failed checkpoint)",
           endEvent.executionId());
       return;
-    }
-    if (checkpoint.isLocal()) {
-      // claimed before capturing, so that a failed capture - or a failed checkpoint - doesn't
-      // leave the RDD to be resolved by the next checkpoint execution created at the same call site
-      olContext.getCheckpointContext().claim(rddId.get());
     }
     if (checkpoint.isFailed()) {
       // the checkpoint can't be read, the lineage would only take the place of a readable one

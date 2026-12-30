@@ -24,6 +24,7 @@ import io.openlineage.spark.agent.lifecycle.ContextFactory;
 import io.openlineage.spark.agent.lifecycle.ExecutionContext;
 import io.openlineage.spark.agent.util.ScalaConversionUtils;
 import io.openlineage.spark.agent.util.SparkVersionUtils;
+import io.openlineage.spark.api.CheckpointContext;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URISyntaxException;
@@ -162,6 +163,10 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
     registerStateGauges();
   }
 
+  void setCircuitBreakerForTests(CircuitBreaker circuitBreaker) {
+    this.circuitBreaker = circuitBreaker;
+  }
+
   @Override
   public void onOtherEvent(SparkListenerEvent event) {
     if (checkIfDisabled()) {
@@ -193,6 +198,10 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
     }
     executionContext.ifPresent(
         context -> {
+          // outside the circuit breaker, so that a checkpoint isn't taken for a regular execution
+          // if
+          // the breaker skips its start event
+          detectCheckpointExecution(startEvent).ifPresent(context::setCheckpointExecution);
           jobMetricsLifecycle.registerExecution(
               startEvent.executionId(), rootExecutionId.orElse(startEvent.executionId()));
           meterRegistry.counter("openlineage.spark.event.sql.start").increment();
@@ -210,15 +219,7 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
    * #pendingCheckpointExecutions}.
    */
   private void recordPendingCheckpointExecution(SparkListenerSQLExecutionStart startEvent) {
-    boolean checkpointLineageEnabled =
-        Optional.ofNullable(contextFactory)
-            .map(ContextFactory::getConfig)
-            .map(config -> config.getCheckpointConfig().getEnabled())
-            .orElse(false);
-    if (!checkpointLineageEnabled) {
-      return;
-    }
-    CheckpointExecution.detect(startEvent.details())
+    detectCheckpointExecution(startEvent)
         .ifPresent(
             checkpoint -> {
               log.debug(
@@ -227,6 +228,40 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
                   startEvent.executionId());
               pendingCheckpointExecutions.put(startEvent.executionId(), checkpoint);
             });
+  }
+
+  /**
+   * Detects a checkpoint execution from its start event, if capturing lineage across checkpoints is
+   * enabled.
+   */
+  private Optional<CheckpointExecution> detectCheckpointExecution(
+      SparkListenerSQLExecutionStart startEvent) {
+    boolean checkpointLineageEnabled =
+        Optional.ofNullable(contextFactory)
+            .map(ContextFactory::getConfig)
+            .map(config -> config.getCheckpointConfig().getEnabled())
+            .orElse(false);
+    return checkpointLineageEnabled
+        ? CheckpointExecution.detect(startEvent.details())
+        : Optional.empty();
+  }
+
+  /**
+   * Resolves - and claims, if local - the RDD of a checkpoint execution that ended. It's done here,
+   * outside the circuit breaker and whether or not a context exists to capture the checkpoint's
+   * lineage (e.g. on Spark versions whose end events carry no {@code QueryExecution}), so that the
+   * RDD isn't resolved by the next checkpoint execution created at the same call site instead.
+   */
+  private void resolveCheckpointRdd(CheckpointExecution checkpoint, long executionId) {
+    CheckpointContext checkpointContext = contextFactory.getCheckpointContext();
+    if (checkpointContext == null) {
+      return;
+    }
+    try {
+      checkpoint.resolveRdd(asJavaOptional(activeSparkContext.apply()), checkpointContext);
+    } catch (RuntimeException e) {
+      log.warn("Failed to resolve the RDD of checkpoint executionId: {}", executionId, e);
+    }
   }
 
   /** called by the SparkListener when a spark-sql (Dataset api) execution ends */
@@ -238,6 +273,11 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
     Optional<Boolean> commandChildExecution =
         Optional.ofNullable(commandChildExecutions.get(endEvent.executionId()));
     meterRegistry.counter("openlineage.spark.event.sql.end").increment();
+    CheckpointExecution checkpoint =
+        context != null ? context.getCheckpointExecution().orElse(null) : pendingCheckpoint;
+    if (checkpoint != null) {
+      resolveCheckpointRdd(checkpoint, endEvent.executionId());
+    }
     try {
       if (context != null) {
         commandChildExecution.ifPresent(context::setCommandChildExecution);
@@ -309,11 +349,12 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
         executionId
             .map(id -> getExecutionContext(jobStart.jobId(), id))
             .orElseGet(() -> getExecutionContext(jobStart.jobId()));
-    if (!executionContext.isPresent()) {
-      executionId
-          .map(pendingCheckpointExecutions::get)
-          .ifPresent(checkpoint -> checkpoint.recordJobStart(jobStart));
-    }
+    // outside the circuit breaker, so that the checkpoint's jobs are tracked even if it skips some
+    Optional<CheckpointExecution> checkpoint =
+        executionContext.isPresent()
+            ? executionContext.flatMap(ExecutionContext::getCheckpointExecution)
+            : executionId.map(pendingCheckpointExecutions::get);
+    checkpoint.ifPresent(c -> c.recordJobStart(jobStart));
     executionContext.ifPresent(
         context -> {
           executionId.ifPresent(
@@ -384,19 +425,23 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
     log.debug("onJobEnd called [{}].", jobEnd);
     meterRegistry.counter("openlineage.spark.event.job.end").increment();
     try {
-      circuitBreaker.run(
-          () -> {
-            if (context != null) {
+      // outside the circuit breaker, so that a failed checkpoint isn't taken for a successful one
+      if (context != null) {
+        context.getCheckpointExecution().ifPresent(checkpoint -> checkpoint.recordJobEnd(jobEnd));
+      } else {
+        synchronized (pendingCheckpointExecutions) {
+          pendingCheckpointExecutions
+              .values()
+              .forEach(checkpoint -> checkpoint.recordJobEnd(jobEnd));
+        }
+      }
+      if (context != null) {
+        circuitBreaker.run(
+            () -> {
               context.end(jobEnd);
-            } else {
-              synchronized (pendingCheckpointExecutions) {
-                pendingCheckpointExecutions
-                    .values()
-                    .forEach(checkpoint -> checkpoint.recordJobEnd(jobEnd));
-              }
-            }
-            return null;
-          });
+              return null;
+            });
+      }
     } finally {
       if (context != null) {
         context.evictJob(jobEnd.jobId());
@@ -466,6 +511,9 @@ public class OpenLineageSparkListener extends org.apache.spark.scheduler.SparkLi
     sparkSqlExecutionRegistry.clear();
     commandChildExecutions.clear();
     pendingCheckpointExecutions.clear();
+    Optional.ofNullable(contextFactory)
+        .map(ContextFactory::getCheckpointContext)
+        .ifPresent(CheckpointContext::clear);
     rddExecutionRegistry.clear();
     jobMetricsLifecycle.cleanUpAll();
   }
