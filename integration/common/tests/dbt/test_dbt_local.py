@@ -655,6 +655,43 @@ def test_source_freshness_events_from_sources_json():
     assert ends["orders_warn"].eventTime == "2026-12-01T07:00:28.708724Z"
 
 
+def test_source_freshness_events_do_not_share_run_job_or_tags(tmp_path):
+    """START and COMPLETE/FAIL of a freshness check must not share Run, Job or their tags facet,
+    since the client changes the event in place during emit()."""
+    project_dir = tmp_path / "source_freshness"
+    shutil.copytree(f"{CURRENT_DIR}/source_freshness", project_dir)
+    manifest_path = project_dir / "target" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    for source in manifest["sources"].values():
+        source["tags"] = ["daily"]
+    manifest_path.write_text(json.dumps(manifest))
+    processor = DbtLocalArtifactProcessor(
+        producer="https://github.com/OpenLineage/OpenLineage",
+        job_namespace="dbt",
+        project_dir=str(project_dir),
+        dbt_command_line=["dbt", "source", "freshness", "--profiles-dir", str(project_dir)],
+    )
+
+    events = processor.parse().events()
+
+    starts = {event.job.name: event for event in events if event.eventType == RunState.START}
+    ends = {event.job.name: event for event in events if event.eventType != RunState.START}
+    assert len(starts) == len(ends) == 3
+    for name, start in starts.items():
+        end = ends[name]
+        assert start.run is not end.run
+        assert start.job is not end.job
+        assert start.run.facets is not end.run.facets
+        assert start.job.facets is not end.job.facets
+        assert start.run.facets["tags"] is not end.run.facets["tags"]
+        assert [t.key for t in start.run.facets["tags"].tags] == ["daily"]
+        # what the client does while emitting START
+        start.run.facets["tags"].tags = []
+        start.job.facets["sourceCodeLocation"] = "added while emitting START"
+        assert [t.key for t in end.run.facets["tags"].tags] == ["daily"]
+        assert "sourceCodeLocation" not in end.job.facets
+
+
 def test_source_freshness_end_event_carries_the_warehouse_query_id(tmp_path):
     project_dir = tmp_path / "source_freshness"
     shutil.copytree(f"{CURRENT_DIR}/source_freshness", project_dir)

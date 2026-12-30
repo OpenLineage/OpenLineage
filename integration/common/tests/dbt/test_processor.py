@@ -3,16 +3,23 @@
 
 
 import collections
+import copy
 import os
 import sys
 import types
 from unittest.mock import MagicMock
 
 import pytest
+from openlineage.client import OpenLineageClient
+from openlineage.client.event_v2 import Job, Run
 from openlineage.client.facet_v2 import (
     data_quality_assertions_dataset,
+    environment_variables_run,
     external_query_run,
     processing_engine_run,
+    source_code_location_job,
+    tags_job,
+    tags_run,
 )
 from openlineage.client.uuid import generate_new_uuid
 from openlineage.common.provider.dbt.facets import DbtRunRunFacet, DbtVersionRunFacet
@@ -21,6 +28,7 @@ from openlineage.common.provider.dbt.processor import (
     DbtArtifactProcessor,
     DbtRunContext,
     ModelNode,
+    UnsupportedDbtCommand,
     build_dbt_assertion,
     build_dbt_test_execution,
     dbt_test_content,
@@ -873,6 +881,135 @@ class TestAggregateTestEventStatus:
         ]
         assert self._event_types(processor, results) == ["START", "FAIL"]
 
+    def _events(self, processor, test_results):
+        ctx, nodes = self._ctx(test_results)
+        return processor.parse_test(ctx, nodes)
+
+    def test_failed_generic_test_message_goes_on_fail_event(self, processor):
+        results = [
+            {
+                "unique_id": "test.project.t0",
+                "status": "fail",
+                "failures": 3,
+                "message": "Got 3 results, configured to fail if != 0",
+                "_severity": "error",
+            },
+        ]
+        events = self._events(processor, results)
+
+        assert events.fails[0].run.facets["errorMessage"].message == (
+            "t0: Got 3 results, configured to fail if != 0"
+        )
+        assert events.fails[0].run.facets["errorMessage"].programmingLanguage == "sql"
+        assert "errorMessage" not in events.starts[0].run.facets
+
+    def test_several_failed_tests_of_one_model_are_joined(self, processor):
+        results = [
+            {
+                "unique_id": "test.project.t0",
+                "status": "fail",
+                "message": "Got 3 results",
+                "_severity": "error",
+            },
+            {"unique_id": "test.project.t1", "status": "pass", "message": None, "_severity": "error"},
+            {
+                "unique_id": "test.project.t2",
+                "status": "warn",
+                "message": "Got 9 results",
+                "_severity": "warn",
+            },
+            {
+                "unique_id": "test.project.t3",
+                "status": "error",
+                "message": "Database Error",
+                "_severity": "error",
+            },
+        ]
+        events = self._events(processor, results)
+
+        # the passed test and the warn-severity one are left out, like they are for the status
+        assert events.fails[0].run.facets["errorMessage"].message == "t0: Got 3 results\nt3: Database Error"
+
+    def test_warn_status_of_error_severity_test_is_not_in_message(self, processor):
+        # severity error with warn_if "> 0" and error_if "> 10": 3 failures give status warn in dbt
+        results = [
+            {
+                "unique_id": "test.project.t0",
+                "status": "warn",
+                "failures": 3,
+                "message": "Got 3 results, configured to warn if > 0",
+                "_severity": "error",
+            },
+            {
+                "unique_id": "test.project.t1",
+                "status": "fail",
+                "failures": 2,
+                "message": "Got 2 results, configured to fail if != 0",
+                "_severity": "error",
+            },
+        ]
+        events = self._events(processor, results)
+
+        assert events.fails[0].run.facets["errorMessage"].message == (
+            "t1: Got 2 results, configured to fail if != 0"
+        )
+
+    def test_warn_severity_test_failed_by_warn_error_is_in_message(self, processor):
+        # --warn-error turns a severity warn failure into status fail, and dbt fails the run
+        results = [
+            {
+                "unique_id": "test.project.t0",
+                "status": "fail",
+                "failures": 5,
+                "message": "Got 5 results, configured to fail if != 0",
+                "_severity": "warn",
+            },
+        ]
+        events = self._events(processor, results)
+
+        assert len(events.fails) == 1
+        assert events.fails[0].run.facets["errorMessage"].message == (
+            "t0: Got 5 results, configured to fail if != 0"
+        )
+
+    def test_warn_severity_test_whose_query_errors_is_in_message(self, processor):
+        # a test whose query errors fails the run, even when it is configured as severity warn
+        results = [
+            {
+                "unique_id": "test.project.t0",
+                "status": "error",
+                "message": "Database Error in test t0 (models/schema.yml)",
+                "_severity": "warn",
+            },
+        ]
+        events = self._events(processor, results)
+
+        assert len(events.fails) == 1
+        assert events.fails[0].run.facets["errorMessage"].message == (
+            "t0: Database Error in test t0 (models/schema.yml)"
+        )
+
+    def test_no_message_means_no_error_message_facet(self, processor):
+        results = [{"unique_id": "test.project.t0", "status": "fail", "message": None, "_severity": "error"}]
+        events = self._events(processor, results)
+
+        assert len(events.fails) == 1
+        assert "errorMessage" not in events.fails[0].run.facets
+
+    def test_complete_event_has_no_error_message_facet(self, processor):
+        results = [
+            {
+                "unique_id": "test.project.t0",
+                "status": "warn",
+                "message": "Got 9 results",
+                "_severity": "warn",
+            },
+        ]
+        events = self._events(processor, results)
+
+        assert len(events.completes) == 1
+        assert "errorMessage" not in events.completes[0].run.facets
+
 
 class TestDbtModelDatasetFacet:
     """Covers parsing of a dbt manifest node's resolved ``config`` into the dbt_model dataset facet.
@@ -1162,6 +1299,275 @@ class TestModelRunStatus:
 
         assert len(events.fails) == 1
         assert not events.completes
+
+    def test_partial_success_model_emits_fail(self, processor):
+        """A microbatch model where only some batches worked is "partial success" in
+        run_results.json (dbt 1.9+). dbt exits 1 for it, so it is a FAIL, not a ValueError."""
+        context = self._ctx("partial success")
+        processor.manifest = context.manifest
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        assert len(events.starts) == 1
+        assert len(events.fails) == 1
+        assert not events.completes
+
+
+class TestFailedNodeErrorMessage:
+    """FAIL events carry dbt's error text in an errorMessage run facet, as the structured-logs path does."""
+
+    @pytest.fixture
+    def processor(self):
+        p = DbtArtifactProcessor(
+            producer="https://github.com/OpenLineage/OpenLineage/tree/0.0.1/integration/dbt",
+            job_namespace="ns",
+        )
+        p.manifest_version = 12
+        p.command = "run"
+        p.dataset_namespace = "snowflake://acct"
+        p.dbt_run_run_facet = MagicMock(return_value={})
+        return p
+
+    @staticmethod
+    def _manifest():
+        return {
+            "nodes": {
+                "model.project.my_model": {
+                    "database": "DB",
+                    "schema": "SCH",
+                    "alias": "my_model",
+                    "unique_id": "model.project.my_model",
+                    "resource_type": "model",
+                    "columns": {},
+                },
+                "test.project.my_singular_test": {
+                    "database": "DB",
+                    "schema": "SCH",
+                    "alias": "my_singular_test",
+                    "name": "my_singular_test",
+                    "unique_id": "test.project.my_singular_test",
+                    "resource_type": "test",
+                    "config": {"severity": "error"},
+                },
+            },
+            "sources": {},
+            "exposures": {},
+            "parent_map": {
+                "model.project.my_model": [],
+                "test.project.my_singular_test": ["model.project.my_model"],
+            },
+        }
+
+    @staticmethod
+    def _result(unique_id, status, message):
+        return {
+            "unique_id": unique_id,
+            "status": status,
+            "message": message,
+            "failures": 2 if status == "fail" else 0,
+            "timing": [],
+            "adapter_response": {"code": "skip", "rows_affected": -1},
+        }
+
+    def _context(self, *results):
+        return DbtRunContext(manifest=self._manifest(), run_results={"results": list(results)}, catalog={})
+
+    def test_failed_model_fail_event_has_error_message(self, processor):
+        context = self._context(self._result("model.project.my_model", "error", "Database Error: boom"))
+        processor.manifest = context.manifest
+
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        facet = events.fails[0].run.facets["errorMessage"]
+        assert facet.message == "Database Error: boom"
+        assert facet.programmingLanguage == "sql"
+
+    def test_error_message_is_not_added_to_the_start_event(self, processor):
+        context = self._context(self._result("model.project.my_model", "error", "Database Error: boom"))
+        processor.manifest = context.manifest
+
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        assert "errorMessage" not in events.starts[0].run.facets
+        assert events.starts[0].run is not events.fails[0].run
+        assert events.starts[0].run.runId == events.fails[0].run.runId
+
+    def test_failed_model_without_message_has_no_error_message_facet(self, processor):
+        context = self._context(self._result("model.project.my_model", "error", None))
+        processor.manifest = context.manifest
+
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        assert "errorMessage" not in events.fails[0].run.facets
+
+    def test_succeeded_model_has_no_error_message_facet(self, processor):
+        context = self._context(self._result("model.project.my_model", "success", "CREATE VIEW"))
+        processor.manifest = context.manifest
+
+        events = processor.parse_execution(context, context.manifest["nodes"])
+
+        assert "errorMessage" not in events.completes[0].run.facets
+
+    def test_failed_singular_test_fail_event_has_error_message(self, processor):
+        processor.command = "test"
+        context = self._context(
+            self._result("test.project.my_singular_test", "fail", "Got 2 results, configured to fail if != 0")
+        )
+        processor.manifest = context.manifest
+
+        events = processor.parse_test(context, context.manifest["nodes"])
+
+        # the model-level aggregate FAIL is a separate event, only the per-test one has the message
+        fail = next(e for e in events.fails if e.job.name == "test.project.my_singular_test")
+        assert fail.run.facets["errorMessage"].message == "Got 2 results, configured to fail if != 0"
+        start = next(e for e in events.starts if e.run.runId == fail.run.runId)
+        assert "errorMessage" not in start.run.facets
+
+
+class TestEventsGetOwnRunAndJob:
+    """The client adds facets to event.run and event.job in place during emit(), so START and
+    COMPLETE/FAIL must not share Run, Job or their facets dicts (same bug as apache/airflow#73655)."""
+
+    @pytest.fixture
+    def processor(self):
+        return DbtArtifactProcessor(producer="https://example.com/producer", job_namespace="ns")
+
+    @staticmethod
+    def _run_and_job():
+        run = Run(
+            runId=str(generate_new_uuid()),
+            facets={"dbt_version": DbtVersionRunFacet(version="1.11.0")},
+        )
+        job = Job(namespace="ns", name="db.sch.my_model", facets={"tags": tags_job.TagsJobFacet(tags=[])})
+        return run, job
+
+    @pytest.mark.parametrize(
+        "status, error_message",
+        [("success", None), ("error", "Database Error: boom"), ("error", None)],
+    )
+    def test_start_and_end_events_do_not_share_run_or_job(self, processor, status, error_message):
+        run, job = self._run_and_job()
+
+        result = processor._to_openlineage_events(
+            status, "2026-01-01T00:00:00Z", "2026-01-01T00:00:01Z", run, job, [], None, error_message
+        )
+        start, end = result.start, result.complete or result.fail
+
+        assert start.run is not end.run
+        assert start.job is not end.job
+        assert start.run.facets is not end.run.facets
+        assert start.job.facets is not end.job.facets
+        assert start.run.runId == end.run.runId == run.runId
+        assert (start.job.namespace, start.job.name) == (end.job.namespace, end.job.name)
+        assert start.run.facets["dbt_version"] == run.facets["dbt_version"]
+        assert end.job.facets["tags"] == job.facets["tags"]
+
+    @pytest.mark.parametrize("status", ["success", "error"])
+    def test_facets_added_to_start_do_not_leak_into_end(self, processor, status):
+        run, job = self._run_and_job()
+
+        result = processor._to_openlineage_events(
+            status, "2026-01-01T00:00:00Z", "2026-01-01T00:00:01Z", run, job, [], None, "boom"
+        )
+        start, end = result.start, result.complete or result.fail
+        # what the client does while emitting START
+        start.run.facets["environmentVariables"] = MagicMock()
+        start.job.facets["sourceCodeLocation"] = MagicMock()
+
+        assert "environmentVariables" not in end.run.facets
+        assert "sourceCodeLocation" not in end.job.facets
+        assert "environmentVariables" not in run.facets
+        assert "sourceCodeLocation" not in job.facets
+
+    @pytest.mark.parametrize("status", ["success", "error"])
+    def test_client_changes_to_start_do_not_touch_end(self, processor, status, monkeypatch):
+        """What OpenLineageClient does to START in emit() must not show up on COMPLETE/FAIL.
+
+        The client rewrites an existing tags facet in place (run and job) and sets the environment
+        variables and source code location facets. This runs the same client methods on START."""
+        monkeypatch.setenv("FOO", "1")
+        client = OpenLineageClient(
+            config={
+                "transport": {"type": "noop"},
+                "tags": {"run": {"team": "data"}, "job": {"owner": "me"}},
+                "facets": {
+                    "environment_variables": ["FOO"],
+                    "source_code_location": {"repo_url": "https://github.com/o/r", "version": "abc"},
+                },
+            }
+        )
+        run = Run(
+            runId=str(generate_new_uuid()),
+            facets={
+                "tags": tags_run.TagsRunFacet(tags=[tags_run.TagsRunFacetFields("dbt", "core", "DBT")]),
+                "environmentVariables": environment_variables_run.EnvironmentVariablesRunFacet(
+                    environmentVariables=[environment_variables_run.EnvironmentVariable("FOO", "from dbt")]
+                ),
+            },
+        )
+        job = Job(
+            namespace="ns",
+            name="db.sch.my_model",
+            facets={
+                "tags": tags_job.TagsJobFacet(tags=[tags_job.TagsJobFacetFields("dbt", "core", "DBT")]),
+                "sourceCodeLocation": source_code_location_job.SourceCodeLocationJobFacet(
+                    type="git", url="https://example.com/from-dbt"
+                ),
+            },
+        )
+        result = processor._to_openlineage_events(
+            status, "2026-01-01T00:00:00Z", "2026-01-01T00:00:01Z", run, job, [], None, "boom"
+        )
+        start, end = result.start, result.complete or result.fail
+        end_run_before = copy.deepcopy(end.run.facets)
+        end_job_before = copy.deepcopy(end.job.facets)
+
+        for step in (
+            client.add_environment_facets,
+            client.update_event_tags_facets,
+            client.add_source_code_location_facet,
+        ):
+            step(start)
+
+        # the client really did change START ...
+        assert {t.key for t in start.run.facets["tags"].tags} == {"dbt", "team", "openlineage_client_version"}
+        assert {t.key for t in start.job.facets["tags"].tags} == {"owner", "dbt"}
+        # ... and nothing of it reached the other event, or the facets it was made from
+        assert end.run.facets == end_run_before
+        assert end.job.facets == end_job_before
+        assert {t.key for t in end.run.facets["tags"].tags} == {"dbt"}
+        assert {t.key for t in end.job.facets["tags"].tags} == {"dbt"}
+        assert {t.key for t in run.facets["tags"].tags} == {"dbt"}
+        assert {t.key for t in job.facets["tags"].tags} == {"dbt"}
+
+    def test_error_message_only_on_fail_event(self, processor):
+        run, job = self._run_and_job()
+
+        result = processor._to_openlineage_events(
+            "error", "2026-01-01T00:00:00Z", "2026-01-01T00:00:01Z", run, job, [], None, "boom"
+        )
+
+        assert result.fail.run.facets["errorMessage"].message == "boom"
+        assert "errorMessage" not in result.start.run.facets
+        assert "errorMessage" not in run.facets
+
+
+def test_parse_keeps_run_results_even_for_unsupported_command():
+    """parse() keeps the loaded run_results.json, so dbt-ol can work out the exit code from the
+    same file the events came from, without reading it again."""
+    run_results = {"metadata": {}, "args": {"which": "compile"}, "results": [{"status": "error"}]}
+    processor = DbtArtifactProcessor(producer="https://example.com/producer", job_namespace="ns")
+    manifest = {
+        "metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json"},
+        "nodes": {},
+    }
+    processor.get_dbt_metadata = MagicMock(return_value=(manifest, run_results, {}, None))
+    processor.extract_adapter_type = MagicMock()
+    processor.extract_dataset_namespace = MagicMock()
+
+    with pytest.raises(UnsupportedDbtCommand):
+        processor.parse()
+
+    assert processor.run_results is run_results
 
 
 @pytest.mark.parametrize(
