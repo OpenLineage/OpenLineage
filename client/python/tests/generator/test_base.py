@@ -348,3 +348,30 @@ def test_parse_and_generate_redactions_by_module_handles_colliding_models(tmp_pa
     no_redact_results = parse_and_generate(locations)
     assert "_skip_redact" not in no_redact_results[("ParentRunFacet.py",)].body
     assert "_additional_skip_redact" not in no_redact_results[("ParentRunFacet.py",)].body
+
+
+def test_generated_classes_match_redact_fields_config() -> None:
+    import importlib
+
+    import yaml
+
+    redact_fields_path = pathlib.Path(__file__).resolve().parents[2] / "redact_fields.yml"
+    config = yaml.safe_load(redact_fields_path.read_text())
+
+    mismatches: list[tuple[str, str, list[str], list[str] | None]] = []
+    for module_entry in config:
+        module_name = module_entry["module"]
+        module = importlib.import_module(f"openlineage.client.generated.{module_name}")
+        for class_entry in module_entry["classes"]:
+            class_name = class_entry["class_name"]
+            expected = class_entry["redact_fields"]
+            cls = getattr(module, class_name, None)
+            if not isinstance(cls, type):
+                if expected:
+                    mismatches.append((module_name, class_name, expected, None))
+                continue
+            actual = cls.__dict__.get("_skip_redact", cls.__dict__.get("_additional_skip_redact", []))
+            if actual != expected:
+                mismatches.append((module_name, class_name, expected, actual))
+
+    assert not mismatches, f"redact_fields.yml does not match generated classes: {mismatches}"
