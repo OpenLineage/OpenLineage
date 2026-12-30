@@ -290,3 +290,65 @@ def test_redshift_failed_describe_of_unqualified_table_keeps_bare_name():
         DbUser=REDSHIFT_DATABASE_USER,
     )
     assert [ds.name for ds in facets.inputs] == ["fruit"]
+
+
+def test_redshift_failed_describe_lowercases_unquoted_parts():
+    client = MagicMock()
+    client.describe_statement.return_value = read_file_json(CURRENT_DIR + "/statement_details.json")
+    client.describe_table.side_effect = RuntimeError("table not found")
+    inputs = [DbTableMeta("DEV.Sales.Orders")]
+    connection_details = dict(
+        database=REDSHIFT_DATABASE,
+        db_user=REDSHIFT_DATABASE_USER,
+        cluster_identifier=CLUSTER_IDENTIFIER,
+        region=REGION_NAME,
+    )
+    provider = RedshiftDataDatasetsProvider(client=client, connection_details=connection_details)
+
+    facets = provider.get_facets("job_id", inputs=inputs, outputs=[])
+
+    # Redshift stores unquoted names in lowercase, matching a successful lookup
+    assert [ds.name for ds in facets.inputs] == ["dev.sales.orders"]
+
+
+def test_redshift_failed_describe_keeps_quoted_part_case():
+    from openlineage.common.sql import parse
+
+    client = MagicMock()
+    client.describe_statement.return_value = read_file_json(CURRENT_DIR + "/statement_details.json")
+    client.describe_table.side_effect = RuntimeError("table not found")
+    inputs = parse('SELECT * FROM DEV."Sales".Orders', dialect="redshift").in_tables
+    connection_details = dict(
+        database=REDSHIFT_DATABASE,
+        db_user=REDSHIFT_DATABASE_USER,
+        cluster_identifier=CLUSTER_IDENTIFIER,
+        region=REGION_NAME,
+    )
+    provider = RedshiftDataDatasetsProvider(client=client, connection_details=connection_details)
+
+    facets = provider.get_facets("job_id", inputs=inputs, outputs=[])
+
+    assert [ds.name for ds in facets.inputs] == ["dev.Sales.orders"]
+
+
+def test_redshift_empty_column_list_unqualified_table_is_skipped():
+    client = MagicMock()
+    client.describe_statement.return_value = read_file_json(CURRENT_DIR + "/statement_details.json")
+    client.describe_table.side_effect = [
+        {"ColumnList": [], "TableName": "#tmp"},
+        read_file_json(CURRENT_DIR + "/table_details.json"),
+    ]
+    inputs = [DbTableMeta("#tmp"), DbTableMeta("dev.public.fruit")]
+    connection_details = dict(
+        database=REDSHIFT_DATABASE,
+        db_user=REDSHIFT_DATABASE_USER,
+        cluster_identifier=CLUSTER_IDENTIFIER,
+        region=REGION_NAME,
+    )
+    provider = RedshiftDataDatasetsProvider(client=client, connection_details=connection_details)
+
+    facets = provider.get_facets("job_id", inputs=inputs, outputs=[])
+
+    # No columns and no schema in the SQL: a temporary table from another
+    # session must not be reported, or unrelated jobs would look connected
+    assert [ds.name for ds in facets.inputs] == ["dev.public.fruit"]
