@@ -123,7 +123,7 @@ def _catalog_facet(
     props: dict[str, str] = {
         "businessName": dataset.name,
         "space": dataset.space,
-        "entitySet": dataset.entity_set,
+        "entitySet": dataset.entity_set_name,
         "accessModel": access_model,
         "supportsAnalyticalQueries": str(dataset.supports_analytical).lower(),
         "hasParameters": str(dataset.has_parameters).lower(),

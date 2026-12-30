@@ -189,9 +189,16 @@ class OdataClient:
         if resp is None:
             resp = self._metadata[url] = self._get(url, _XML)
         try:
-            return parse_edmx(resp.text, entity_type_name=dataset.entity_set_name)
+            return parse_edmx(
+                resp.text,
+                entity_type_name=dataset.entity_set_name,
+                # Analytical-only assets derive the entity set name from the asset
+                # id, which may not match the analytical service's naming. Its
+                # metadata describes that one asset, so a sole entity type is safe.
+                allow_single_entity_type_fallback=not dataset.relational_metadata_url,
+            )
         except (SyntaxError, ValueError) as exc:  # ParseError is a SyntaxError; defusedxml raises ValueError
-            raise _invalid_body(resp, f"invalid EDMX ({exc})") from exc
+            raise _invalid_body(resp, f"cannot read schema from EDMX ({exc})") from exc
 
     def get_row_count(self, dataset: Dataset) -> int:
         url = self._relational_entity_url(dataset)
@@ -222,4 +229,5 @@ class OdataClient:
                 "asset has no relational data URL (analytical-only asset)",
                 url=f"{dataset.space}/{dataset.asset_id}",
             )
-        return f"{dataset.relational_data_url.rstrip('/')}/{dataset.entity_set}"
+        service_root = httpx.URL(dataset.relational_data_url.rstrip("/") + "/")
+        return str(service_root.join(dataset.entity_set))

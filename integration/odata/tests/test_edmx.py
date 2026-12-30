@@ -78,3 +78,47 @@ def test_unknown_entity_type_raises_instead_of_using_first_type():
 def test_named_entity_type_with_no_entity_types_raises():
     with pytest.raises(ValueError, match="Suppliers"):
         parse_edmx("<edmx:Edmx xmlns:edmx='x'></edmx:Edmx>", entity_type_name="Suppliers")
+
+
+def test_namespace_distinguishes_same_named_types_and_labels():
+    xml = """<edmx:Edmx xmlns:edmx='x'><edmx:DataServices>
+    <Schema xmlns='y' Namespace='A' Alias='a'><EntityType Name='Order'>
+      <Property Name='ACol' Type='Edm.String'/></EntityType>
+      <Annotations Target='a.Order/ACol'><Annotation Term='Common.Label' String='A label'/></Annotations>
+    </Schema>
+    <Schema xmlns='y' Namespace='B'><EntityType Name='Order'>
+      <Property Name='BCol' Type='Edm.String'/></EntityType>
+      <EntityContainer Name='C'><EntitySet Name='Orders' EntityType='B.Order'/></EntityContainer>
+      <Annotations Target='B.Order/BCol'><Annotation Term='Common.Label' String='B label'/></Annotations>
+    </Schema></edmx:DataServices></edmx:Edmx>"""
+    schema = parse_edmx(xml, entity_type_name="Orders")
+    assert [(c.name, c.description) for c in schema.columns] == [("BCol", "B label")]
+
+
+def test_inherited_columns_and_keys_are_included():
+    xml = """<edmx:Edmx xmlns:edmx='x'><edmx:DataServices><Schema xmlns='y' Namespace='N'>
+    <EntityType Name='Base'><Key><PropertyRef Name='Id'/></Key>
+      <Property Name='Id' Type='Edm.Int64' Nullable='false'/>
+      <Property Name='Name' Type='Edm.String'/></EntityType>
+    <EntityType Name='Child' BaseType='N.Base'><Key><PropertyRef Name='SubId'/></Key>
+      <Property Name='SubId' Type='Edm.Int64'/><Property Name='Name' Type='Edm.String' Nullable='false'/>
+    </EntityType></Schema></edmx:DataServices></edmx:Edmx>"""
+    schema = parse_edmx(xml, entity_type_name="Child")
+    assert [(c.name, c.is_key, c.nullable) for c in schema.columns] == [
+        ("Id", True, False),
+        ("Name", False, False),
+        ("SubId", True, True),
+    ]
+
+
+def test_base_type_cycle_does_not_hang():
+    xml = """<edmx:Edmx xmlns:edmx='x'><edmx:DataServices><Schema xmlns='y' Namespace='N'>
+    <EntityType Name='A' BaseType='N.B'><Property Name='ACol' Type='Edm.String'/></EntityType>
+    <EntityType Name='B' BaseType='N.A'><Property Name='BCol' Type='Edm.String'/></EntityType>
+    </Schema></edmx:DataServices></edmx:Edmx>"""
+    assert [c.name for c in parse_edmx(xml, entity_type_name="A").columns] == ["BCol", "ACol"]
+
+
+def test_single_nonmatching_type_still_raises_without_fallback():
+    with pytest.raises(ValueError, match="Suppliers"):
+        parse_edmx(SAMPLE, entity_type_name="Suppliers", allow_single_entity_type_fallback=False)

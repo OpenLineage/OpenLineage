@@ -96,3 +96,9 @@ def test_row_count_only_produces_dq_facet():
     assert facets["dataQualityMetrics"]["rowCount"] == 0
     # None fields are omitted by the OpenLineage serializer.
     assert "lastUpdated" not in facets["dataQualityMetrics"]
+
+
+def test_catalog_entity_set_uses_metadata_name_not_url():
+    ds = Dataset(space="S", asset_id="Orders", name="Orders", entity_set="./Orders", entity_set_name="Orders")
+    facets, _ = _facets(DatasetMetadata(dataset=ds))
+    assert facets["catalog"]["catalogProperties"]["entitySet"] == "Orders"
