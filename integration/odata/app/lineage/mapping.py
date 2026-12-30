@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from openlineage.client.event_v2 import DatasetEvent, StaticDataset
 from openlineage.client.facet_v2 import catalog_dataset as catalog
@@ -123,7 +123,7 @@ def _catalog_facet(
     props: dict[str, str] = {
         "businessName": dataset.name,
         "space": dataset.space,
-        "entitySet": dataset.entity_set,
+        "entitySet": dataset.entity_set_name,
         "accessModel": access_model,
         "supportsAnalyticalQueries": str(dataset.supports_analytical).lower(),
         "hasParameters": str(dataset.has_parameters).lower(),
@@ -157,7 +157,7 @@ def _datasource_facet(
     )
 
 
-def _symlinks_facet(dataset: Dataset) -> symlinks.SymlinksDatasetFacet | None:
+def _symlinks_facet(dataset: Dataset, framework: str = DEFAULT_FRAMEWORK) -> symlinks.SymlinksDatasetFacet | None:
     """Alternate, resolvable coordinates for the same dataset.
 
     The OpenLineage dataset name (``<space>.<asset>`` under ``sap:datasphere://<tenant>``) is the
@@ -173,10 +173,19 @@ def _symlinks_facet(dataset: Dataset) -> symlinks.SymlinksDatasetFacet | None:
         parts = urlsplit(url)
         if not (parts.scheme and parts.netloc):
             continue
+        name = parts.path.strip("/")
+        if framework == "odata" and url == dataset.relational_data_url:
+            # In services mode the data URL is the service root, shared by every
+            # entity set in it, so resolve the entity set against it (the same
+            # join data requests use) to tell the datasets apart. Derive both
+            # namespace and name from the resolved URL, since an absolute
+            # entity set url may point at another host.
+            parts = urlsplit(urljoin(url.rstrip("/") + "/", dataset.entity_set))
+            name = parts.path.strip("/")
         identifiers.append(
             symlinks.Identifier(
                 namespace=f"{parts.scheme}://{parts.netloc}",
-                name=parts.path.strip("/"),
+                name=name,
                 type="TABLE",
             )
         )
@@ -206,7 +215,7 @@ def build_dataset_event(
         facets["documentation"] = doc_facet
     facets["catalog"] = _catalog_facet(meta.dataset, meta.space_label, framework)
     facets["dataSource"] = _datasource_facet(tenant_host, base_url, namespace_scheme)
-    symlinks_facet = _symlinks_facet(meta.dataset)
+    symlinks_facet = _symlinks_facet(meta.dataset, framework)
     if symlinks_facet is not None:
         facets["symlinks"] = symlinks_facet
     if meta.errors:

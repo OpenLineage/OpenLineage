@@ -123,6 +123,25 @@ def test_services_discovery_reads_service_document_and_fetches_metadata_once():
     assert calls[-1] == "/svc/Orders"
 
 
+def test_service_document_url_is_not_used_as_metadata_name():
+    # A service entry's url is for data requests; $metadata declares the name.
+    doc = {"value": [{"name": "Orders", "kind": "EntitySet", "url": "./Orders"}]}
+
+    def handler(request):
+        if request.url.path == "/svc":
+            return httpx.Response(200, json=doc)
+        if request.url.path == "/svc/$metadata":
+            return httpx.Response(200, text=METADATA)
+        if request.url.path == "/svc/Orders" and request.url.params.get("$count") == "true":
+            return httpx.Response(200, json={"@odata.count": 3, "value": []})
+        return httpx.Response(404)
+
+    client = _client(handler, ServiceDocumentDiscovery(BASE, [("SHOP", "/svc")]))
+    [ds] = client.list_datasets("SHOP")
+    assert [c.name for c in client.get_schema(ds).columns] == ["OrderID", "ModifiedAt"]
+    assert client.get_row_count(ds) == 3
+
+
 def test_services_mode_emits_odata_namespace_and_framework():
     [ds] = parse_service_document([{"name": "Orders"}], "SHOP", f"{BASE}/svc")
     discovery = ServiceDocumentDiscovery(BASE, [("SHOP", "/svc")])
@@ -181,3 +200,30 @@ def test_services_config(tmp_path):
 def test_invalid_services_config(tmp_path, discovery_yaml, match):
     with pytest.raises(ValidationError, match=match):
         _settings(tmp_path, discovery_yaml)
+
+
+def test_services_mode_symlinks_include_entity_set_name():
+    datasets = parse_service_document([{"name": "Orders"}, {"name": "Customers"}], "SHOP", f"{BASE}/svc")
+    names = []
+    for ds in datasets:
+        ev = build_dataset_event(DatasetMetadata(dataset=ds), tenant_host="h", producer="p", framework="odata")
+        ids = Serde.to_dict(ev)["dataset"]["facets"]["symlinks"]["identifiers"]
+        names.append(ids[0]["name"])
+    assert names == ["svc/Orders", "svc/Customers"]
+
+
+def test_services_mode_symlink_uses_absolute_entity_set_url():
+    [ds] = parse_service_document([{"name": "Orders", "url": "https://h/other/Orders"}], "SHOP", f"{BASE}/svc")
+    ev = build_dataset_event(DatasetMetadata(dataset=ds), tenant_host="h", producer="p", framework="odata")
+    ids = Serde.to_dict(ev)["dataset"]["facets"]["symlinks"]["identifiers"]
+    assert ids[0]["name"] == "other/Orders"
+
+
+def test_services_mode_symlink_namespace_follows_absolute_entity_set_url():
+    [ds] = parse_service_document(
+        [{"name": "Orders", "url": "https://other.example/other/Orders"}], "SHOP", f"{BASE}/svc"
+    )
+    ev = build_dataset_event(DatasetMetadata(dataset=ds), tenant_host="h", producer="p", framework="odata")
+    ids = Serde.to_dict(ev)["dataset"]["facets"]["symlinks"]["identifiers"]
+    assert ids[0]["namespace"] == "https://other.example"
+    assert ids[0]["name"] == "other/Orders"
