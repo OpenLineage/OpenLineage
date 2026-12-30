@@ -91,6 +91,26 @@ Run it under a process manager configured to restart it after an unexpected proc
 
 For container deployments using `async_http`, allow enough time for queued events to drain during graceful shutdown. For example, set `stop_grace_period: 60s` on the listener service in Docker Compose, and adjust it for your workload. A forced kill (SIGKILL) bypasses graceful draining and can lose events still held by the transport.
 
+### High-volume restart demo
+
+The paced demo flow in `examples/high_volume_flow.py` runs many task runs in small batches. Each task creates an input and output table Artifact using the `ol-dataset_input` and `ol-dataset_output` markers. The DuckDB URI and table names are lineage metadata; the demo does not require a DuckDB database.
+
+Configure the Prefect API and OpenLineage transport as described in [Basic Configuration](#basic-configuration). Keep the listener's event-ID cache on persistent storage as described in [Replay de-duplication](#replay-de-duplication), then start the listener in its own terminal:
+
+```sh
+python -m openlineage_prefect.prefect_adapter.listener
+```
+
+In another terminal, run the flow from the integration directory:
+
+```sh
+python examples/high_volume_flow.py --task-count 1000
+```
+
+The defaults use up to eight workers, submit at most 16 tasks per batch, pause briefly between batches, and give each task a short duration. This makes the flow long enough to restart the listener while it is running without releasing thousands of short tasks in a single burst. To exercise replay, restart only the listener during the flow run and keep it down for less than Prefect's 60-second replay window. Use a persistent cache path across that restart.
+
+The flow accepts `--batch-size` (maximum 16), `--batch-pause-seconds`, and `--task-duration-seconds` to adjust pacing. Start with the defaults and increase `--task-count` in stages. Keep the number of relevant Prefect events in the replay window below the cache's 10,000-ID capacity; each task can generate both a running and a terminal event. After the flow completes, verify the task events and their input/output Datasets in the configured OpenLineage backend. This demo exercises paced load and listener replay; it does not guarantee delivery if Prefect drops events during a burst or the listener is unavailable beyond the replay window.
+
 ## Known limitations
 
 The integration is experimental. Current limitations:
