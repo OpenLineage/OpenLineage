@@ -5,6 +5,9 @@
 
 package io.openlineage.client.utils;
 
+import java.util.Arrays;
+import java.util.Locale;
+
 public class SnowflakeUtils {
   public static final String SNOWFLAKE_NAMESPACE_PREFIX = "snowflake://";
 
@@ -25,10 +28,10 @@ public class SnowflakeUtils {
    * <p>2. Legacy account locator format:
    *
    * <ul>
-   *   <li>https://xy12345.snowflakecomputing.com → xy12345.us-west-1.aws (defaults added for AWS US
+   *   <li>https://xy12345.snowflakecomputing.com → xy12345.us-west-2.aws (defaults added for AWS US
    *       West Oregon)
-   *   <li>https://xy12345.us-east-1.snowflakecomputing.com → xy12345.us-east-1.aws (cloud defaults
-   *       to aws)
+   *   <li>https://xy12345.us-east-1.snowflakecomputing.com → xy12345.us-east-1.aws (cloud derived
+   *       from the region)
    *   <li>https://xy12345.us-east-2.aws.snowflakecomputing.com → xy12345.us-east-2.aws
    *   <li>https://xy12345.east-us-2.azure.snowflakecomputing.com → xy12345.east-us-2.azure
    * </ul>
@@ -48,20 +51,34 @@ public class SnowflakeUtils {
     String url = sfFullURL;
 
     // Remove protocol if present
-    if (url.startsWith("https://")) {
+    String lowerUrl = url.toLowerCase(Locale.ROOT);
+    if (lowerUrl.startsWith("https://")) {
       url = url.substring(8);
-    } else if (url.startsWith("http://")) {
+    } else if (lowerUrl.startsWith("http://")) {
       url = url.substring(7);
     }
 
-    // Remove snowflakecomputing.com domain if present
-    int domainIndex = url.indexOf(".snowflakecomputing.com");
+    // Remove the snowflakecomputing domain if present (.com, .cn, ...), and the
+    // privatelink marker that can precede it. Host names are case-insensitive,
+    // so match case-insensitively. This mirrors fix_account_name in the
+    // Python integration-common provider.
+    int domainIndex = url.toLowerCase(Locale.ROOT).indexOf(".snowflakecomputing.");
     if (domainIndex > 0) {
       url = url.substring(0, domainIndex);
     }
+    if (url.toLowerCase(Locale.ROOT).endsWith(".privatelink")) {
+      url = url.substring(0, url.length() - ".privatelink".length());
+    }
 
-    // Split by dots to analyze the structure
     String[] parts = url.split("\\.");
+
+    // Collapse a repeated region.cloud, which Airflow produces when it
+    // appends the connection's region to an account that already has one.
+    while (parts.length >= 5
+        && parts[parts.length - 2].equalsIgnoreCase(parts[parts.length - 4])
+        && parts[parts.length - 1].equalsIgnoreCase(parts[parts.length - 3])) {
+      parts = Arrays.copyOf(parts, parts.length - 2);
+    }
 
     // First part is the account identifier (either orgname-accountname or account_locator)
     String accountPart = parts[0];
@@ -79,14 +96,34 @@ public class SnowflakeUtils {
     // Account locator format - need to include region and cloud
     if (parts.length == 1) {
       // Just account locator, add default region and cloud (AWS US West Oregon)
-      return accountPart + ".us-west-1.aws";
+      return accountPart + ".us-west-2.aws";
     } else if (parts.length == 2) {
-      // account_locator.region, add default cloud (aws)
-      return accountPart + "." + parts[1] + ".aws";
+      // account_locator.region, derive the cloud from the region
+      return accountPart + "." + parts[1] + "." + cloudForRegion(parts[1]);
+    } else if (parts.length == 3
+        && (parts[1].equalsIgnoreCase("fhplus") || parts[1].equalsIgnoreCase("dod"))) {
+      // account_locator.compliance.region (SnowGov), derive the cloud
+      return String.join(".", parts) + "." + cloudForRegion(parts[2]);
     } else {
-      // Full format: account_locator.region.cloud
-      return url;
+      // Full format: account_locator.region.cloud, or with a compliance segment
+      return String.join(".", parts);
     }
+  }
+
+  /**
+   * Derives the cloud from a Snowflake region ID. AWS region IDs start with two letters and a
+   * hyphen and end in {@code -<digit>} (or {@code -<digit>-gov}), Google Cloud ones end in a letter
+   * followed by digits, and the rest are Azure.
+   */
+  private static String cloudForRegion(String region) {
+    String lowerRegion = region.toLowerCase(Locale.ROOT);
+    if (lowerRegion.matches("[a-z]{2}-.*-\\d+(-gov)?")) {
+      return "aws";
+    }
+    if (lowerRegion.matches(".*[a-z]\\d+")) {
+      return "gcp";
+    }
+    return "azure";
   }
 
   /**

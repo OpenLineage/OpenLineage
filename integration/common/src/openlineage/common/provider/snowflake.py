@@ -1,7 +1,23 @@
 # Copyright 2018-2026 contributors to the OpenLineage project
 # SPDX-License-Identifier: Apache-2.0
 
+import re
 from urllib.parse import quote, urlparse, urlunparse
+
+
+def _cloud_for_region(region: str) -> str:
+    """Derive the cloud from a Snowflake region ID.
+
+    AWS region IDs start with two letters and a hyphen and end in
+    ``-<digit>`` (or ``-<digit>-gov``), Google Cloud ones end in a
+    letter followed by digits, and the rest are Azure.
+    """
+    region = region.lower()
+    if re.fullmatch(r"[a-z]{2}-.*-\d+(?:-gov)?", region):
+        return "aws"
+    if re.search(r"[a-z]\d+$", region):
+        return "gcp"
+    return "azure"
 
 
 def fix_account_name(name: str) -> str:
@@ -15,44 +31,53 @@ def fix_account_name(name: str) -> str:
 
     2. Account locator format (legacy): accountlocator[.region[.cloud]]
        - Examples:
-         - xy12345 → xy12345.us-west-1.aws (AWS US West Oregon default)
-         - xy12345.us-east-1 → xy12345.us-east-1.aws (aws default)
+         - xy12345 → xy12345.us-west-2.aws (AWS US West Oregon default)
+         - xy12345.us-east-1 → xy12345.us-east-1.aws (cloud derived from region)
          - xy12345.us-east-2.aws → xy12345.us-east-2.aws
          - xy12345.east-us-2.azure → xy12345.east-us-2.azure
        Account locators can contain hyphens. A trailing
-       .snowflakecomputing.com domain and .privatelink marker are stripped.
+       .snowflakecomputing.<any ending> domain and .privatelink marker
+       are stripped; private link hosts carry no cloud, so it is
+       derived from the region. This mirrors SnowflakeUtils in the
+       Java client.
     """
-    # Remove snowflakecomputing.com domain if present, and the
-    # privatelink marker that can precede it. Host names are
-    # case-insensitive, so match the suffixes case-insensitively.
-    for suffix in (".snowflakecomputing.com", ".privatelink"):
-        if name.lower().endswith(suffix):
-            name = name[: -len(suffix)]
+    # Remove the snowflakecomputing domain if present (.com, .cn, ...),
+    # and the privatelink marker that can precede it. Host names are
+    # case-insensitive, so match case-insensitively.
+    domain_index = name.lower().find(".snowflakecomputing.")
+    if domain_index > 0:
+        name = name[:domain_index]
+    if name.lower().endswith(".privatelink"):
+        name = name[: -len(".privatelink")]
 
-    # Split by dots to analyze the structure
     parts = name.split(".")
 
-    # First part is the account identifier
+    # Collapse a repeated region.cloud, which Airflow produces when it
+    # appends the connection's region to an account that already has one.
+    while len(parts) >= 5 and [part.lower() for part in parts[-2:]] == [
+        part.lower() for part in parts[-4:-2]
+    ]:
+        parts = parts[:-2]
+
     account_part = parts[0]
 
-    # Check if it's organization-account format (contains hyphen)
     # Organization-account format never has region/cloud info, so a
     # hyphenated name with dots is a legacy account locator, which can
     # also contain hyphens
     if "-" in account_part and len(parts) == 1:
-        # Organization-account format - return as-is
         return account_part
 
-    # Account locator format - need to include region and cloud
     if len(parts) == 1:
         # Just account locator, add default region and cloud (AWS US West Oregon)
-        return f"{account_part}.us-west-1.aws"
-    elif len(parts) == 2:
-        # account_locator.region, add default cloud (aws)
-        return f"{account_part}.{parts[1]}.aws"
-    else:
-        # Full format: account_locator.region.cloud
-        return name
+        return f"{account_part}.us-west-2.aws"
+    if len(parts) == 2:
+        # account_locator.region, derive the cloud from the region
+        return f"{account_part}.{parts[1]}.{_cloud_for_region(parts[1])}"
+    if len(parts) == 3 and parts[1].lower() in ("fhplus", "dod"):
+        # account_locator.compliance.region (SnowGov), derive the cloud
+        return f"{'.'.join(parts)}.{_cloud_for_region(parts[2])}"
+    # Full format: account_locator.region.cloud, or with a compliance segment
+    return ".".join(parts)
 
 
 def fix_snowflake_sqlalchemy_uri(uri: str) -> str:
@@ -61,8 +86,8 @@ def fix_snowflake_sqlalchemy_uri(uri: str) -> str:
     We want to canonicalize account identifier. It can have two forms:
     - newer, in form of <organization>-<id>. In this case we want to do nothing.
     - older, composed of <id>-<region>-<cloud> where region and cloud can be
-      optional in some cases.If <cloud> is omitted, it's AWS.
-      If region and cloud are omitted, it's AWS us-west-1
+      optional in some cases. If <cloud> is omitted, it is derived from the region.
+      If region and cloud are omitted, it's AWS us-west-2
     """
 
     try:
