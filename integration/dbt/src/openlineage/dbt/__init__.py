@@ -37,6 +37,7 @@ from openlineage.common.provider.dbt.utils import (
     get_dbt_env_var,
     get_dbt_project_dir,
     get_parent_run_metadata,
+    has_dbt_help,
     is_freshness_command,
     is_truthy,
 )
@@ -164,7 +165,6 @@ def main():
     logger.info("Running OpenLineage dbt wrapper version %s", __version__)
 
     args = sys.argv[1:]
-    target = parse_single_arg(args, ["-t", "--target"])
     model_selector = parse_single_arg(args, ["--selector"])
     target_path = parse_single_arg(args, ["--target-path"])
     openlineage_job_name = parse_single_arg(args, [OPENLINEAGE_DBT_JOB_NAME_OPTION])
@@ -184,6 +184,11 @@ def main():
 
     # `send-events` re-emits the last run's artifacts without running dbt.
     send_events = args[:1] == ["send-events"] or args[1:2] == ["send-events"]
+    if send_events and has_dbt_help(args):
+        sys.stdout.write(
+            "Usage: dbt-ol send-events [OPTIONS]\nSend events from the last run without running dbt.\n"
+        )
+        return 0
     if not send_events:
         dbt_command_line = ["dbt", *remove_command_line_option(args, CONSUME_STRUCTURED_LOGS_COMMAND_OPTION)]
         if get_dbt_command(dbt_command_line) not in HANDLED_COMMANDS:
@@ -191,7 +196,12 @@ def main():
             logger.info("This dbt command produces no lineage; running it without OpenLineage events")
             return run_dbt_untouched(dbt_command_line, logger)
     engine = detect_dbt_engine() if not send_events else (1, None)
-    profile_name = parse_single_arg(args, ["--profile"], default=get_dbt_env_var("PROFILE", engine))
+    target = parse_single_arg(
+        args, ["-t", "--target"], default=get_dbt_env_var("TARGET", engine, since=(1, 8))
+    )
+    profile_name = parse_single_arg(
+        args, ["--profile"], default=get_dbt_env_var("PROFILE", engine, since=(1, 8))
+    )
     project_dir = get_dbt_project_dir(args, engine=engine)
     if not send_events:
         dbt_major_version, dbt_version = engine
@@ -215,6 +225,7 @@ def main():
     if consume_structured_logs_option:
         return consume_structured_logs(
             args=args,
+            dbt_engine=engine,
             target=target,
             target_path=target_path,
             project_dir=project_dir,
@@ -226,6 +237,7 @@ def main():
     else:
         return consume_local_artifacts(
             args=args,
+            dbt_engine=engine,
             target=target,
             target_path=target_path,
             project_dir=project_dir,
@@ -245,6 +257,7 @@ def consume_structured_logs(
     model_selector: str | None,
     models: list[str],
     openlineage_job_name: str | None = None,
+    dbt_engine: tuple[int, str | None] = (1, None),
 ):
     """Run dbt and emit live lineage from structured logs for the selected project."""
     logger = logging.getLogger("openlineage.dbt")
@@ -257,6 +270,7 @@ def consume_structured_logs(
     if not dbt_command_line or dbt_command_line[0] != "dbt":
         dbt_command_line = ["dbt"] + dbt_command_line
     processor = DbtStructuredLogsProcessor(
+        dbt_engine=dbt_engine,
         project_dir=project_dir,
         dbt_command_line=dbt_command_line,
         producer=PRODUCER,
@@ -374,6 +388,7 @@ def consume_local_artifacts(
     model_selector: str | None,
     models: list[str],
     openlineage_job_name: str | None = None,
+    dbt_engine: tuple[int, str | None] = (1, None),
 ):
     """Emit saved artifact lineage, running dbt first unless send-events was requested."""
     logger = logging.getLogger("openlineage.dbt")
@@ -387,6 +402,7 @@ def consume_local_artifacts(
 
     dbt_command_line = ["dbt", *args]
     processor = DbtLocalArtifactProcessor(
+        dbt_engine=dbt_engine,
         producer=PRODUCER,
         target=target,
         target_path=target_path,

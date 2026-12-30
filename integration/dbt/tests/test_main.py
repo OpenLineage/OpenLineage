@@ -159,6 +159,7 @@ def test_consume_structured_logs(command_line, os_envs, function_kwargs, monkeyp
     ]
 
     mockDbtStructuredLogsProcessor.assert_called_once_with(
+        dbt_engine=(1, None),
         project_dir=function_kwargs["project_dir"],
         dbt_command_line=expected_dbt_command,
         producer=PRODUCER,
@@ -611,16 +612,28 @@ def test_skip_parse_flag_is_removed_on_dbt_core_v1(monkeypatch):
     assert consume_local_artifacts.call_args.kwargs["args"] == ["run"]
 
 
-@pytest.mark.parametrize("args", [[], ["-qtprod"]])
+@pytest.mark.parametrize(
+    "args", [["send-events"], ["-qtprod", "send-events"], ["send-events", "--log-path", "-h"]]
+)
 def test_send_events_does_not_detect_the_engine(args, monkeypatch):
     monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", mock.MagicMock(side_effect=AssertionError))
     consume_local_artifacts = mock.MagicMock(return_value=0)
     monkeypatch.setattr("openlineage.dbt.consume_local_artifacts", consume_local_artifacts)
-    monkeypatch.setattr("sys.argv", ["dbt-ol", *args, "send-events"])
+    monkeypatch.setattr("sys.argv", ["dbt-ol", *args])
 
     main()
 
     assert consume_local_artifacts.called
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_send_events_help_does_not_replay(flag, monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["dbt-ol", "send-events", flag])
+    for name in ("detect_dbt_engine", "get_dbt_project_dir", "consume_local_artifacts"):
+        monkeypatch.setattr(f"openlineage.dbt.{name}", mock.MagicMock(side_effect=AssertionError))
+
+    assert main() == 0
+    assert "Usage: dbt-ol send-events" in capsys.readouterr().out
 
 
 def _consume_otel(args, project_dir):
@@ -638,6 +651,9 @@ def _consume_otel(args, project_dir):
 @pytest.mark.parametrize(
     "engine, engine_profile, args, expected",
     [
+        ((1, "1.7.20"), None, [], None),
+        ((1, "1.7.20"), "engine", ["--profile", "cli"], "cli"),
+        ((1, "1.8.0"), "engine", [], "legacy"),
         ((1, "1.10.23"), "engine", [], "legacy"),
         ((1, "1.11.0"), None, [], "legacy"),
         ((1, "1.11.0"), "engine", [], "engine"),
@@ -778,6 +794,29 @@ def test_main_passes_environment_project_to_each_mode(monkeypatch, tmp_path, mod
     monkeypatch.setattr("sys.argv", args)
     assert main() == 0
     assert handler.call_args.kwargs["project_dir"] == str(project)
+
+
+@pytest.mark.parametrize(
+    "engine, args, handler, expected",
+    [
+        ((1, "1.7.20"), [], "consume_local_artifacts", None),
+        ((1, "1.8.0"), [], "consume_local_artifacts", "legacy"),
+        ((1, "1.11.0"), [], "consume_local_artifacts", "engine"),
+        ((1, "1.11.0"), ["--consume-structured-logs"], "consume_structured_logs", "engine"),
+        ((2, None), [], "consume_otel", "engine"),
+        ((1, "1.11.0"), ["-t", "cli"], "consume_local_artifacts", "cli"),
+    ],
+)
+def test_target_from_environment(engine, args, handler, expected, monkeypatch):
+    monkeypatch.setattr("openlineage.dbt.detect_dbt_engine", lambda: engine)
+    monkeypatch.setenv("DBT_TARGET", "legacy")
+    monkeypatch.setenv("DBT_ENGINE_TARGET", "engine")
+    monkeypatch.setattr("sys.argv", ["dbt-ol", "run", *args])
+    consume = mock.MagicMock()
+    monkeypatch.setattr(f"openlineage.dbt.{handler}", consume)
+
+    main()
+    assert consume.call_args.kwargs["target"] == expected
 
 
 @pytest.mark.parametrize("command", ["run", "send-events"])

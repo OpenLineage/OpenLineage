@@ -88,31 +88,41 @@ _DBT_VALUE_OPTIONS = frozenset(
 )
 
 
+def has_dbt_help(args: list[str]) -> bool:
+    """Help may follow a command, but in `--log-path -h` it names a directory."""
+    tokens = iter(args)
+    for token in tokens:
+        if token in _DBT_VALUE_OPTIONS:
+            next(tokens, None)
+        elif token in ("-h", "--help"):
+            return True
+    return False
+
+
 def get_dbt_command(dbt_command_line: list[str]) -> str | None:
     """The dbt subcommand when dbt-ol handles it, else None.
 
     Skip known option values so `dbt --target freshness run` runs `run`. For other options, a
     following subcommand is taken as the command because boolean flags like `--debug` take no value.
     """
-    command = None
+    if has_dbt_help(dbt_command_line[1:]):
+        return None
     previous = None
     for index, token in enumerate(dbt_command_line[1:], start=1):
-        # Help can follow the command, but in `--log-path -h run` it names a directory.
         if previous in _DBT_VALUE_OPTIONS:
             previous = None
             continue
-        if token in ("-h", "--help"):
-            return None
         is_option_value = (
             previous is not None
             and previous.startswith("-")
             and "=" not in previous
             and token not in _DBT_COMMANDS
         )
-        if command is None and not token.startswith("-") and not is_option_value:
+        if not token.startswith("-") and not is_option_value:
             command = " ".join(dbt_command_line[index : index + 2]) if token == "source" else token
+            return command if command in HANDLED_COMMANDS else None
         previous = token
-    return command if command in HANDLED_COMMANDS else None
+    return None
 
 
 def is_freshness_command(dbt_command_line: list[str]) -> bool:
@@ -190,14 +200,19 @@ def generate_run_event(
     )
 
 
-def get_dbt_env_var(name: str, engine: tuple[int, str | None]) -> str | None:
-    """Core 1.11 introduced DBT_ENGINE_* variables, which take precedence over DBT_*."""
+def get_dbt_env_var(
+    name: str, engine: tuple[int, str | None], *, since: tuple[int, int] | None = None
+) -> str | None:
+    """Read an option supported by this dbt version, preferring DBT_ENGINE_* from Core 1.11."""
+    major, version = engine
+    match = re.match(r"(\d+)\.(\d+)", version or "")
+    release = (int(match[1]), int(match[2])) if match else None
+    if since and release and release < since:
+        return None
     legacy = os.getenv(f"DBT_{name}")
     prefixed = os.getenv(f"DBT_ENGINE_{name}")
     if prefixed:
-        major, version = engine
-        match = re.match(r"(\d+)\.(\d+)", version or "")
-        if major >= 2 or (match and tuple(map(int, match.groups())) >= (1, 11)):
+        if major >= 2 or (release and release >= (1, 11)):
             return prefixed
         if version is None and not legacy:
             # Artifact replay can run without a dbt executable.
@@ -222,13 +237,13 @@ def get_dbt_project_dir(command: list[str], engine: tuple[int, str | None] = (1,
     return str(cwd)
 
 
-def get_dbt_profiles_dir(command: list[str]) -> str:
+def get_dbt_profiles_dir(command: list[str], engine: tuple[int, str | None] = (1, None)) -> str:
     """
     Based on https://docs.getdbt.com/docs/core/connect-data-platform/connection-profiles#advanced-customizing-a-profile-directory
     Gets the profiles directory
     """
     from_command = parse_single_arg(command, ["--profiles-dir"])
-    from_env_var = os.getenv("DBT_PROFILES_DIR")
+    from_env_var = get_dbt_env_var("PROFILES_DIR", engine)
     default_dir = os.path.expanduser("~/.dbt/")
     # dbt only falls back to the working directory when it actually holds a
     # profiles.yml, otherwise it uses default_dir.
