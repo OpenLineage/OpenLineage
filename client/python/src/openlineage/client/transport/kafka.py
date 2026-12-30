@@ -46,6 +46,7 @@ class KafkaConfig(Config):
 
     @classmethod
     def from_dict(cls: type[_T], params: dict[str, Any]) -> _T:
+        params = dict(params)
         # alias message_key to messageKey
         message_key = params.pop("message_key", None)
         if message_key is not None and params.get("messageKey") is None:

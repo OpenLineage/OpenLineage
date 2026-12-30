@@ -652,3 +652,21 @@ def test_kafka_transport_raises_when_setup_does_not_set_producer(run_event: RunE
 
     with pytest.raises(RuntimeError, match="did not set up a Kafka producer"):
         transport.emit(run_event)
+
+
+def test_kafka_config_from_dict_does_not_mutate_params() -> None:
+    params = {
+        "type": "kafka",
+        "topic": "my_topic",
+        "message_key": "some-value",
+        "config": {"bootstrap.servers": "localhost:9092"},
+    }
+    config = KafkaConfig.from_dict(params)
+
+    assert config.messageKey == "some-value"
+    assert params == {
+        "type": "kafka",
+        "topic": "my_topic",
+        "message_key": "some-value",
+        "config": {"bootstrap.servers": "localhost:9092"},
+    }

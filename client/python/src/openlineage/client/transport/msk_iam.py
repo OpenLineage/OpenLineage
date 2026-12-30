@@ -92,13 +92,12 @@ class MSKIAMTransport(KafkaTransport):
                     )
                     log.exception(except_message)
                     raise ValueError(except_message)
-            config.update(
-                {
-                    "security.protocol": "SASL_SSL",
-                    "sasl.mechanism": "OAUTHBEARER",
-                    "oauth_cb": functools.partial(_oauth_cb, self.msk_config),
-                }
-            )
+            config = {
+                **config,
+                "security.protocol": "SASL_SSL",
+                "sasl.mechanism": "OAUTHBEARER",
+                "oauth_cb": functools.partial(_oauth_cb, self.msk_config),
+            }
             super()._setup_producer(config)
         except ModuleNotFoundError:
             log.exception(

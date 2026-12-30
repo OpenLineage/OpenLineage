@@ -48,6 +48,8 @@ class DefaultTransportFactory(TransportFactory):
         return ConsoleTransport(ConsoleConfig())
 
     def _create_transport(self, config: dict[str, str]) -> Transport:
+        # Shallow on purpose: values can be objects that cannot be copied, such as Kafka callbacks.
+        config = dict(config)
         try:
             transport_type = config["type"]
         except IndexError:
