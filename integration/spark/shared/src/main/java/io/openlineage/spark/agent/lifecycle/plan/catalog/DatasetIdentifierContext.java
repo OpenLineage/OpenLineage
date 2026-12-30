@@ -20,8 +20,8 @@ import org.apache.spark.sql.connector.catalog.TableCatalog;
  * Parameters describing a V2 catalog table lookup (identity, version, or isolated table load).
  *
  * <p>When {@link #table} is present (for example from {@code DataSourceV2Relation.table()}),
- * handlers can read immutable metadata such as table location or START snapshot versions directly
- * without issuing another catalog lookup.
+ * handlers can read immutable metadata such as table location, and the snapshot version the table
+ * instance currently holds, directly without issuing another catalog lookup.
  */
 @Value
 @Builder(toBuilder = true)

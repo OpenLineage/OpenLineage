@@ -14,14 +14,11 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
 import io.openlineage.client.OpenLineage;
-import io.openlineage.client.dataset.DatasetCompositeFacetsBuilder;
 import io.openlineage.spark.agent.util.DatasetVersionUtils;
 import io.openlineage.spark.api.DatasetFactory;
 import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark3.agent.utils.DataSourceV2RelationDatasetExtractor;
-import io.openlineage.spark3.agent.utils.DatasetVersionDatasetFacetUtils;
 import java.util.List;
-import java.util.Optional;
 import org.apache.spark.scheduler.SparkListenerJobEnd;
 import org.apache.spark.scheduler.SparkListenerJobStart;
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
@@ -63,29 +60,19 @@ class DataSourceV2RelationInputDatasetOnEndBuilderTest {
   void testIsApplied() {
     DataSourceV2Relation relation = mock(DataSourceV2Relation.class);
 
-    DatasetCompositeFacetsBuilder datasetFacetsBuilder = mock(DatasetCompositeFacetsBuilder.class);
     List<OpenLineage.InputDataset> datasets = mock(List.class);
-
-    when(factory.createCompositeFacetBuilder()).thenReturn(datasetFacetsBuilder);
 
     try (MockedStatic planUtils3MockedStatic =
         mockStatic(DataSourceV2RelationDatasetExtractor.class)) {
-      try (MockedStatic facetUtilsMockedStatic =
-          mockStatic(DatasetVersionDatasetFacetUtils.class)) {
-        try (MockedStatic versionUtilsMockedStatic = mockStatic(DatasetVersionUtils.class)) {
-          when(DataSourceV2RelationDatasetExtractor.extractIncludingVersionFacet(
-                  factory, context, relation, datasetFacetsBuilder))
-              .thenReturn(datasets);
+      try (MockedStatic versionUtilsMockedStatic = mockStatic(DatasetVersionUtils.class)) {
+        when(DataSourceV2RelationDatasetExtractor.extractIncludingLoadedVersionFacet(
+                factory, context, relation))
+            .thenReturn(datasets);
 
-          when(DatasetVersionDatasetFacetUtils.extractVersionFromDataSourceV2Relation(
-                  context, relation))
-              .thenReturn(Optional.of("v2"));
+        Assertions.assertEquals(datasets, builder.apply(relation));
 
-          Assertions.assertEquals(datasets, builder.apply(relation));
-
-          versionUtilsMockedStatic.verify(
-              () -> DatasetVersionUtils.buildVersionFacets(any(), any(), any()), times(0));
-        }
+        versionUtilsMockedStatic.verify(
+            () -> DatasetVersionUtils.buildVersionFacets(any(), any(), any()), times(0));
       }
     }
   }
