@@ -36,7 +36,7 @@ impl Visit for With {
             context.push_frame();
             cte.query.visit(context)?;
             if let Some(frame) = context.pop_frame() {
-                let table = context.table_meta(vec![cte.alias.name.clone()]);
+                let table = context.cte_table(cte.alias.name.clone());
                 context.collect_with_table(frame, table, true);
             }
             let is_dml = matches!(
@@ -63,12 +63,10 @@ impl Visit for TableFactor {
                 // as defined, which may differ in case (`orders` for CTE
                 // `Orders` in Snowflake).
                 let cte = context.cte_named_by(&effective_idents);
-                let idents = match &cte {
-                    Some(cte) => vec![cte.clone()],
-                    None => effective_idents.clone(),
+                let table = match &cte {
+                    Some(cte) => context.cte_table(cte.clone()),
+                    None => context.table_meta(effective_idents.clone()),
                 };
-
-                let table = context.table_meta(idents);
                 if let Some(alias) = alias {
                     context.add_table_alias(table.clone(), alias.name.clone());
                 }
@@ -89,12 +87,31 @@ impl Visit for TableFactor {
                 Ok(())
             }
             TableFactor::Pivot { table, alias, .. } | TableFactor::Unpivot { table, alias, .. } => {
+                if let (
+                    Some(pivot_alias),
+                    TableFactor::Derived {
+                        subquery,
+                        alias: None,
+                        ..
+                    },
+                ) = (alias, table.as_ref())
+                {
+                    context.push_frame();
+                    let result = subquery.visit(context);
+                    let frame = context.pop_frame().unwrap();
+                    result?;
+                    let pivot_table = context.bare_table(pivot_alias.name.clone());
+                    let names_a_cte = context
+                        .cte_named_by(std::slice::from_ref(&pivot_alias.name))
+                        .is_some();
+                    context.collect_with_table(frame, pivot_table, names_a_cte);
+                    return Ok(());
+                }
                 table.visit(context)?;
                 if let (Some(alias), Some(ident)) =
                     (alias, get_table_name_from_table_factor(table, context))
                 {
-                    let resolved = context.resolve_cte_reference(ident);
-                    let meta = context.table_meta(resolved);
+                    let meta = context.relation_table(ident);
                     context.add_table_alias(meta, alias.name.clone());
                 }
                 Ok(())
@@ -110,7 +127,7 @@ impl Visit for TableFactor {
                 let frame = context.pop_frame().unwrap();
 
                 if let Some(alias) = alias {
-                    let table = context.table_meta(vec![alias.name.clone()]);
+                    let table = context.bare_table(alias.name.clone());
                     let names_a_cte = context
                         .cte_named_by(std::slice::from_ref(&alias.name))
                         .is_some();
@@ -129,7 +146,10 @@ impl Visit for TableFactor {
             }
             TableFactor::NestedJoin {
                 table_with_joins, ..
-            } => table_with_joins.visit(context),
+            } => {
+                let mut seen = Vec::new();
+                visit_table_with_joins_in_from(table_with_joins, context, &mut seen)
+            }
             TableFactor::UNNEST { array_exprs, .. } => {
                 // https://cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unnest_operator
                 // BigQuery's `UNNEST(...)` is a row generator over an array expression, not a
@@ -202,7 +222,7 @@ impl Visit for Expr {
             Expr::Identifier(id) => {
                 if let Some(column_ctx) = context.column_context() {
                     let descendant = column_ctx.name.clone();
-                    context.add_column_ancestors(
+                    context.add_resolved_column_ancestors(
                         ColumnMeta::new(descendant, None),
                         vec![ColumnMeta::new(
                             id.value.clone(),
@@ -215,11 +235,18 @@ impl Visit for Expr {
                 if let Some(column_ctx) = context.column_context() {
                     let descendant = column_ctx.name.clone();
                     let (ancestor_ident, qualifier) = ids.split_last().unwrap();
-                    let table = context.resolve_column_qualifier(qualifier.to_vec());
-                    context.add_column_ancestors(
-                        ColumnMeta::new(descendant, None),
-                        vec![ColumnMeta::new(ancestor_ident.value.clone(), Some(table))],
-                    );
+                    let (table, resolved) = context.resolve_column_qualifier(qualifier.to_vec());
+                    let column = ColumnMeta::new(descendant, None);
+                    let ancestors =
+                        vec![ColumnMeta::new(ancestor_ident.value.clone(), Some(table))];
+                    // A table resolved through a FROM binding, alias, CTE, or
+                    // multi-part qualifier is final and bypasses this SELECT's
+                    // alias table.
+                    if resolved {
+                        context.add_resolved_column_ancestors(column, ancestors);
+                    } else {
+                        context.add_column_ancestors(column, ancestors);
+                    }
                 }
             }
             Expr::Function(func) => func.visit(context)?,
@@ -481,58 +508,6 @@ impl Visit for WindowSpec {
     }
 }
 
-impl Visit for Join {
-    fn visit(&self, context: &mut Context) -> Result<()> {
-        self.relation.visit(context)?;
-
-        let constraint = match &self.join_operator {
-            JoinOperator::Join(constraint)
-            | JoinOperator::Inner(constraint)
-            | JoinOperator::Left(constraint)
-            | JoinOperator::LeftOuter(constraint)
-            | JoinOperator::Right(constraint)
-            | JoinOperator::RightOuter(constraint)
-            | JoinOperator::FullOuter(constraint)
-            | JoinOperator::CrossJoin(constraint)
-            | JoinOperator::Semi(constraint)
-            | JoinOperator::LeftSemi(constraint)
-            | JoinOperator::RightSemi(constraint)
-            | JoinOperator::Anti(constraint)
-            | JoinOperator::LeftAnti(constraint)
-            | JoinOperator::RightAnti(constraint)
-            | JoinOperator::StraightJoin(constraint) => constraint,
-            JoinOperator::AsOf {
-                match_condition,
-                constraint,
-            } => {
-                match_condition.visit(context)?;
-                constraint
-            }
-            JoinOperator::CrossApply
-            | JoinOperator::OuterApply
-            | JoinOperator::ArrayJoin
-            | JoinOperator::LeftArrayJoin
-            | JoinOperator::InnerArrayJoin => return Ok(()),
-        };
-
-        if let JoinConstraint::On(expr) = constraint {
-            expr.visit(context)?;
-        }
-
-        Ok(())
-    }
-}
-
-impl Visit for TableWithJoins {
-    fn visit(&self, context: &mut Context) -> Result<()> {
-        self.relation.visit(context)?;
-        for join in &self.joins {
-            join.visit(context)?;
-        }
-        Ok(())
-    }
-}
-
 fn table_with_joins_relations(table: &TableWithJoins) -> impl Iterator<Item = &TableFactor> {
     std::iter::once(&table.relation).chain(table.joins.iter().map(|join| &join.relation))
 }
@@ -542,24 +517,19 @@ impl Visit for Select {
         // If we're selecting from a single table, that table becomes the default
         if let [t] = self.from.as_slice() {
             if let Some(ident) = get_table_name_from_table_factor(&t.relation, context) {
-                let resolved = context.resolve_cte_reference(ident);
-                let table = context.table_meta(resolved);
+                let table = context.relation_table(ident);
                 context.set_table_context(Some(table));
             }
+        } else if !self.from.is_empty() {
+            context.set_table_context(None);
         }
 
-        // The names this SELECT's FROM clause introduces, in scope until the
-        // end of the SELECT, even when visiting it fails. A nested query
-        // opens its own scope, so it never binds to these.
-        let mut names = Vec::new();
-        for relation in self.from.iter().flat_map(table_with_joins_relations) {
-            collect_correlation_names(relation, context, &mut names);
-        }
-        let tables_frame = context.with_correlation_names(names, |context| {
-            let tables_frame = visit_from(&self.from, context)?;
-            visit_select_clauses(self, context)?;
-            Ok(tables_frame)
-        })?;
+        // Visit FROM incrementally so non-LATERAL derived tables do not see
+        // their own alias or siblings, LATERAL/APPLY items see only preceding
+        // items, JOIN ... ON predicates see preceding items plus the joined
+        // relation, and SELECT clauses see the full FROM set.
+        let (tables_frame, names) = visit_from(&self.from, context)?;
+        context.with_correlation_names(names, |context| visit_select_clauses(self, context))?;
 
         if let Some(into) = &self.into {
             // MySQL SELECT INTO assigns variables rather than creating tables.
@@ -587,52 +557,210 @@ impl Visit for Select {
     }
 }
 
-/// Visits the FROM items of a SELECT and returns the frame holding their
-/// tables.
-fn visit_from(from: &[TableWithJoins], context: &mut Context) -> Result<ContextFrame> {
-    fn visit_item(item: &impl Visit, context: &mut Context) -> Result<()> {
+/// Visits the FROM items of a SELECT incrementally and returns the frame
+/// holding their tables along with the full set of correlation names.
+fn visit_from(
+    from: &[TableWithJoins],
+    context: &mut Context,
+) -> Result<(ContextFrame, Vec<(Ident, DbTableMeta)>)> {
+    let mut seen = Vec::new();
+    context.push_frame();
+    let result: Result<()> = (|| {
+        for table in from {
+            visit_table_with_joins_in_from(table, context, &mut seen)?;
+        }
+        Ok(())
+    })();
+    let tables_frame = context.pop_frame().unwrap();
+    result?;
+    context.collect_aliases(&tables_frame);
+    Ok((tables_frame, seen))
+}
+
+fn visit_table_with_joins_in_from(
+    twj: &TableWithJoins,
+    context: &mut Context,
+    seen: &mut Vec<(Ident, DbTableMeta)>,
+) -> Result<()> {
+    visit_table_factor_in_from(&twj.relation, false, context, seen)?;
+    visit_joins_in_from(&twj.joins, context, seen)
+}
+
+fn visit_joins_in_from(
+    joins: &[Join],
+    context: &mut Context,
+    seen: &mut Vec<(Ident, DbTableMeta)>,
+) -> Result<()> {
+    for join in joins {
+        let is_apply = matches!(
+            join.join_operator,
+            JoinOperator::CrossApply | JoinOperator::OuterApply
+        );
+        visit_table_factor_in_from(&join.relation, is_apply, context, seen)?;
+        visit_join_constraint(join, context, seen)?;
+    }
+    Ok(())
+}
+
+fn visit_table_factor_in_from(
+    relation: &TableFactor,
+    allow_preceding: bool,
+    context: &mut Context,
+    seen: &mut Vec<(Ident, DbTableMeta)>,
+) -> Result<()> {
+    if let TableFactor::NestedJoin {
+        table_with_joins,
+        alias,
+    } = relation
+    {
+        if let Some(alias) = alias {
+            let mut inner_seen = Vec::new();
+            context.push_frame();
+            let res = visit_table_with_joins_in_from(table_with_joins, context, &mut inner_seen);
+            let frame = context.pop_frame().unwrap();
+            context.collect(frame);
+            res?;
+            let table = context.bare_table(alias.name.clone());
+            seen.push((alias.name.clone(), table));
+        } else {
+            visit_table_with_joins_in_from(table_with_joins, context, seen)?;
+        }
+        return Ok(());
+    }
+
+    let sees_preceding = allow_preceding
+        || match relation {
+            TableFactor::Derived { lateral, .. } => *lateral,
+            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+                matches!(table.as_ref(), TableFactor::Derived { lateral: true, .. })
+            }
+            TableFactor::UNNEST { .. } => true,
+            _ => false,
+        };
+    context.push_frame();
+    let res = if sees_preceding {
+        context.with_correlation_names(seen.clone(), |ctx| relation.visit(ctx))
+    } else {
+        relation.visit(context)
+    };
+    let frame = context.pop_frame().unwrap();
+    context.collect_aliases(&frame);
+    context.collect(frame);
+    res?;
+    collect_correlation_names(relation, context, seen);
+    Ok(())
+}
+
+fn visit_join_constraint(
+    join: &Join,
+    context: &mut Context,
+    seen: &[(Ident, DbTableMeta)],
+) -> Result<()> {
+    let constraint = match &join.join_operator {
+        JoinOperator::Join(constraint)
+        | JoinOperator::Inner(constraint)
+        | JoinOperator::Left(constraint)
+        | JoinOperator::LeftOuter(constraint)
+        | JoinOperator::Right(constraint)
+        | JoinOperator::RightOuter(constraint)
+        | JoinOperator::FullOuter(constraint)
+        | JoinOperator::CrossJoin(constraint)
+        | JoinOperator::Semi(constraint)
+        | JoinOperator::LeftSemi(constraint)
+        | JoinOperator::RightSemi(constraint)
+        | JoinOperator::Anti(constraint)
+        | JoinOperator::LeftAnti(constraint)
+        | JoinOperator::RightAnti(constraint)
+        | JoinOperator::StraightJoin(constraint) => constraint,
+        JoinOperator::AsOf {
+            match_condition,
+            constraint,
+        } => {
+            context.push_frame();
+            let res =
+                context.with_correlation_names(seen.to_vec(), |ctx| match_condition.visit(ctx));
+            let frame = context.pop_frame().unwrap();
+            context.collect_aliases(&frame);
+            context.collect(frame);
+            res?;
+            constraint
+        }
+        JoinOperator::CrossApply
+        | JoinOperator::OuterApply
+        | JoinOperator::ArrayJoin
+        | JoinOperator::LeftArrayJoin
+        | JoinOperator::InnerArrayJoin => return Ok(()),
+    };
+
+    if let JoinConstraint::On(expr) = constraint {
         context.push_frame();
-        item.visit(context)?;
+        let res = context.with_correlation_names(seen.to_vec(), |ctx| expr.visit(ctx));
         let frame = context.pop_frame().unwrap();
         context.collect_aliases(&frame);
         context.collect(frame);
-        Ok(())
+        res?;
     }
 
-    context.push_frame();
-    for table in from {
-        visit_item(&table.relation, context)?;
-        for join in &table.joins {
-            visit_item(join, context)?;
-        }
-    }
-
-    let tables_frame = context.pop_frame().unwrap();
-    context.collect_aliases(&tables_frame);
-    Ok(tables_frame)
+    Ok(())
 }
 
-/// Appends the names a FROM item introduces for column qualifiers, each with
-/// the relation it stands for. An alias stands for itself and hides whatever
-/// it renames; an unaliased table stands for its full name (CTE references
-/// resolved) under its last name part; an unaliased parenthesized join
-/// introduces the names of its members, and an unaliased PIVOT or UNPIVOT
-/// those of the table it wraps.
+/// Appends the correlation name for a DML target table, which always refers to
+/// the real target table (never a CTE of the same name).
+fn collect_target_correlation_name(
+    relation: &TableFactor,
+    name: &[Ident],
+    context: &Context,
+    out: &mut Vec<(Ident, DbTableMeta)>,
+) {
+    let corr = table_factor_alias(relation)
+        .map(|a| a.name.clone())
+        .or_else(|| name.last().cloned());
+    if let Some(corr) = corr {
+        out.push((corr, context.table_meta(name.to_vec())));
+    }
+}
+
+/// Appends the names a FROM item introduces for column qualifiers, each mapped
+/// directly to the final resolved `DbTableMeta` it stands for, decided here in
+/// the scope of the SELECT whose FROM clause this is.
+///
+/// An alias of a table or CTE resolves to that table (CTE references resolved
+/// to their schema-less key), an alias of a PIVOT or UNPIVOT resolves to the
+/// single table it wraps (or itself when wrapping an unaliased derived table),
+/// and any other alias resolves to itself under the defaults. An unaliased
+/// table resolves to its full name (or CTE table) under its last name part; an
+/// unaliased parenthesized join introduces the names of its members, and an
+/// unaliased PIVOT or UNPIVOT those of the table it wraps.
 fn collect_correlation_names(
     relation: &TableFactor,
     context: &Context,
-    out: &mut Vec<(Ident, Vec<Ident>)>,
+    out: &mut Vec<(Ident, DbTableMeta)>,
 ) {
+    let table_name =
+        || get_table_name_from_table_factor(relation, context).filter(|name| !name.is_empty());
     if let Some(alias) = table_factor_alias(relation) {
-        out.push((alias.name.clone(), vec![alias.name.clone()]));
+        let resolved = match relation {
+            TableFactor::Table { .. } => table_name().map(|name| context.relation_table(name)),
+            TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
+                let mut wrapped = Vec::new();
+                collect_correlation_names(table, context, &mut wrapped);
+                match wrapped.as_slice() {
+                    [(_, table)] => Some(table.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+        .unwrap_or_else(|| context.bare_table(alias.name.clone()));
+        out.push((alias.name.clone(), resolved));
         return;
     }
     match relation {
         TableFactor::Table { .. } => {
-            if let Some(ident) = get_table_name_from_table_factor(relation, context) {
-                let resolved = context.resolve_cte_reference(ident);
-                if let Some(last) = resolved.last().cloned() {
-                    out.push((last, resolved));
+            if let Some(name) = table_name() {
+                if let Some(last) = name.last().cloned() {
+                    let table = context.relation_table(name);
+                    out.push((last, table));
                 }
             }
         }
@@ -840,47 +968,52 @@ impl Visit for Statement {
                 }
             }
             Statement::Merge(merge) => {
+                let mut names = Vec::new();
                 if let Some(table_name) = get_table_name_from_table_factor(&merge.table, context) {
+                    collect_target_correlation_name(&merge.table, &table_name, context, &mut names);
                     context.add_output(table_name);
                 }
-                merge.source.visit(context)?;
-                visit_isolated(context, |ctx| merge.on.visit(ctx))?;
-                for clause in &merge.clauses {
-                    visit_isolated(context, |ctx| {
-                        if let Some(predicate) = &clause.predicate {
-                            predicate.visit(ctx)?;
-                        }
-                        match &clause.action {
-                            MergeAction::Insert(insert) => {
-                                if let MergeInsertKind::Values(values) = &insert.kind {
-                                    for row in &values.rows {
-                                        for expr in &row.content {
-                                            expr.visit(ctx)?;
+                visit_table_factor_in_from(&merge.source, false, context, &mut names)?;
+                context.with_correlation_names(names, |ctx| {
+                    visit_isolated(ctx, |ctx| merge.on.visit(ctx))?;
+                    for clause in &merge.clauses {
+                        visit_isolated(ctx, |ctx| {
+                            if let Some(predicate) = &clause.predicate {
+                                predicate.visit(ctx)?;
+                            }
+                            match &clause.action {
+                                MergeAction::Insert(insert) => {
+                                    if let MergeInsertKind::Values(values) = &insert.kind {
+                                        for row in &values.rows {
+                                            for expr in &row.content {
+                                                expr.visit(ctx)?;
+                                            }
                                         }
                                     }
-                                }
-                                if let Some(predicate) = &insert.insert_predicate {
-                                    predicate.visit(ctx)?;
-                                }
-                            }
-                            MergeAction::Update(update) => {
-                                if let MergeUpdateKind::Set(assignments) = &update.kind {
-                                    for assignment in assignments {
-                                        assignment.value.visit(ctx)?;
+                                    if let Some(predicate) = &insert.insert_predicate {
+                                        predicate.visit(ctx)?;
                                     }
                                 }
-                                if let Some(predicate) = &update.update_predicate {
-                                    predicate.visit(ctx)?;
+                                MergeAction::Update(update) => {
+                                    if let MergeUpdateKind::Set(assignments) = &update.kind {
+                                        for assignment in assignments {
+                                            assignment.value.visit(ctx)?;
+                                        }
+                                    }
+                                    if let Some(predicate) = &update.update_predicate {
+                                        predicate.visit(ctx)?;
+                                    }
+                                    if let Some(predicate) = &update.delete_predicate {
+                                        predicate.visit(ctx)?;
+                                    }
                                 }
-                                if let Some(predicate) = &update.delete_predicate {
-                                    predicate.visit(ctx)?;
-                                }
+                                MergeAction::Delete { .. } | MergeAction::DoNothing { .. } => {}
                             }
-                            MergeAction::Delete { .. } | MergeAction::DoNothing { .. } => {}
-                        }
-                        Ok(())
-                    })?;
-                }
+                            Ok(())
+                        })?;
+                    }
+                    Ok(())
+                })?;
             }
             Statement::CreateTable(ct) => {
                 if let Some(query) = &ct.query {
@@ -913,30 +1046,38 @@ impl Visit for Statement {
                 context.add_non_table_output(convert_to_idents(name), false, true);
             }
             Statement::Update(update) => {
+                let mut names = Vec::new();
                 if let Some(name) =
                     get_table_name_from_table_factor(&update.table.relation, context)
                 {
+                    collect_target_correlation_name(
+                        &update.table.relation,
+                        &name,
+                        context,
+                        &mut names,
+                    );
                     context.add_output(name);
                 }
 
-                for join in &update.table.joins {
-                    join.visit(context)?;
-                }
+                visit_joins_in_from(&update.table.joins, context, &mut names)?;
 
                 if let Some(
                     UpdateTableFromKind::BeforeSet(tables) | UpdateTableFromKind::AfterSet(tables),
                 ) = &update.from
                 {
                     for table in tables {
-                        table.visit(context)?;
+                        visit_table_with_joins_in_from(table, context, &mut names)?;
                     }
                 }
-                for assignment in &update.assignments {
-                    assignment.value.visit(context)?;
-                }
-                if let Some(expr) = &update.selection {
-                    visit_isolated(context, |ctx| expr.visit(ctx))?;
-                }
+                context.with_correlation_names(names, |ctx| {
+                    for assignment in &update.assignments {
+                        assignment.value.visit(ctx)?;
+                    }
+                    if let Some(expr) = &update.selection {
+                        visit_isolated(ctx, |ctx| expr.visit(ctx))?;
+                    }
+                    Ok(())
+                })?;
             }
             Statement::AlterTable(alter) => {
                 for operation in &alter.operations {
@@ -969,16 +1110,18 @@ impl Visit for Statement {
                     }
                 };
 
+                let mut names = Vec::new();
                 if delete.tables.is_empty() {
                     for relation in tables.iter().flat_map(table_with_joins_relations) {
                         if let Some(output) = get_table_name_from_table_factor(relation, context) {
+                            collect_target_correlation_name(relation, &output, context, &mut names);
                             context.add_output(output);
                         }
                     }
                 } else {
                     let existing_inputs = context.inputs.clone();
                     for table in tables {
-                        table.visit(context)?;
+                        visit_table_with_joins_in_from(table, context, &mut names)?;
                     }
                     for table in &delete.tables {
                         context.move_input_to_output(convert_to_idents(table));
@@ -988,12 +1131,14 @@ impl Visit for Statement {
 
                 if let Some(using) = &delete.using {
                     for table in using {
-                        table.visit(context)?;
+                        visit_table_with_joins_in_from(table, context, &mut names)?;
                     }
                 }
 
                 if let Some(expr) = &delete.selection {
-                    visit_isolated(context, |ctx| expr.visit(ctx))?;
+                    context.with_correlation_names(names, |ctx| {
+                        visit_isolated(ctx, |ctx| expr.visit(ctx))
+                    })?;
                 }
             }
             Statement::Truncate(truncate) => {
