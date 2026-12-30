@@ -352,3 +352,21 @@ def test_redshift_empty_column_list_unqualified_table_is_skipped():
     # No columns and no schema in the SQL: a temporary table from another
     # session must not be reported, or unrelated jobs would look connected
     assert [ds.name for ds in facets.inputs] == ["dev.public.fruit"]
+
+
+def test_redshift_failed_describe_folds_ascii_only():
+    from openlineage.common.sql import parse
+
+    client = MagicMock()
+    client.describe_statement.return_value = read_file_json(CURRENT_DIR + "/statement_details.json")
+    client.describe_table.side_effect = RuntimeError("table not found")
+    inputs = parse("SELECT * FROM DEV.PUBLIC.OrdersÄ", dialect="redshift").in_tables
+    connection_details = dict(
+        database=REDSHIFT_DATABASE,
+        db_user=REDSHIFT_DATABASE_USER,
+        cluster_identifier=CLUSTER_IDENTIFIER,
+        region=REGION_NAME,
+    )
+    provider = RedshiftDataDatasetsProvider(client=client, connection_details=connection_details)
+    facets = provider.get_facets("job_id", inputs=inputs, outputs=[])
+    assert [ds.name for ds in facets.inputs] == ["dev.public.ordersÄ"]

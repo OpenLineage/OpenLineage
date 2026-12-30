@@ -17,6 +17,10 @@ from openlineage.common.models import DbColumn, DbTableSchema
 from openlineage.common.sql import DbTableMeta
 
 
+def _ascii_lower(value: str) -> str:
+    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in value)
+
+
 @attr.define
 class RedshiftFacets:
     run_facets: dict[str, BaseFacet]
@@ -90,13 +94,15 @@ class RedshiftDataDatasetsProvider:
     def _get_dataset_from_tables(self, tables: list[DbTableMeta], source: Source) -> list[Dataset]:
         datasets: list[Dataset] = []
         for table in tables:
-            # Redshift stores unquoted names in lowercase, so lowercase the
+            # Redshift stores unquoted names in lowercase (quoted names too, unless
+            # case-sensitive identifiers are enabled), so lowercase the
             # parts taken from the SQL that were not quoted; a successful
-            # lookup returns them in lowercase too.
+            # lookup returns them in lowercase too. Fold ASCII only, matching
+            # Redshift, so non-ASCII characters keep their case.
             quote_style = table.quote_style
             database_name = table.database or self.connection_details.get("database")
             if table.database and not (quote_style and quote_style.database):
-                database_name = table.database.lower()
+                database_name = _ascii_lower(table.database)
             lookup_failed = False
             try:
                 table_schema = self._get_table(table)
@@ -114,10 +120,10 @@ class RedshiftDataDatasetsProvider:
                 # failed or returned no columns, so the table stays in lineage.
                 schema_name = table.schema
                 if schema_name and not (quote_style and quote_style.schema):
-                    schema_name = schema_name.lower()
+                    schema_name = _ascii_lower(schema_name)
                 table_name = table.name
                 if not (quote_style and quote_style.name):
-                    table_name = table_name.lower()
+                    table_name = _ascii_lower(table_name)
                 datasets.append(
                     Dataset.from_table(
                         source,
