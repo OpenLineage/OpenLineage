@@ -146,15 +146,20 @@ abstract class BaseCatalogTypeHandler {
           e);
       return Optional.empty();
     } catch (Exception e) {
-      if (e instanceof org.apache.spark.sql.catalyst.analysis.NoSuchTableException
-          || e instanceof org.apache.iceberg.exceptions.NoSuchTableException) {
+      if (isTableMissing(e)) {
         // probably trying to obtain table details on START event while table does not exist
-        log.debug("Table does not exist: {}", identifier);
+        log.debug("Table does not exist: {}", identifier, e);
         return Optional.empty();
       }
       log.error("Unexpected error while loading table: {}", identifier, e);
       throw e;
     }
+  }
+
+  /** Whether a failed load means that the table does not exist, as opposed to being unreadable. */
+  boolean isTableMissing(Exception e) {
+    return e instanceof org.apache.spark.sql.catalyst.analysis.NoSuchTableException
+        || e instanceof org.apache.iceberg.exceptions.NoSuchTableException;
   }
 
   private static Optional<Table> unwrapSparkTable(
