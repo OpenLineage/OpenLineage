@@ -51,6 +51,49 @@ This is a COMPLETE event with a single PostgreSQL output dataset.
 }
 ```
 
+### Completed run with an input and no output dataset
+
+A read-only job, such as a data quality check, can complete without writing a dataset. Both events share the same run ID and job.
+
+```json
+{
+  "eventType": "START",
+  "eventTime": "2026-01-15T10:00:00Z",
+  "run": {
+    "runId": "39f30c8c-4980-4127-aa28-fcb249cb5394"
+  },
+  "job": {
+    "namespace": "workshop",
+    "name": "check_orders_read_only"
+  },
+  "producer": "https://example.com/lineage/read-only-quality-check",
+  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent"
+}
+```
+
+The COMPLETE event reports the dataset that was read and an empty `outputs` array. This means that the event reports no output datasets, not that the job had no other side effects.
+
+```json
+{
+  "eventType": "COMPLETE",
+  "eventTime": "2026-01-15T10:00:01Z",
+  "run": {
+    "runId": "39f30c8c-4980-4127-aa28-fcb249cb5394"
+  },
+  "job": {
+    "namespace": "workshop",
+    "name": "check_orders_read_only"
+  },
+  "inputs": [{
+    "namespace": "postgres://warehouse.example.com:5432",
+    "name": "analytics.public.orders"
+  }],
+  "outputs": [],
+  "producer": "https://example.com/lineage/read-only-quality-check",
+  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent"
+}
+```
+
 ## Complex Examples
 
 ### START event with Facets (run and job)
