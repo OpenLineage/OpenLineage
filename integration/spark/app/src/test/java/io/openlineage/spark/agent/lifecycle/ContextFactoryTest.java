@@ -5,6 +5,7 @@
 
 package io.openlineage.spark.agent.lifecycle;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -17,6 +18,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.apache.spark.SparkConf;
 import org.apache.spark.SparkContext;
+import org.apache.spark.sql.execution.ui.SparkListenerSQLExecutionEnd;
 import org.junit.jupiter.api.Test;
 
 class ContextFactoryTest {
@@ -38,5 +40,16 @@ class ContextFactoryTest {
     factory.createSparkApplicationExecutionContext(sparkContext);
 
     verify(emitter).setApplicationJobName("test_app");
+  }
+
+  @Test
+  void testEndEventWithoutQueryExecutionIsSkipped() {
+    ContextFactory contextFactory =
+        new ContextFactory(
+            mock(EventEmitter.class), new SimpleMeterRegistry(), new SparkOpenLineageConfig());
+
+    assertThat(
+            contextFactory.createSparkSQLExecutionContext(mock(SparkListenerSQLExecutionEnd.class)))
+        .isEmpty();
   }
 }
