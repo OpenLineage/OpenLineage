@@ -248,3 +248,30 @@ def test_facet_copy_serialization_bq_error_run_facet():
     facet = BigQueryErrorRunFacet(clientError="clientError", parserError="parserError", producer="producer")
     facet_copy = copy.deepcopy(facet)
     assert Serde.to_json(facet) == Serde.to_json(facet_copy)
+
+
+def test_bq_schemaless_input_table_is_kept():
+    job_details = read_file_json(CURRENT_DIR + "/job_details.json")
+    referenced = job_details["statistics"]["query"]["referencedTables"]
+    job_details["statistics"]["query"]["referencedTables"] = [
+        {"projectId": "proj", "datasetId": "ds", "tableId": "no_schema"},
+        referenced[0],
+    ]
+    client = MagicMock()
+    client.get_job.return_value._properties = job_details
+    schemaless = MagicMock()
+    schemaless._properties = {"schema": {"fields": []}}
+    with_schema = MagicMock()
+    with_schema._properties = read_file_json(CURRENT_DIR + "/table_details.json")
+    output = MagicMock()
+    output._properties = read_file_json(CURRENT_DIR + "/out_table_details.json")
+    client.get_table.side_effect = [schemaless, with_schema, output]
+
+    statistics = BigQueryDatasetsProvider(client=client).get_facets("job_id")
+
+    assert [dataset.name for dataset in statistics.inputs] == [
+        "proj.ds.no_schema",
+        "bigquery-public-data.usa_names.usa_1910_2013",
+    ]
+    assert statistics.inputs[0].fields == []
+    assert statistics.inputs[1].fields[0].name == "state"

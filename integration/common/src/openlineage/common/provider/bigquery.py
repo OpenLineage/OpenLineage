@@ -250,7 +250,11 @@ class BigQueryDatasetsProvider:
         try:
             return [
                 Dataset.from_table_schema(source=source, table_schema=table_schema)
-                for table_schema, source in zip(self._get_table_schemas(input_table_names), sources)
+                if table_schema is not None
+                else Dataset.from_table(source, table)
+                for table, table_schema, source in zip(
+                    input_table_names, self._get_table_schemas(input_table_names), sources
+                )
             ]
         except Exception as e:
             self.logger.warning(f"Could not extract schema from bigquery. {e}")
@@ -281,13 +285,13 @@ class BigQueryDatasetsProvider:
             self.logger.warning(f"Could not extract output schema from bigquery. {e}")
         return None
 
-    def _get_table_schemas(self, tables: list[str]) -> list[DbTableSchema]:
+    def _get_table_schemas(self, tables: list[str]) -> list[DbTableSchema | None]:
         # Avoid querying BigQuery by returning an empty array
         # if no tables have been provided.
         if not tables:
             return []
 
-        return [schema for table in tables if (schema := self._get_table(table)) is not None]
+        return [self._get_table(table) for table in tables]
 
     def _get_table(self, table: str) -> DbTableSchema | None:
         bq_table = self.client.get_table(table)
