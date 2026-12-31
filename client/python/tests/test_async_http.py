@@ -487,7 +487,7 @@ class TestAsyncHttpTransport:
             assert transport.may_exit.is_set()
             mock_wait.assert_called_once_with(1.0)
 
-    def test_close_cancels_in_flight_requests_before_loop_closes(self):
+    def test_close_cancels_in_flight_requests_before_loop_closes(self, caplog):
         """Requests stuck in flight when close() times out must be cancelled and awaited,
         not left pending on an event loop that is then closed (#4917)."""
         in_flight_tasks: list[asyncio.Task] = []
@@ -504,20 +504,22 @@ class TestAsyncHttpTransport:
                 raise
 
         mock_transport = httpx2.MockTransport(unreachable_server)
-        config = AsyncHttpConfig(url="http://example.com", timeout=60.0)
+        config = AsyncHttpConfig(url="http://example.com", timeout=60.0, max_concurrent_requests=1)
         with patch("httpx2.AsyncHTTPTransport", return_value=mock_transport):
             transport = AsyncHttpTransport(config)
             try:
-                transport.emit(
-                    RunEvent(
-                        eventType=RunState.START,
-                        eventTime="2024-01-01T00:00:00Z",
-                        run=Run(runId=str(generate_new_uuid())),
-                        job=Job(namespace="test", name="job"),
-                        producer="test",
-                        schemaURL="test",
+                # The first event gets stuck in flight, the second waits in the queue behind it.
+                for _ in range(2):
+                    transport.emit(
+                        RunEvent(
+                            eventType=RunState.START,
+                            eventTime="2024-01-01T00:00:00Z",
+                            run=Run(runId=str(generate_new_uuid())),
+                            job=Job(namespace="test", name="job"),
+                            producer="test",
+                            schemaURL="test",
+                        )
                     )
-                )
                 assert request_started.wait(timeout=5)
 
                 # close() joins the worker without a timeout; run it in a helper thread so
@@ -538,6 +540,7 @@ class TestAsyncHttpTransport:
         assert request_cancelled.is_set()
         assert len(in_flight_tasks) == 1
         assert in_flight_tasks[0].done()
+        assert "Dropping 2 undelivered OpenLineage event(s) on shutdown, 1 of them in flight" in caplog.text
 
     @patch("httpx2.AsyncClient")
     def test_async_http_transport_with_gzip_compression(self, mock_client_class):
