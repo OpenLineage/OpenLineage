@@ -380,6 +380,56 @@ fn test_inline_aggregate_filter_with_argument() {
 }
 
 #[test]
+fn test_within_group_order_by() {
+    let output = test_sql(
+        "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY salary) AS median_salary
+         FROM employees",
+    )
+    .unwrap();
+    assert!(output.errors.is_empty());
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta::new("median_salary".to_string(), None),
+            lineage: vec![ColumnMeta::new(
+                "salary".to_string(),
+                Some(table("employees"))
+            )],
+        }],
+    );
+}
+
+#[test]
+fn test_aggregate_order_by() {
+    let output =
+        test_sql("SELECT ARRAY_AGG(name ORDER BY created_at) AS names FROM events").unwrap();
+    assert!(output.errors.is_empty());
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta::new("names".to_string(), None),
+            lineage: vec![
+                ColumnMeta::new("created_at".to_string(), Some(table("events"))),
+                ColumnMeta::new("name".to_string(), Some(table("events"))),
+            ],
+        }],
+    );
+}
+
+#[test]
+fn test_aggregate_order_by_same_column_as_argument() {
+    let output = test_sql("SELECT ARRAY_AGG(name ORDER BY name) AS names FROM events").unwrap();
+    assert!(output.errors.is_empty());
+    assert_eq!(
+        output.column_lineage,
+        vec![ColumnLineage {
+            descendant: ColumnMeta::new("names".to_string(), None),
+            lineage: vec![ColumnMeta::new("name".to_string(), Some(table("events")))],
+        }],
+    );
+}
+
+#[test]
 fn test_is_json() {
     for predicate in ["IS JSON", "IS NOT JSON OBJECT WITH UNIQUE KEYS"] {
         let output = test_sql(&format!("SELECT payload {predicate} AS valid FROM docs")).unwrap();

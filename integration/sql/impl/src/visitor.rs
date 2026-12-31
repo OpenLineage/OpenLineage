@@ -415,11 +415,22 @@ impl Visit for Function {
                     arg.visit(context)?;
                 }
                 for clause in &arguments.clauses {
-                    if let FunctionArgumentClause::Where(predicate) = clause {
-                        predicate.visit(context)?;
+                    match clause {
+                        FunctionArgumentClause::Where(predicate) => {
+                            predicate.visit(context)?;
+                        }
+                        FunctionArgumentClause::OrderBy(orders) => {
+                            for order in orders {
+                                order.expr.visit(context)?;
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
+        }
+        for order in &self.within_group {
+            order.expr.visit(context)?;
         }
         if let Some(filter) = &self.filter {
             filter.visit(context)?;
