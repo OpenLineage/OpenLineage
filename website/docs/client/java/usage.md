@@ -160,7 +160,7 @@ public class OpenLineageClientTest
                             .build())
                     .outputFacets(
                         ol.newOutputDatasetOutputFacetsBuilder()
-                            .outputStatistics(ol.newOutputStatisticsOutputDatasetFacet(10L, 20L))
+                            .outputStatistics(ol.newOutputStatisticsOutputDatasetFacet(10L, 20L, 1L))
                             .build())
                     .build());
 
@@ -343,7 +343,7 @@ public class OpenLineageClientTest
                             .build())
                     .outputFacets(
                         ol.newOutputDatasetOutputFacetsBuilder()
-                            .outputStatistics(ol.newOutputStatisticsOutputDatasetFacet(10L, 20L))
+                            .outputStatistics(ol.newOutputStatisticsOutputDatasetFacet(10L, 20L, 1L))
                             .build())
                     .build());
 

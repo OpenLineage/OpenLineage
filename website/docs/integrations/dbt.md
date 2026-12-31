@@ -178,10 +178,12 @@ parent_metadata = ParentRunMetadata(
 )
 
 processor = DbtLocalArtifactProcessor(
-    dbt_run_metadata=parent_metadata,
+    producer="https://github.com/OpenLineage/OpenLineage/tree/main/integration/dbt",
+    job_namespace="my-dbt-namespace",
     project_dir="./dbt_project",
-    target_path="./target"
+    target_path="./target",
 )
+processor.dbt_run_metadata = parent_metadata
 ```
 
 ---

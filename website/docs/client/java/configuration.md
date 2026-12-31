@@ -108,24 +108,6 @@ import Transports from './partials/java_transport.md';
 
 <Transports/>
 
-### Error Handling via Transport
-
-```java
-// Connect to http://localhost:5000
-OpenLineageClient client = OpenLineageClient.builder()
-  .transport(
-    HttpTransport.builder()
-      .uri("http://localhost:5000")
-      .apiKey("f38d2189-c603-4b46-bdea-e573a3b5a7d5")
-      .build())
-  .registerErrorHandler(new EmitErrorHandler() {
-    @Override
-    public void handleError(Throwable throwable) {
-      // Handle emit error here
-    }
-  }).build();
-```
-
 ### Defining Your Own Transport
 
 ```java

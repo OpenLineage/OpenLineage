@@ -693,7 +693,8 @@ transport:
 
 ```python
 from openlineage.client import OpenLineageClient
-from openlineage.client.transport.async_http import ApiKeyTokenProvider, AsyncHttpConfig, HttpCompression, AsyncHttpTransport
+from openlineage.client.transport.async_http import AsyncHttpConfig, HttpCompression, AsyncHttpTransport
+from openlineage.client.transport.http import ApiKeyTokenProvider
 
 async_config = AsyncHttpConfig(
   url="https://backend:5000",
@@ -951,7 +952,7 @@ OPENLINEAGE__TRANSPORT__ASYNC_TRANSPORT_RULES='{"dbt": {"*": true}, "airflow": {
 <TabItem value="env-var-single" label="Single Environment Variable">
 
 ```bash
-OPENLINEAGE__TRANSPORT='{"type": "gcplineage", "project_id": "my-gcp-project", "location": "us-central1", "credentials_path": "/path/to/service-account.json", "async_transport_rules": {"dbt": {"*": true}, "airflow": {"*": true}}'
+OPENLINEAGE__TRANSPORT='{"type": "gcplineage", "project_id": "my-gcp-project", "location": "us-central1", "credentials_path": "/path/to/service-account.json", "async_transport_rules": {"dbt": {"*": true}, "airflow": {"*": true}}}'
 ```
 
 </TabItem>
@@ -1537,29 +1538,29 @@ Transport names are not required for basic functionality. Their primary purpose 
 <TabItem value="env-vars" label="Environment Variables">
 
 ```sh
-OPENLINEAGE__TRANSPORT__TYPE = composite
-OPENLINEAGE__TRANSPORT__CONTINUE_ON_FAILURE = true
-OPENLINEAGE__TRANSPORT__CONTINUE_ON_SUCCESS = true
-OPENLINEAGE__TRANSPORT__SORT_TRANSPORTS = true
+OPENLINEAGE__TRANSPORT__TYPE=composite
+OPENLINEAGE__TRANSPORT__CONTINUE_ON_FAILURE=true
+OPENLINEAGE__TRANSPORT__CONTINUE_ON_SUCCESS=true
+OPENLINEAGE__TRANSPORT__SORT_TRANSPORTS=true
 
 # First transport - transform with http
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TYPE = transform
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__PRIORITY = 1
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSFORMER_CLASS = openlineage.client.transport.transform.JobNamespaceReplaceTransformer
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSFORMER_PROPERTIES = '{"new_job_namespace": "new_namespace_value"}'
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__TYPE = http
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__URL = http://backend:5000
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__ENDPOINT = api/v1/lineage
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__AUTH__TYPE = api_key
-OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__AUTH__API_KEY = 1500100900
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TYPE=transform
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__PRIORITY=1
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSFORMER_CLASS=openlineage.client.transport.transform.JobNamespaceReplaceTransformer
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSFORMER_PROPERTIES='{"new_job_namespace": "new_namespace_value"}'
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__TYPE=http
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__URL=http://backend:5000
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__ENDPOINT=api/v1/lineage
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__AUTH__TYPE=api_key
+OPENLINEAGE__TRANSPORT__TRANSPORTS__MY_FIRST_TRANSPORT_NAME__TRANSPORT__AUTH__API_KEY=1500100900
 
 # Second transport - http 
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__TYPE = http
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__PRIORITY = 0
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__URL = http://another-backend:5000
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__ENDPOINT = another/endpoint/v2
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__AUTH__TYPE = api_key
-OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__AUTH__API_KEY = bf6128d06dc2
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__TYPE=http
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__PRIORITY=0
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__URL=http://another-backend:5000
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__ENDPOINT=another/endpoint/v2
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__AUTH__TYPE=api_key
+OPENLINEAGE__TRANSPORT__TRANSPORTS__SECOND__AUTH__API_KEY=bf6128d06dc2
 ```
 </TabItem>
 <TabItem value="env-var-single" label="Single Environment Variable">
@@ -1679,21 +1680,21 @@ class EventTransformer:
 <TabItem value="env-vars" label="Environment Variables">
 
 ```sh
-OPENLINEAGE__TRANSPORT__TYPE = transform
+OPENLINEAGE__TRANSPORT__TYPE=transform
 
 # Transformer
-OPENLINEAGE__TRANSPORT__TRANSFORMER_CLASS = openlineage.client.transport.transform.JobNamespaceReplaceTransformer
-OPENLINEAGE__TRANSPORT__TRANSFORMER_PROPERTIES = '{"new_job_namespace": "new_namespace"}'
+OPENLINEAGE__TRANSPORT__TRANSFORMER_CLASS=openlineage.client.transport.transform.JobNamespaceReplaceTransformer
+OPENLINEAGE__TRANSPORT__TRANSFORMER_PROPERTIES='{"new_job_namespace": "new_namespace"}'
 
 # Transport
-OPENLINEAGE__TRANSPORT__TRANSPORT__TYPE = http
-OPENLINEAGE__TRANSPORT__TRANSPORT__URL = http://backend:5000
-OPENLINEAGE__TRANSPORT__TRANSPORT__ENDPOINT = api/v1/lineage
-OPENLINEAGE__TRANSPORT__TRANSPORT__VERIFY = false
+OPENLINEAGE__TRANSPORT__TRANSPORT__TYPE=http
+OPENLINEAGE__TRANSPORT__TRANSPORT__URL=http://backend:5000
+OPENLINEAGE__TRANSPORT__TRANSPORT__ENDPOINT=api/v1/lineage
+OPENLINEAGE__TRANSPORT__TRANSPORT__VERIFY=false
 
 # Transport Auth
-OPENLINEAGE__TRANSPORT__TRANSPORT__AUTH__TYPE = api_key
-OPENLINEAGE__TRANSPORT__TRANSPORT__AUTH__API_KEY = 1500100900
+OPENLINEAGE__TRANSPORT__TRANSPORT__AUTH__TYPE=api_key
+OPENLINEAGE__TRANSPORT__TRANSPORT__AUTH__API_KEY=1500100900
 
 # Transport Compression
 OPENLINEAGE__TRANSPORT__TRANSPORT__COMPRESSION = gzip
@@ -1839,7 +1840,7 @@ from openlineage.client import OpenLineageClient
 from openlineage.client.transport.amazon_datazone import AmazonDataZoneTransport, AmazonDataZoneConfig
 
 datazone_config = AmazonDataZoneConfig(
-  domainId="dzd-domain-id",
+  domain_id="dzd-domain-id",
 )
 
 client = OpenLineageClient(transport=AmazonDataZoneTransport(datazone_config))

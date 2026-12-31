@@ -11,6 +11,11 @@ from openlineage.client import event_v2
 from openlineage.client.run import RunEvent
 from openlineage.client.serde import Serde
 from openlineage.client.transport.transport import Config, Transport
+from openlineage.client.utils import (
+    config_value_to_str,
+    first_config_value,
+    optional_config_value_to_str,
+)
 
 if TYPE_CHECKING:
     from openlineage.client.client import Event
@@ -26,13 +31,20 @@ class AmazonDataZoneConfig(Config):
 
     @classmethod
     def from_dict(cls, params: dict[str, Any]) -> AmazonDataZoneConfig:
-        if "domainId" not in params:
+        # Accept camelCase (documented config), snake_case, and lowercased keys
+        # produced by the environment-variable loader (e.g. `domainid`, `endpointoverride`).
+        domain_id = first_config_value(params, "domainId", "domain_id", "domainid")
+        if domain_id is None:
             msg = "`domainId` key not passed to AmazonDataZoneConfig"
             raise RuntimeError(msg)
+        region = first_config_value(params, "region")
+        endpoint_override = first_config_value(
+            params, "endpointOverride", "endpoint_override", "endpointoverride"
+        )
         return cls(
-            domain_id=params["domainId"],
-            region=params.get("region"),
-            endpoint_override=params.get("endpointOverride"),
+            domain_id=config_value_to_str(domain_id),
+            region=optional_config_value_to_str(region),
+            endpoint_override=optional_config_value_to_str(endpoint_override),
         )
 
 

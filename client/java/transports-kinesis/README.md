@@ -71,8 +71,8 @@ Code:
 import java.util.Properties;
 
 import io.openlineage.client.OpenLineageClient;
-import io.openlineage.client.transports.KinesisConfig;
-import io.openlineage.client.transports.KinesisTransport;
+import io.openlineage.client.transports.kinesis.KinesisConfig;
+import io.openlineage.client.transports.kinesis.KinesisTransport;
 
 Properties kinesisProperties = new Properties();
 kinesisProperties.setProperty("property_name_1", "value_1");
@@ -86,7 +86,7 @@ kinesisConfig.setProperties(kinesisProperties);
 
 OpenLineageClient client = OpenLineageClient.builder()
   .transport(
-    new KinesisTransport(httpConfig))
+    new KinesisTransport(kinesisConfig))
   .build();
 ```
 
