@@ -1052,7 +1052,13 @@ import io.openlineage.client.transports.KafkaConfig;
 
 HttpConfig httpConfig = new HttpConfig();
 httpConfig.setUrl(URI.create("http://example.com/api"));
-KafkaConfig kafkaConfig = new KafkaConfig("openlineage.events", "some-key", new Properties());
+Properties kafkaProperties = new Properties();
+kafkaProperties.setProperty("bootstrap.servers", "localhost:9092,another.host:9092");
+kafkaProperties.setProperty("acks", "all");
+kafkaProperties.setProperty("retries", "3");
+kafkaProperties.setProperty("key.serializer", "org.apache.kafka.common.serialization.StringSerializer");
+kafkaProperties.setProperty("value.serializer", "org.apache.kafka.common.serialization.StringSerializer");
+KafkaConfig kafkaConfig = new KafkaConfig("openlineage.events", "some-key", kafkaProperties);
 
 CompositeConfig compositeConfig = CompositeConfig.createFromTransportConfigs(
   Arrays.asList(httpConfig, kafkaConfig), true, true);
