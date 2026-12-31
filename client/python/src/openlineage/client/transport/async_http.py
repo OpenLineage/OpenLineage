@@ -356,6 +356,22 @@ class AsyncHttpTransport(Transport):
                     await asyncio.sleep(idle_sleep)
                     idle_sleep = min(idle_sleep * 2, max_idle_sleep)
 
+            # On a hard exit (close() timed out, e.g. while the server is unreachable) requests
+            # can still be in flight. Cancel and await them while the client is still open, so
+            # the event loop is never closed with pending tasks and half-torn-down connections.
+            with self.event_lock:
+                undelivered = self.event_stats["pending"]
+            if undelivered:
+                log.warning(
+                    "Dropping %d undelivered OpenLineage event(s) on shutdown, %d of them in flight",
+                    undelivered,
+                    len(active_tasks),
+                )
+            if active_tasks:
+                for task in active_tasks:
+                    task.cancel()
+                await asyncio.gather(*active_tasks, return_exceptions=True)
+
             log.debug(
                 "AsyncHttpTransport event loop worker completed. "
                 "Stats: %d pending, %d success, %d failed events",
