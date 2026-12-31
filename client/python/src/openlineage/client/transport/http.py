@@ -10,6 +10,7 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus, urljoin
@@ -18,7 +19,7 @@ import attr
 import requests
 import urllib3.util
 from openlineage.client.serde import Serde
-from openlineage.client.transport.http_common import DEFAULT_RETRY_CONFIG
+from openlineage.client.transport.http_common import DEFAULT_RETRY_CONFIG, redirect_refusal
 from openlineage.client.transport.transport import Config, Transport
 from openlineage.client.utils import (
     config_value_to_str,
@@ -36,6 +37,14 @@ if TYPE_CHECKING:
 
 
 log = logging.getLogger(__name__)
+
+
+def _raise_on_method_changing_redirect(response: Response, **_: Any) -> None:
+    source_url = response.request.url if response.request is not None else None
+    if msg := redirect_refusal(response.status_code, source_url, response.headers.get("Location")):
+        # Consume the body so it remains available on the raised exception.
+        len(response.content)
+        raise requests.HTTPError(msg, response=response)
 
 
 class TokenProvider:
@@ -379,10 +388,37 @@ class OAuth2ClientCredentialsTokenProvider(TokenEndpointTokenProvider):
         return "Basic " + base64.b64encode(credentials.encode("utf-8")).decode("ascii")
 
 
-def create_token_provider(auth: dict[str, str]) -> TokenProvider:
-    if "type" not in auth:
-        log.debug("No auth type specified, fallback to default TokenProvider")
+def create_token_provider(auth: dict[str, str] | None) -> TokenProvider:
+    if not auth:
+        log.debug("No auth specified, fallback to default TokenProvider")
         return TokenProvider({})
+
+    if not isinstance(auth, Mapping):
+        msg = (
+            "`auth` must be a mapping (e.g. {'type': 'api_key', 'apiKey': ...}), "
+            f"got {type(auth).__name__}."
+        )
+        raise ValueError(msg)
+
+    if not auth.get("type"):
+        if first_config_value(auth, *auth) is None:
+            # Every value is empty (e.g. an unset templated env var), so
+            # there are no credentials to drop: this means no auth.
+            log.debug("Auth config has only empty values, fallback to default TokenProvider")
+            return TokenProvider({})
+        # An API key on its own is unambiguous, and configs in the wild set
+        # OPENLINEAGE__TRANSPORT__AUTH__API_KEY without the matching __TYPE.
+        # Anything else without a type would silently drop the credentials
+        # the user configured, so fail instead of sending unauthenticated.
+        if set(auth) <= {"apiKey", "apikey", "api_key"}:
+            log.debug("No auth type specified, using ApiKeyTokenProvider for the configured api key")
+            return ApiKeyTokenProvider(auth)
+        msg = (
+            "`type` is required in auth config when other auth options are set, "
+            f"got keys: {sorted(auth, key=str)}. "
+            "For an API key use {'type': 'api_key', 'apiKey': ...}."
+        )
+        raise ValueError(msg)
 
     if auth["type"] == "api_key":
         log.debug("Using ApiKeyTokenProvider")
@@ -575,6 +611,13 @@ class HttpTransport(Transport):
         http_client.HTTPConnection.debuglevel = 0
         try:
             body, headers = self._prepare_request(Serde.to_json(event))
+            session_hooks = self.session.hooks.get("response") or ()
+            if callable(session_hooks):
+                session_hooks = (session_hooks,)
+            response_hooks = [
+                _raise_on_method_changing_redirect,
+                *(hook for hook in session_hooks if hook is not _raise_on_method_changing_redirect),
+            ]
 
             post_kwargs: dict[str, Any] = {
                 "url": urljoin(self.url, self.endpoint),
@@ -582,6 +625,7 @@ class HttpTransport(Transport):
                 "headers": headers,
                 "timeout": self.timeout,
                 "verify": self.verify,
+                "hooks": {"response": response_hooks},
             }
             if self.cert is not None:
                 # Only pass ``cert`` when a client certificate is configured,
@@ -600,7 +644,10 @@ class HttpTransport(Transport):
                     "target was not requested."
                 )
                 raise RuntimeError(msg)
-            resp.raise_for_status()
+            if not 200 <= resp.status_code < 300:
+                resp.raise_for_status()
+                msg = f"Unexpected HTTP status {resp.status_code} for lineage event POST"
+                raise requests.HTTPError(msg, response=resp)
             return resp
         finally:
             http_client.HTTPConnection.debuglevel = prev_debuglevel

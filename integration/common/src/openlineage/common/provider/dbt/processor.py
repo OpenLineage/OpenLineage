@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import copy
 import datetime
 import json
 import logging
@@ -189,6 +190,143 @@ def dbt_test_severity(test_node: dict) -> str:
     return ((test_node.get("config") or {}).get("severity") or "error").lower()
 
 
+def dbt_test_status(dbt_status: str | None) -> str:
+    """The test facets' ``status`` for dbt's test result status; unknown values are ``error``."""
+    # dbt reports a failure that only warns as ``warn``; ``error`` means the test query failed.
+    statuses = {
+        "pass": "pass",
+        "success": "pass",
+        "fail": "fail",
+        "warn": "fail",
+        "error": "error",
+        "runtime error": "error",
+        "skipped": "skip",
+    }
+    return statuses.get((dbt_status or "").lower(), "error")
+
+
+def dbt_test_blocks_pipeline(status: str, severity: str | None) -> bool:
+    """Whether a test result fails the run: an error always does, a failure unless its severity is warn."""
+    if status == "error":
+        return True
+    return status == "fail" and (severity or "error").lower() != "warn"
+
+
+def dbt_test_applied_severity(test_node: dict, dbt_status: str | None) -> str:
+    """The severity dbt applied to a test result, which can differ from the configured one.
+
+    A ``severity: error`` test can warn (failures meet ``warn_if`` but not ``error_if``), and
+    ``--warn-error`` turns a warning into a failure.
+    """
+    result = (dbt_status or "").lower()
+    if result == "warn":
+        return "warn"
+    if result == "fail":
+        return "error"
+    return dbt_test_severity(test_node)
+
+
+def _failed_on_warn_if(config: dict, message: str | None) -> bool:
+    """Whether a failed ``severity: error`` test failed on ``warn_if`` alone, as ``--warn-error`` makes it."""
+    # dbt Core v1 (0.20 to 1.13) writes "Got 5 results, configured to fail if > 0"; dbt Core v2 only "Error".
+    match = re.search(r"configured to fail if (.+?)\s*\Z", message or "")
+    if not match:
+        return False
+
+    def normalized(condition: Any) -> str:
+        return "".join(str(condition).split())
+
+    condition = normalized(match.group(1))
+    warn_if = normalized(config.get("warn_if") or "!= 0")
+    error_if = normalized(config.get("error_if") or "!= 0")
+    return condition == warn_if and condition != error_if
+
+
+def _test_result_fields(
+    test_node: dict, dbt_status: str | None, failures: int | None, message: str | None
+) -> tuple[str, str, str | None, str | None]:
+    """The ``status``, applied ``severity``, ``actual`` and ``expected`` of a dbt test result."""
+    config = test_node.get("config") or {}
+    status = dbt_test_status(dbt_status)
+    severity = dbt_test_applied_severity(test_node, dbt_status)
+    # An errored or skipped test counted no rows; reporting 0 would read as a clean check.
+    if failures is None or status not in ("pass", "fail"):
+        return status, severity, None, None
+    result = (dbt_status or "").lower()
+    on_warn_if = (
+        dbt_test_severity(test_node) == "warn"
+        or result == "warn"
+        or (result == "fail" and _failed_on_warn_if(config, message))
+    )
+    expected = expected_from_test_config(config, "warn" if on_warn_if else "error")
+    return status, severity, str(failures), expected
+
+
+def build_dbt_assertion(
+    test_node: dict,
+    *,
+    name_fallback: str,
+    dbt_status: str | None,
+    failures: int | None = None,
+    content: str | None = None,
+    message: str | None = None,
+) -> data_quality_assertions_dataset.Assertion:
+    """The ``dataQualityAssertions`` assertion of a dbt data test, for every processor.
+
+    ``dbt_status`` and ``message`` are dbt's test result status and message. ``name_fallback``, the test's
+    unique_id, stands in for a missing name, as in the test facet.
+    """
+    status, severity, actual, expected = _test_result_fields(test_node, dbt_status, failures, message)
+    assertion = data_quality_assertions_dataset.Assertion(
+        assertion=dbt_test_type(test_node),
+        name=test_node.get("name") or name_fallback,
+        success=status == "pass",
+        status=status,
+        column=get_from_nullable_chain(test_node, ["test_metadata", "kwargs", "column_name"])
+        or test_node.get("column_name"),
+        severity=severity,
+        actual=actual,
+        expected=expected,
+        description=test_node.get("description") or None,
+        content=content,
+    )
+    if assertion.content:
+        assertion.contentType = "sql"
+    if params := dbt_test_params(test_node):
+        assertion.params = params
+    return assertion
+
+
+def build_dbt_test_execution(
+    test_node: dict,
+    *,
+    name_fallback: str,
+    dbt_status: str | None,
+    failures: int | None = None,
+    content: str | None = None,
+    message: str | None = None,
+) -> test_run.TestExecution:
+    """The ``test`` run facet's execution of a dbt data test; arguments as in ``build_dbt_assertion``."""
+    status, severity, actual, expected = _test_result_fields(test_node, dbt_status, failures, message)
+    execution = test_run.TestExecution(
+        name=test_node.get("name") or name_fallback,
+        status=status,
+        severity=severity,
+        type=dbt_test_type(test_node),
+        content=content,
+    )
+    if execution.content:
+        execution.contentType = "sql"
+    if actual is not None:
+        execution.actual = actual
+        execution.expected = expected
+    if params := dbt_test_params(test_node):
+        execution.params = params
+    if desc := test_node.get("description"):
+        execution.description = desc
+    return execution
+
+
 @attr.define
 class ModelNode:
     # in reality Literal["model", "test", "snapshot", "source", "seed"]
@@ -215,6 +353,7 @@ class DbtRunResult:
     start: RunEvent
     complete: RunEvent | None = None
     fail: RunEvent | None = None
+    abort: RunEvent | None = None
 
 
 @attr.define
@@ -222,9 +361,11 @@ class DbtEvents:
     starts: list[RunEvent] = attr.field(factory=list)
     completes: list[RunEvent] = attr.field(factory=list)
     fails: list[RunEvent] = attr.field(factory=list)
+    # Nodes that did not run, such as skipped tests.
+    aborts: list[RunEvent] = attr.field(factory=list)
 
     def events(self):
-        return self.starts + self.completes + self.fails
+        return self.starts + self.completes + self.fails + self.aborts
 
     def add(self, item: DbtRunResult | None):
         if not item:
@@ -234,12 +375,15 @@ class DbtEvents:
             self.completes.append(item.complete)
         if item.fail:
             self.fails.append(item.fail)
+        if item.abort:
+            self.aborts.append(item.abort)
 
     def __iadd__(self, other):
         if isinstance(other, DbtEvents):
             self.starts += other.starts
             self.completes += other.completes
             self.fails += other.fails
+            self.aborts += other.aborts
             return self
         raise NotImplementedError
 
@@ -289,6 +433,9 @@ class DbtArtifactProcessor:
         # Populated by parse(); retained so manifest-declared exposures can be indexed
         # and attached to the datasets they depend on.
         self.manifest: dict[str, Any] = {}
+        # Populated by parse(), so callers can use the same run_results.json the events
+        # came from (for example to work out dbt's exit code) without reading it again.
+        self.run_results: dict[str, Any] = {}
 
     @property
     def dbt_run_metadata(self):
@@ -307,6 +454,7 @@ class DbtArtifactProcessor:
         """
         manifest, run_result, profile, catalog = self.get_dbt_metadata()
         self.manifest = manifest
+        self.run_results = run_result
         self.manifest_version = self.get_schema_version(manifest)
 
         self.run_metadata = run_result["metadata"]
@@ -321,7 +469,7 @@ class DbtArtifactProcessor:
         nodes = {}
         # Filter nodes
         for name, node in manifest["nodes"].items():
-            if any(name.startswith(prefix) for prefix in ("model.", "test.", "snapshot.")):
+            if any(name.startswith(prefix) for prefix in ("model.", "test.", "snapshot.", "seed.")):
                 nodes[name] = node
 
         context = DbtRunContext(manifest, run_result, catalog)
@@ -387,7 +535,7 @@ class DbtArtifactProcessor:
         return int(file.split(".")[0][1:])
 
     def parse_execution(self, context: DbtRunContext, nodes: dict) -> DbtEvents:
-        """Build START and COMPLETE/FAIL events for each model, source and snapshot run result."""
+        """Build START and COMPLETE/FAIL events for each model, seed, source and snapshot result."""
         events = DbtEvents()
         for run in context.run_results["results"]:
             name = run["unique_id"]
@@ -395,7 +543,7 @@ class DbtArtifactProcessor:
             # Pull the available query_id from the run_results
             query_id: str | None = self.get_query_id(run)
 
-            if not any(name.startswith(prefix) for prefix in ("model.", "source.", "snapshot.")):
+            if not any(name.startswith(prefix) for prefix in ("model.", "seed.", "source.", "snapshot.")):
                 continue
             if run["status"] == "skipped":
                 continue
@@ -406,17 +554,19 @@ class DbtArtifactProcessor:
             # dbt v2 reports a node that finished with a warning, such as an unchanged
             # dynamic table that was skipped, as "warn". It did not fail, so treat it
             # as a success rather than rejecting the status.
-            run_status = "success" if run["status"] == "warn" else run["status"]
+            # A microbatch model where only some batches worked is "partial success" (dbt 1.9+).
+            # dbt exits with 1 for it, so treat it as an error.
+            run_status = {"warn": "success", "partial success": "error"}.get(run["status"], run["status"])
 
             # (node_id, node) so exposures depending on an input can be looked up below.
             inputs: list[tuple[str, ModelNode]] = []
             for node in context.manifest["parent_map"][run["unique_id"]]:
-                if node.startswith("model."):
+                if node.startswith(("model.", "seed.", "snapshot.")) and node in nodes:
                     inputs.append(
                         (
                             node,
                             ModelNode(
-                                type="model",
+                                type=node.split(".", 1)[0],
                                 metadata_node=nodes[node],
                                 catalog_node=get_from_nullable_chain(context.catalog, ["nodes", node]),
                             ),
@@ -442,6 +592,13 @@ class DbtArtifactProcessor:
                     output_node["schema"],
                     self.removeprefix(run["unique_id"], "snapshot."),
                 ) + (".build.snapshot" if self.command == "build" else ".snapshot")
+            elif name.startswith("seed."):
+                jobType = "SEED"
+                job_name = self._format_dataset_name(
+                    output_node["database"],
+                    output_node["schema"],
+                    self.removeprefix(run["unique_id"], "seed."),
+                ) + (".build.seed" if self.command == "build" else ".seed")
             else:
                 jobType = "MODEL"
                 job_name = self._format_dataset_name(
@@ -456,7 +613,8 @@ class DbtArtifactProcessor:
             if self.manifest_version >= 7:
                 sql = output_node.get("compiled_code", None)
             else:
-                sql = output_node["compiled_sql"]
+                # Seed nodes have no compiled SQL, and old manifests omit the key for them.
+                sql = output_node.get("compiled_sql")
 
             job_facets: dict[str, JobFacet] = {
                 "jobType": job_type_job.JobTypeJobFacet(
@@ -526,6 +684,7 @@ class DbtArtifactProcessor:
                     Job(namespace=self.job_namespace, name=job_name, facets=job_facets),
                     input_datasets,
                     output_dataset,
+                    error_message=run.get("message"),
                 )
             )
         return events
@@ -594,21 +753,21 @@ class DbtArtifactProcessor:
                     ),
                     programmingLanguage="sql",
                 )
-            start = RunEvent(
-                eventType=RunState.START,
-                eventTime=started_at,
-                run=self.get_run(run_id=run_id, run_facets=start_facets),
-                job=job,
-                producer=self.producer,
-                inputs=[source_dataset],
+            start = self._event(
+                RunState.START,
+                started_at,
+                self.get_run(run_id=run_id, run_facets=start_facets),
+                job,
+                [source_dataset],
+                [],
             )
-            end = RunEvent(
-                eventType=RunState.COMPLETE if succeeded else RunState.FAIL,
-                eventTime=completed_at,
-                run=self.get_run(run_id=run_id, query_id=self.get_query_id(result), run_facets=end_facets),
-                job=job,
-                producer=self.producer,
-                inputs=[source_dataset],
+            end = self._event(
+                RunState.COMPLETE if succeeded else RunState.FAIL,
+                completed_at,
+                self.get_run(run_id=run_id, query_id=self.get_query_id(result), run_facets=end_facets),
+                job,
+                [source_dataset],
+                [],
             )
             events.add(DbtRunResult(start, complete=end) if succeeded else DbtRunResult(start, fail=end))
         return events
@@ -619,6 +778,7 @@ class DbtArtifactProcessor:
         completed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
         assertions = self.parse_assertions(context, nodes)
+        failed_test_messages = self._failed_test_messages(context, nodes)
 
         events = DbtEvents()
         manifest_nodes = {**context.manifest["nodes"], **context.manifest["sources"]}
@@ -686,14 +846,20 @@ class DbtArtifactProcessor:
                 run_facets["tags"] = tags_facet
 
             run_id = str(generate_new_uuid())
-            # The aggregate per-model test event is FAIL when any of its assertions failed.
-            # Warn-severity failures count as success so they don't block the pipeline,
-            # mirroring dbt's own success/failure semantics.
-            status = (
-                "success"
-                if all(a.success or (a.severity or "").lower() == "warn" for a in node_assertions)
-                else "error"
-            )
+            # FAIL when a test failed the run as dbt decides it, ABORT when none ran.
+            executed = [a for a in node_assertions if a.status != "skip"]
+            if not executed:
+                status = "skipped"
+            elif any(
+                dbt_test_blocks_pipeline(a.status or ("pass" if a.success else "fail"), a.severity)
+                for a in executed
+            ):
+                status = "error"
+            else:
+                status = "success"
+            # Same rule as the status above: only tests that failed the run as dbt decides it count.
+            # Each message gets its test name in front, as one model can have several failing tests.
+            error_message = "\n".join(failed_test_messages.get(unique_id, [])) or None
             events.add(
                 self.to_openlineage_events(
                     status,
@@ -711,6 +877,7 @@ class DbtArtifactProcessor:
                         )
                     ],
                     None,
+                    error_message=error_message,
                 )
             )
 
@@ -733,10 +900,13 @@ class DbtArtifactProcessor:
             inputs = self._resolve_test_inputs(run["unique_id"], parent_map, manifest_nodes)
             test_obj = self._build_test_execution(run, test_node, inputs)
 
-            # A test run "succeeds" (does not block the pipeline) when status is
-            # "pass" or "warn". The warn/error severity distinction is captured in
-            # TestExecution.severity — "warn" tests don't raise the run-level error.
-            run_status = "success" if run["status"] in {"pass", "warn"} else "error"
+            # A warning doesn't fail the run; a skipped test didn't run, so its run is ABORT.
+            if test_obj.status == "skip":
+                run_status = "skipped"
+            elif (run["status"] or "").lower() in {"pass", "success", "warn"}:
+                run_status = "success"
+            else:
+                run_status = "error"
 
             run_facets_per_test: dict[str, RunFacet] = {
                 "test": test_run.TestRunFacet(tests=[test_obj]),
@@ -769,6 +939,7 @@ class DbtArtifactProcessor:
                     Job(namespace=self.job_namespace, name=run["unique_id"], facets=job_facets_per_test),
                     inputs,
                     None,
+                    error_message=run.get("message"),
                 )
             )
 
@@ -802,33 +973,14 @@ class DbtArtifactProcessor:
         Type, SQL content, params and description are set whether or not the test
         has parent datasets; ``inputs`` is kept for backwards compatibility.
         """
-        config = test_node.get("config") or {}
-        severity = dbt_test_severity(test_node)
-
-        obj = test_run.TestExecution(
-            # A singular test's unique_id is the job name of its run and is in the dbt_node job facet.
-            name=test_node.get("name") or run["unique_id"],
-            status="pass" if run["status"] == "pass" else "fail",
-            severity=severity,
-            type=dbt_test_type(test_node),
+        return build_dbt_test_execution(
+            test_node,
+            name_fallback=run["unique_id"],
+            dbt_status=run["status"],
+            failures=run.get("failures"),
             content=dbt_test_content(test_node, run),
+            message=run.get("message"),
         )
-        if obj.content:
-            obj.contentType = "sql"
-
-        # dbt reports the count of violating rows as `failures` in run_results.json.
-        # `expected` mirrors the test's error_if/warn_if threshold (default "!= 0" → "0").
-        failures = run.get("failures")
-        if failures is not None:
-            obj.actual = str(failures)
-            obj.expected = expected_from_test_config(config, severity)
-
-        if params := dbt_test_params(test_node):
-            obj.params = params
-        if desc := test_node.get("description"):
-            obj.description = desc
-
-        return obj
 
     @staticmethod
     def _tested_node_type(unique_id: str) -> str | None:
@@ -872,6 +1024,37 @@ class DbtArtifactProcessor:
             return [source_id]
         return parents[-1:]
 
+    def _failed_test_messages(self, context: DbtRunContext, nodes: dict) -> dict[str, list[str]]:
+        """dbt's message for each data test that failed the run, by the id of the resource it checks.
+
+        The message is "<test name>: <dbt message>", for example
+        "not_null_orders_id: Got 3 results, configured to fail if != 0". dbt's message alone does not say
+        which test failed, and the per-model test event covers all the tests of that model.
+
+        A test counts as failed the same way the per-model test status decides it, from the severity dbt
+        applied and not the configured one. So a severity warn test that fails under --warn-error counts,
+        and so does a test whose query errors, while a warn result does not.
+        """
+        messages: dict[str, list[str]] = collections.defaultdict(list)
+        for run in context.run_results["results"]:
+            if not run["unique_id"].startswith("test."):
+                continue
+            message = run.get("message")
+            if not message:
+                continue
+            test_node = nodes[run["unique_id"]]
+            status = run["status"]
+            if not dbt_test_blocks_pipeline(
+                dbt_test_status(status), dbt_test_applied_severity(test_node, status)
+            ):
+                continue
+            tested_node_ids = self._tested_node_ids(
+                run["unique_id"], test_node, context.manifest["parent_map"]
+            )
+            for tested_node_id in tested_node_ids:
+                messages[tested_node_id].append(f"{test_node.get('name') or run['unique_id']}: {message}")
+        return messages
+
     def parse_assertions(
         self, context: DbtRunContext, nodes: dict
     ) -> dict[str, list[data_quality_assertions_dataset.Assertion]]:
@@ -891,30 +1074,14 @@ class DbtArtifactProcessor:
                 )
                 continue
 
-            config = test_node.get("config") or {}
-            severity = dbt_test_severity(test_node)
-
-            failures = run.get("failures")
-            actual = str(failures) if failures is not None else None
-            expected = expected_from_test_config(config, severity) if failures is not None else None
-
-            assertion = data_quality_assertions_dataset.Assertion(
-                assertion=dbt_test_type(test_node),
-                # The unique_id stands in for a name, as in the test facet, so both facets join on it.
-                name=test_node.get("name") or run["unique_id"],
-                success=True if run["status"] == "pass" else False,
-                column=get_from_nullable_chain(test_node, ["test_metadata", "kwargs", "column_name"])
-                or test_node.get("column_name"),
-                severity=severity,
-                actual=actual,
-                expected=expected,
-                description=test_node.get("description") or None,
+            assertion = build_dbt_assertion(
+                test_node,
+                name_fallback=run["unique_id"],
+                dbt_status=run["status"],
+                failures=run.get("failures"),
                 content=dbt_test_content(test_node, run),
+                message=run.get("message"),
             )
-            if assertion.content:
-                assertion.contentType = "sql"
-            if params := dbt_test_params(test_node):
-                assertion.params = params
             for tested_node_id in tested_node_ids:
                 assertions[tested_node_id].append(assertion)
         return assertions
@@ -936,34 +1103,31 @@ class DbtArtifactProcessor:
         job: Job,
         inputs: list[InputDataset],
         output: OutputDataset | None,
+        error_message: str | None = None,
     ) -> DbtRunResult | None:
-        start = RunEvent(
-            eventType=RunState.START,
-            eventTime=started_at,
-            run=run,
-            job=job,
-            producer=self.producer,
-            inputs=inputs,
-            outputs=[output] if output else [],
-        )
+        outputs = [output] if output else []
+        start = self._event(RunState.START, started_at, run, job, inputs, outputs)
         if status == "success":
             return DbtRunResult(
                 start,
-                complete=RunEvent(
-                    eventType=RunState.COMPLETE,
-                    eventTime=completed_at,
-                    run=run,
-                    job=job,
-                    producer=self.producer,
-                    inputs=inputs,
-                    outputs=[output] if output else [],
-                ),
+                complete=self._event(RunState.COMPLETE, completed_at, run, job, inputs, outputs),
             )
         elif status == "error":
+            extra_run_facets: dict[str, RunFacet] = {}
+            if error_message:
+                extra_run_facets["errorMessage"] = error_message_run.ErrorMessageRunFacet(
+                    message=error_message, programmingLanguage="sql"
+                )
             return DbtRunResult(
                 start,
-                fail=RunEvent(
-                    eventType=RunState.FAIL,
+                fail=self._event(RunState.FAIL, completed_at, run, job, inputs, [], extra_run_facets),
+            )
+        elif status == "skipped":
+            # e.g. a test skipped after an upstream failure in `dbt build`
+            return DbtRunResult(
+                start,
+                abort=RunEvent(
+                    eventType=RunState.ABORT,
                     eventTime=completed_at,
                     run=run,
                     job=job,
@@ -975,6 +1139,30 @@ class DbtArtifactProcessor:
         else:
             # Should not happen?
             raise ValueError(f"Run status was {status}, should be in ['success', 'skipped', 'error']")
+
+    def _event(
+        self,
+        event_type: RunState,
+        event_time: str,
+        run: Run,
+        job: Job,
+        inputs: list[InputDataset],
+        outputs: list[OutputDataset],
+        extra_run_facets: dict[str, RunFacet] | None = None,
+    ) -> RunEvent:
+        # Each event gets its own Run and Job, with its own copy of every facet. The client changes
+        # the event in place during emit(): it adds facets, and it also rewrites the tags facets that
+        # are already there. Shared objects would leak that from START into COMPLETE/FAIL
+        # (same as apache/airflow#73655).
+        return RunEvent(
+            eventType=event_type,
+            eventTime=event_time,
+            run=Run(runId=run.runId, facets={**copy.deepcopy(run.facets or {}), **(extra_run_facets or {})}),
+            job=Job(namespace=job.namespace, name=job.name, facets=copy.deepcopy(job.facets or {})),
+            producer=self.producer,
+            inputs=inputs,
+            outputs=outputs,
+        )
 
     def node_to_dataset(
         self,

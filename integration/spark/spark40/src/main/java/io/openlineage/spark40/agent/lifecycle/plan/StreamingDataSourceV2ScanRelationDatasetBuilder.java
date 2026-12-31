@@ -23,6 +23,10 @@ import org.apache.spark.sql.execution.datasources.v2.StreamingDataSourceV2ScanRe
 public class StreamingDataSourceV2ScanRelationDatasetBuilder
     extends AbstractQueryPlanInputDatasetBuilder<StreamingDataSourceV2ScanRelation> {
 
+  // Some Spark 3.4/3.5 runtimes backport the Spark 4 plan node.
+  public static final String STREAMING_SCAN_RELATION_CLASS_NAME =
+      "org.apache.spark.sql.execution.datasources.v2.StreamingDataSourceV2ScanRelation";
+
   private static final String KAFKA_MICRO_BATCH_STREAM_CLASS_NAME =
       "org.apache.spark.sql.kafka010.KafkaMicroBatchStream";
 

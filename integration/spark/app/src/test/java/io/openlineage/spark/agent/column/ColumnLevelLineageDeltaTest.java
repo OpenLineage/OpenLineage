@@ -24,6 +24,7 @@ import io.openlineage.spark.api.SparkOpenLineageConfig;
 import io.openlineage.spark3.agent.lifecycle.plan.column.ColumnLevelLineageUtils;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import lombok.SneakyThrows;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
@@ -141,20 +142,13 @@ class ColumnLevelLineageDeltaTest {
     spark.sql("CREATE TABLE t1 USING delta LOCATION '/tmp/delta/t1' AS SELECT * FROM temp");
     spark.sql("CREATE TABLE t2 USING delta LOCATION '/tmp/delta/t2' AS SELECT * FROM temp");
 
+    int plansBefore = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans().size();
     spark.sql(
         "MERGE INTO t1 USING t2 ON t1.a = t2.a"
             + " WHEN MATCHED THEN UPDATE SET t1.b=t2.b"
             + " WHEN NOT MATCHED THEN INSERT *");
 
-    List<LogicalPlan> plans = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans();
-
-    LogicalPlan plan =
-        plans.stream()
-            .filter(p -> p.getClass().getCanonicalName().endsWith("MergeIntoCommand"))
-            .findAny()
-            .get();
-
-    when(queryExecution.optimizedPlan()).thenReturn(plan);
+    when(queryExecution.optimizedPlan()).thenReturn(mergeIntoCommandSince(plansBefore).get());
     OpenLineage.ColumnLineageDatasetFacet facet =
         ColumnLevelLineageUtils.buildColumnLineageDatasetFacet(event, context, schemaDatasetFacet)
             .get();
@@ -165,5 +159,68 @@ class ColumnLevelLineageDeltaTest {
 
     assertEquals(2, facet.getFields().getAdditionalProperties().get("a").getInputFields().size());
     assertEquals(1, facet.getFields().getAdditionalProperties().get("b").getInputFields().size());
+  }
+
+  @Test
+  void testMergeIntoWithCteReferencedMoreThanOnce() {
+    spark.sql(
+        "CREATE TABLE orders USING delta LOCATION '/tmp/delta/orders' AS SELECT * FROM VALUES"
+            + " (1, 10, 5.0D), (2, 20, 7.5D) AS v(order_id, user_id, amount)");
+    spark.sql(
+        "CREATE TABLE out_multi (order_id INT, user_id INT, total DOUBLE)"
+            + " USING delta LOCATION '/tmp/delta/out_multi'");
+
+    // CTE `o` is referenced twice. A view over a DataFrame keeps the DataFrame's analyzed plan, so
+    // the MERGE source keeps `o` as a WithCTE with CTERelationRefs, and the second reference gets
+    // fresh expression ids. (MERGE ... USING (WITH ...) has the CTE inlined by then.) The test
+    // uses SQL, not io.delta.tables, so it compiles without Delta.
+    spark
+        .sql(
+            "WITH o AS (SELECT order_id, user_id, amount FROM orders),"
+                + " agg AS (SELECT user_id, sum(amount) AS user_total FROM o GROUP BY user_id)"
+                + " SELECT o.order_id, o.user_id, agg.user_total AS total"
+                + " FROM o JOIN agg ON o.user_id = agg.user_id")
+        .createOrReplaceTempView("cte_source");
+    int plansBefore = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans().size();
+    spark.sql(
+        "MERGE INTO out_multi t USING cte_source s ON t.order_id = s.order_id"
+            + " WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *");
+
+    when(queryExecution.optimizedPlan()).thenReturn(mergeIntoCommandSince(plansBefore).get());
+    OpenLineage.SchemaDatasetFacet outputSchema =
+        openLineage.newSchemaDatasetFacet(
+            Arrays.asList(
+                openLineage
+                    .newSchemaDatasetFacetFieldsBuilder()
+                    .name("order_id")
+                    .type("int")
+                    .build(),
+                openLineage
+                    .newSchemaDatasetFacetFieldsBuilder()
+                    .name("user_id")
+                    .type("int")
+                    .build(),
+                openLineage
+                    .newSchemaDatasetFacetFieldsBuilder()
+                    .name("total")
+                    .type("double")
+                    .build()));
+    OpenLineage.ColumnLineageDatasetFacet facet =
+        ColumnLevelLineageUtils.buildColumnLineageDatasetFacet(event, context, outputSchema).get();
+
+    assertColumnDependsOn(facet, "order_id", "file", "/tmp/delta/orders", "order_id");
+    assertColumnDependsOn(facet, "user_id", "file", "/tmp/delta/orders", "user_id");
+    assertColumnDependsOn(facet, "total", "file", "/tmp/delta/orders", "amount");
+  }
+
+  // the listener keeps the plans of every test in this JVM, so only look at the plans captured
+  // after `from`, once the listener has caught up
+  @SneakyThrows
+  private Optional<LogicalPlan> mergeIntoCommandSince(int from) {
+    spark.sparkContext().listenerBus().waitUntilEmpty(10_000);
+    List<LogicalPlan> plans = LastQueryExecutionSparkEventListener.getExecutedLogicalPlans();
+    return plans.subList(from, plans.size()).stream()
+        .filter(p -> p.getClass().getCanonicalName().endsWith("MergeIntoCommand"))
+        .reduce((first, second) -> second);
   }
 }

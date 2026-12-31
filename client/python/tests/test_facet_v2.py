@@ -305,6 +305,30 @@ def test_facet_copy_serialization_parent_run_facet():
     assert Serde.to_json(facet) == Serde.to_json(facet_copy)
 
 
+def test_parent_run_facet_redaction_descends_into_forwarded_facets():
+    # Redactors (e.g. Airflow's OpenLineageRedactor) skip attributes listed in `skip_redact`.
+    # `job`, `run` and `root` must not be skipped, otherwise forwarded facets would never
+    # be redacted. Only the identifying leaf fields are skipped.
+    facet = parent_run.ParentRunFacet(
+        run=parent_run.Run(runId="3bb703d1-09c1-4a42-8da5-35a0b3216072"),
+        job=parent_run.Job(namespace="default", name="parent_job_name"),
+        root=parent_run.Root(
+            run=parent_run.RootRun("3bb703d1-09c1-4a42-8da5-35a0b3216071"),
+            job=parent_run.RootJob(namespace="root_job_namespace", name="root_job_name"),
+        ),
+    )
+
+    assert "job" not in facet.skip_redact
+    assert "run" not in facet.skip_redact
+    assert "root" not in facet.skip_redact
+    assert "job" not in facet.root.skip_redact
+    assert "run" not in facet.root.skip_redact
+    assert facet.job.skip_redact == ["namespace", "name"]
+    assert facet.run.skip_redact == ["runId"]
+    assert facet.root.job.skip_redact == ["namespace", "name"]
+    assert facet.root.run.skip_redact == ["runId"]
+
+
 def test_custom_facet_copy_serialization_success():
     @define
     class SomeFacet(BaseFacet):

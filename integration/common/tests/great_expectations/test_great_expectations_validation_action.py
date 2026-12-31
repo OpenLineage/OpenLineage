@@ -351,20 +351,38 @@ def test_dataset_from_pandas_source_v3_api(tmpdir):
 
 
 @pytest.mark.parametrize(
-    ("url", "expected_connection_url"),
+    ("url", "expected_connection_url", "expected_namespace"),
     [
-        ("postgresql://user:pass@localhost:5432/db?sslmode=require", "postgresql://localhost:5432/db"),
-        ("postgresql://user:pass@localhost:0/db", "postgresql://localhost:0/db"),
-        ("postgresql://user:pass@[::1]/db", "postgresql://[::1]/db"),
+        (
+            "postgresql://user:pass@localhost:5432/db?sslmode=require",
+            "postgresql://localhost:5432/db",
+            "postgresql://localhost:5432",
+        ),
+        ("postgresql://user:pass@localhost:0/db", "postgresql://localhost:0/db", "postgresql://localhost:0"),
+        ("postgresql://user:pass@[::1]/db", "postgresql://[::1]/db", "postgresql://[::1]"),
+        (
+            "postgresql://user:pass@[::1]:5433/db",
+            "postgresql://[::1]:5433/db",
+            "postgresql://[::1]:5433",
+        ),
+        ("mysql://user:pass@dbhost:3307/app", "mysql://dbhost:3307/app", "mysql://dbhost:3307"),
+        ("sqlite:////tmp/x.db", "sqlite:////tmp/x.db", "sqlite"),
+        (
+            "snowflake://user:pass@myorg-myaccount/db/schema",
+            "snowflake://myorg-myaccount/db/schema",
+            "snowflake://myorg-myaccount",
+        ),
     ],
 )
-def test_source_strips_credentials_and_preserves_authority(url, expected_connection_url):
+def test_source_strips_credentials_and_preserves_authority(url, expected_connection_url, expected_namespace):
     action = OpenLineageValidationAction.__new__(OpenLineageValidationAction)
 
     source = action._source(urlparse(url))
 
-    assert source.scheme == "postgresql"
     assert source.connection_url == expected_connection_url
+    # The namespace is scheme://authority, so it must keep the port (and IPv6
+    # brackets): two instances on one host must not share a namespace.
+    assert source.name == expected_namespace
 
 
 def test_file_size_expectations_parser():

@@ -2,15 +2,6 @@ export type Partner = Record<"image" | "org" | "full_name" | "description" | "do
 
 export const Consumers: Array<Partner> = [
   {
-    image: "amundsen_logo_1.svg",
-    org: "Amundsen",
-    full_name: "Amundsen",
-    description:
-      "The Amundsen integration's OpenLineageTableLineageExtractor extracts table lineage information from OpenLineage events.",
-    docs_url: "https://www.amundsen.io/amundsen/databuilder/#openlineagetablelineageextractor",
-    org_url: "https://www.amundsen.io",
-  },
-  {
     image: "astronomer_logo.svg",
     org: "Astronomer",
     full_name: "Astronomer",

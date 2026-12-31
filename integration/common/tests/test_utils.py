@@ -104,6 +104,21 @@ def test_parse_multiple_args_repeated_key_does_not_duplicate(args, expected):
 
 
 @pytest.mark.parametrize(
+    "args, expected",
+    [
+        (["--select=model1", "model2"], ["model1", "model2"]),
+        (["--select=model1", "model2", "model3", "--target", "prod"], ["model1", "model2", "model3"]),
+        (["--select=model1", "--select", "model2"], ["model1", "model2"]),
+        (["--select=model1", "--select=model2", "model3"], ["model1", "model2", "model3"]),
+        (["--select=model1", "--target", "prod", "model2"], ["model1"]),
+        (["--select=model1", "--exclude", "model2"], ["model1"]),
+    ],
+)
+def test_parse_multiple_args_equals_form_collects_following_values(args, expected):
+    assert parse_multiple_args(["dbt", "run", *args], SELECTION_KEYS) == expected
+
+
+@pytest.mark.parametrize(
     "command_line, arg_name, arg_value, expected_command_line",
     [
         (
