@@ -97,7 +97,11 @@ public class ContextFactory {
   public Optional<ExecutionContext> createSparkSQLExecutionContext(long executionId) {
     QueryExecution queryExecution = SQLExecution.getQueryExecution(executionId);
     if (queryExecution == null) {
-      log.error("Query execution is null: can't emit event for executionId {}", executionId);
+      // expected for short queries: Spark drops the execution once it ends, which can happen before
+      // this event is processed. The end event carries the query execution itself.
+      log.debug(
+          "Query execution is no longer available for executionId {}, relying on its end event",
+          executionId);
       return Optional.empty();
     }
     SparkSession sparkSession = Spark4CompatUtils.getSparkSession(queryExecution);
@@ -161,7 +165,14 @@ public class ContextFactory {
   public static Optional<QueryExecution> executionFromCompleteEvent(
       SparkListenerSQLExecutionEnd event) {
     try {
-      return Optional.of((QueryExecution) MethodUtils.invokeMethod(event, "qe", (Object[]) null));
+      QueryExecution queryExecution =
+          (QueryExecution) MethodUtils.invokeMethod(event, "qe", (Object[]) null);
+      if (queryExecution == null) {
+        log.warn(
+            "End event has no query execution: can't emit event for executionId {}",
+            event.executionId());
+      }
+      return Optional.ofNullable(queryExecution);
     } catch (NoSuchMethodException e) {
       return Optional.empty();
     } catch (IllegalAccessException | InvocationTargetException | ClassCastException e) {
