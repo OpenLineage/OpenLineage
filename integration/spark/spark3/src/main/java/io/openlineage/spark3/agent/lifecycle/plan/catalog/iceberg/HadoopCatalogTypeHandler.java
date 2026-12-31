@@ -15,12 +15,15 @@ import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.CatalogProperties;
+import org.apache.iceberg.exceptions.NotFoundException;
+import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.spark.sql.SparkSession;
 
 @Slf4j
 class HadoopCatalogTypeHandler extends BaseCatalogTypeHandler {
 
   private static final String HADOOP_CATALOG_TYPE = "hadoop";
+  private static final String METADATA_FILE_MISSING = "Metadata file for version";
 
   @Override
   String getType() {
@@ -42,5 +45,16 @@ class HadoopCatalogTypeHandler extends BaseCatalogTypeHandler {
     return Optional.of(
         new DatasetIdentifier.Symlink(
             di.getName(), di.getNamespace(), DatasetIdentifier.SymlinkType.TABLE));
+  }
+
+  /**
+   * A Hadoop catalog has no record of a table besides its files, so a table that is dropped while
+   * it is being loaded shows up as a missing metadata file.
+   */
+  @Override
+  boolean isTableMissing(Exception e) {
+    return super.isTableMissing(e)
+        || e instanceof NotFoundException
+        || (e instanceof ValidationException && e.getMessage().startsWith(METADATA_FILE_MISSING));
   }
 }

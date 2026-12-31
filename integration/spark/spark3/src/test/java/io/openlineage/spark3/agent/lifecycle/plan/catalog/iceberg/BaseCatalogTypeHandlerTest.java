@@ -6,6 +6,7 @@
 package io.openlineage.spark3.agent.lifecycle.plan.catalog.iceberg;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -20,7 +21,11 @@ import io.openlineage.spark.api.OpenLineageContext;
 import io.openlineage.spark.api.SparkOpenLineageConfig;
 import io.openlineage.spark3.agent.utils.DataSourceV2RelationDatasetExtractor;
 import io.openlineage.spark3.agent.utils.DatasetVersionDatasetFacetUtils;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -37,7 +42,12 @@ import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.NotFoundException;
+import org.apache.iceberg.exceptions.RuntimeIOException;
+import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.hadoop.HadoopCatalog;
+import org.apache.iceberg.hadoop.HadoopFileIO;
+import org.apache.iceberg.io.InputFile;
 import org.apache.iceberg.spark.PathIdentifier;
 import org.apache.iceberg.spark.SparkCatalog;
 import org.apache.iceberg.spark.SparkSessionCatalog;
@@ -590,6 +600,75 @@ class BaseCatalogTypeHandlerTest {
     assertThat(backendLoads).hasValue(1);
   }
 
+  @Test
+  void hadoopTableDroppedBeforeItsMetadataIsFoundIsMissing() throws Exception {
+    SparkCatalog sparkCatalog = catalog(true);
+    createTable(sparkCatalog.icebergCatalog());
+    Files.delete(metadataFile());
+
+    assertThatThrownBy(() -> new HiveCatalogTypeHandler().getIcebergTable(lookup(sparkCatalog)))
+        .isInstanceOf(ValidationException.class);
+    assertThat(handler.getIcebergTable(lookup(sparkCatalog))).isEmpty();
+    assertThat(
+            handler
+                .getPrimaryIdentifier(
+                    lookup(sparkCatalog),
+                    Collections.singletonMap(
+                        CatalogProperties.WAREHOUSE_LOCATION, warehouse.toString()))
+                .getName())
+        .isEqualTo(warehouse.resolve("db").resolve(TABLE_NAME).toString());
+  }
+
+  @Test
+  void hadoopTableDroppedBeforeItsMetadataIsReadIsMissing() throws Exception {
+    SparkCatalog sparkCatalog = new SparkCatalog();
+    createTable(catalog(true).icebergCatalog());
+    initCatalog(
+        sparkCatalog,
+        true,
+        Collections.singletonMap(
+            CatalogProperties.FILE_IO_IMPL, DropsTableBeforeReading.class.getName()));
+    byte[] metadata = Files.readAllBytes(metadataFile());
+
+    assertThatThrownBy(() -> new HiveCatalogTypeHandler().getIcebergTable(lookup(sparkCatalog)))
+        .isInstanceOf(NotFoundException.class);
+    Files.write(metadataFile(), metadata);
+    assertThat(handler.getIcebergTable(lookup(sparkCatalog))).isEmpty();
+  }
+
+  @Test
+  void hadoopTableWithUnreadableMetadataIsNotMissing() throws Exception {
+    SparkCatalog sparkCatalog = catalog(true);
+    createTable(sparkCatalog.icebergCatalog());
+    Files.write(metadataFile(), new byte[] {'{'});
+
+    assertThatThrownBy(() -> handler.getIcebergTable(lookup(sparkCatalog)))
+        .isInstanceOf(RuntimeIOException.class);
+    assertThat(handler.isTableMissing(new ValidationException("Cannot find source column")))
+        .isFalse();
+  }
+
+  /** Deletes a table's metadata file between Iceberg finding it and reading it. */
+  public static class DropsTableBeforeReading extends HadoopFileIO {
+    @Override
+    public InputFile newInputFile(String path) {
+      try {
+        Files.deleteIfExists(Paths.get(new org.apache.hadoop.fs.Path(path).toUri().getPath()));
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+      return super.newInputFile(path);
+    }
+  }
+
+  private Path metadataFile() {
+    return warehouse.resolve("db").resolve(TABLE_NAME).resolve("metadata/v1.metadata.json");
+  }
+
+  private static DatasetIdentifierContext lookup(SparkCatalog catalog) {
+    return ctx(session, catalog, IDENTIFIER);
+  }
+
   private static DatasetIdentifierContext ctx(
       SparkSession sparkSession, TableCatalog catalog, Identifier identifier) {
     return DatasetIdentifierContext.builder()
@@ -661,7 +740,12 @@ class BaseCatalogTypeHandlerTest {
   }
 
   private void initCatalog(SparkCatalog catalog, boolean caseSensitive) {
-    Map<String, String> options = new HashMap<>();
+    initCatalog(catalog, caseSensitive, Collections.emptyMap());
+  }
+
+  private void initCatalog(
+      SparkCatalog catalog, boolean caseSensitive, Map<String, String> extraOptions) {
+    Map<String, String> options = new HashMap<>(extraOptions);
     options.put(IcebergHandler.TYPE, "hadoop");
     options.put(CatalogProperties.WAREHOUSE_LOCATION, warehouse.toString());
     options.put(CatalogProperties.CACHE_EXPIRATION_INTERVAL_MS, "1000");
