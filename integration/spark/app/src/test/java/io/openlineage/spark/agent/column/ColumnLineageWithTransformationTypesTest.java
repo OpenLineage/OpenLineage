@@ -816,6 +816,27 @@ class ColumnLineageWithTransformationTypesTest {
   }
 
   @Test
+  void aggregateOverSubqueryExpression() {
+    createTable("t1", "x;int", "y;int");
+    OpenLineage.ColumnLineageDatasetFacet facet =
+        getFacetForQuery(
+            getSchemaFacet("m;int"), "SELECT max(a) AS m FROM (SELECT x + y AS a FROM t1) q");
+    assertCountColumnDependencies(facet, 2);
+    // only the reference to "a" is replaced, not the letter in "max"
+    for (String column : Arrays.asList("x", "y")) {
+      assertColumnDependsOnType(
+          facet,
+          "m",
+          FILE,
+          T1_EXPECTED_NAME,
+          column,
+          TransformationInfo.aggregation(
+              "max((spark_catalog.default.t1.x + spark_catalog.default.t1.y) AS a) AS m"));
+    }
+    assertCountDatasetDependencies(facet, 0);
+  }
+
+  @Test
   void queryWithRollup() {
     createTable("t1", "a;int", "b;int", "c;int");
     OpenLineage.ColumnLineageDatasetFacet facet =
