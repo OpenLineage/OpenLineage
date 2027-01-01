@@ -80,7 +80,8 @@ class Dependency {
     if (sql.equals(column)) {
       return replacement;
     }
-    String reference = "(?:" + NAME + "\\.)*" + nameRegex(column);
+    // the limit is there because the regex recurses for each qualifier
+    String reference = "(?:" + NAME + "\\.){0,50}" + nameRegex(column);
     Matcher matcher =
         Pattern.compile(
                 "(?<![\\w`.]|\\bAS )(" + reference + ")(?![\\w`(])|" + QUOTED_NAME + "|" + LITERAL)
