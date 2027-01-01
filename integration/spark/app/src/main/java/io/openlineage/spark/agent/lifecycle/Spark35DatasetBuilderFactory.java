@@ -48,6 +48,7 @@ import io.openlineage.spark34.agent.lifecycle.plan.WriteToMicroBatchDataSourceV1
 import io.openlineage.spark34.agent.lifecycle.plan.column.CreateReplaceInputDatasetBuilder;
 import io.openlineage.spark34.agent.lifecycle.plan.column.DropTableDatasetBuilder;
 import io.openlineage.spark35.agent.lifecycle.plan.CreateReplaceOutputDatasetBuilder;
+import io.openlineage.spark35.agent.lifecycle.plan.EvalPythonUDTFColumnLineageVisitor;
 import io.openlineage.spark35.agent.lifecycle.plan.MergeRowsColumnLineageVisitor;
 import io.openlineage.spark40.agent.lifecycle.plan.StreamingDataSourceV2ScanRelationDatasetBuilder;
 import java.util.Collection;
@@ -136,6 +137,7 @@ public class Spark35DatasetBuilderFactory extends Spark32DatasetBuilderFactory
       OpenLineageContext context) {
     ImmutableList.Builder builder = ImmutableList.<ColumnLevelLineageVisitor>builder();
     builder.add(new MergeRowsColumnLineageVisitor(context));
+    builder.add(new EvalPythonUDTFColumnLineageVisitor(context));
     builder.addAll(super.getColumnLevelLineageVisitors(context));
 
     return builder.build();
