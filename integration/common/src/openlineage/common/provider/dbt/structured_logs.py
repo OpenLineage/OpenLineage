@@ -544,7 +544,7 @@ class DbtStructuredLogsProcessor(DbtLiveProcessor):
 
         if node_status == "skipped":
             event_type = RunState.ABORT
-        elif node_status in ("fail", "error", "runtime error"):
+        elif node_status in ("fail", "error", "runtime error", "partial success"):
             event_type = RunState.FAIL
             error_message = event["data"]["run_result"]["message"]
             if resource_type == "source" and not error_message:

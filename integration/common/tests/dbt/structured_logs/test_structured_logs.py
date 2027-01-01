@@ -569,6 +569,20 @@ def test_test_node_finished_reports_the_severity_dbt_applied(node_status, messag
     assert (assertion.status, assertion.severity, assertion.expected) == ("fail", severity, expected)
 
 
+def test_model_node_finished_partial_success_is_fail():
+    # A microbatch model where only some batches worked is "partial success" in
+    # dbt 1.9+ and dbt exits non-zero. The run_results path already maps it to
+    # FAIL; structured logs must not report it as OTHER.
+    processor = node_finished_processor()
+    event_data = node_finished_event(node_status="partial success")
+    event_data["data"]["run_result"]["message"] = "some batches failed"
+
+    event = processor.parse_node_finished_event(event_data)
+
+    assert event.eventType.name == "FAIL"
+    assert event.run.facets["errorMessage"].message == "some batches failed"
+
+
 def test_test_node_finished_with_unknown_status_has_no_test_facets():
     processor = node_finished_processor()
 
