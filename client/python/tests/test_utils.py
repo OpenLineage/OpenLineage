@@ -72,3 +72,23 @@ def test_deep_merge_dicts_empty_dicts():
     dict2 = {"a": 1}
     expected = {"a": 1}
     assert deep_merge_dicts(dict1, dict2) == expected
+
+
+def test_deep_merge_dicts_case_and_underscore_insensitive():
+    # Keys differing only in case/underscores are the same setting; the
+    # higher-priority dict2 value must win regardless of spelling (issue #5368).
+    dict1 = {"apiKey": "yaml-value", "messageKey": "yaml-msg"}
+    dict2 = {"api_key": "code-value", "message_key": "code-msg"}
+    expected = {"apiKey": "code-value", "messageKey": "code-msg"}
+    assert deep_merge_dicts(dict1, dict2) == expected
+
+    # Reverse spelling order collapses the same way.
+    dict1 = {"api_key": "yaml-value"}
+    dict2 = {"APIKEY": "code-value"}
+    assert deep_merge_dicts(dict1, dict2) == {"api_key": "code-value"}
+
+    # Unrelated keys are untouched; dict1's spelling is kept with dict2's value.
+    dict1 = {"api_key": "yaml-value", "url": "http://x"}
+    dict2 = {"apiKey": "code-value"}
+    expected = {"api_key": "code-value", "url": "http://x"}
+    assert deep_merge_dicts(dict1, dict2) == expected

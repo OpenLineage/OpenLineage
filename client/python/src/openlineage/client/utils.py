@@ -147,6 +147,18 @@ def get_only_specified_fields(clazz: type[Any], params: dict[str, Any]) -> dict[
     return {key: value for key, value in params.items() if key in field_keys}
 
 
+def _config_key_canonical(key: Any) -> Any:
+    """Canonical form of a config key: case- and underscore-insensitive.
+
+    Transport config keys such as ``api_key``, ``apiKey`` and ``apikey`` refer to
+    the same setting. Merging collapses them so the higher-priority source wins
+    regardless of spelling (issue #5368).
+    """
+    if isinstance(key, str):
+        return key.lower().replace("_", "")
+    return key
+
+
 def deep_merge_dicts(dict1: dict[Any, Any], dict2: dict[Any, Any]) -> dict[Any, Any]:
     """Deep merges two dictionaries.
 
@@ -154,13 +166,28 @@ def deep_merge_dicts(dict1: dict[Any, Any], dict2: dict[Any, Any]) -> dict[Any, 
     For keys that exist in both dictionaries, the values from dict2 take precedence.
     Two values are merged recursively only when both of them are dictionaries;
     otherwise the value from dict2 replaces the one from dict1.
+
+    Keys that differ only in case and underscores (e.g. ``api_key`` vs ``apiKey``)
+    are treated as the same setting: the higher-priority ``dict2`` value wins, so a
+    lower-priority source cannot shadow a higher-priority one merely by spelling the
+    key differently.
     """
     merged = dict1.copy()
+    # Canonical key form -> actual key currently present in `merged` (from dict1).
+    canon_to_key = {_config_key_canonical(k): k for k in merged if isinstance(k, str)}
     for k, v in dict2.items():
+        ck = _config_key_canonical(k)
         if k in merged and isinstance(v, dict) and isinstance(merged.get(k), dict):
+            # Exact key match with dict values: recurse (existing behaviour).
             merged[k] = deep_merge_dicts(merged.get(k, {}), v)
+        elif isinstance(k, str) and ck in canon_to_key and canon_to_key[ck] != k:
+            # Same logical setting, different spelling (e.g. apiKey vs api_key):
+            # higher-priority dict2 wins.
+            merged[canon_to_key[ck]] = v
         else:
             merged[k] = v
+            if isinstance(k, str):
+                canon_to_key[_config_key_canonical(k)] = k
     return merged
 
 
